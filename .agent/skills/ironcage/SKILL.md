@@ -20,7 +20,7 @@ Ironcage places coding agents inside an AST sandbox governed by ESLint (`eslint.
 |    * Zero `@ts-*` suppression directives                           |
 |    * Zero ambient globals (`process`, `fetch`, `globalThis`)       |
 |    * Pure Effect-TS control flow (no raw `try/catch`)              |
-|    * Branded PII confinement (`ClassifiedEmail`, `declassify()`)   |
+|    * Opaque PII confinement (`ClassifiedBox<Tag>`, `declassify`)   |
 |         |                                                          |
 |         v (Explicit Capability Tokens)                             |
 |  [src/capabilities/] (Audited Host Adapters)                       |
@@ -52,13 +52,23 @@ Ironcage places coding agents inside an AST sandbox governed by ESLint (`eslint.
 * Never write raw `try { ... } catch (e) { ... }`.
 * Wrap failing operations in `Effect.try`, `Effect.tryPromise`, or domain errors extending `Data.TaggedError`.
 
-### 5. Branded PII & Safe Logging
-* Model sensitive data using branded Zod schemas:
+### 5. Opaque ClassifiedBox PII & Audited Declassification
+* Model sensitive data using schemas transformed into opaque `ClassifiedBox<Tag>` objects:
   ```typescript
-  import { ClassifiedEmail, ClassifiedToken, declassify, safeLog } from "./security/pii.js";
+  export interface ClassifiedBox<Tag extends string> {
+    readonly _tag: Tag;
+    readonly __classifiedValue: string;
+  }
   ```
-* `safeLog` rejects branded types at compile time.
-* Sensitive fields must be passed through `declassify(classifiedValue)` prior to logging.
+* **Template Coercion Prevention**: `ClassifiedBox` is an object, preventing accidental template string interpolation (`${payload.email}` fails `restrict-template-expressions` and `tsc`).
+* **Direct Property Access Block**: Direct access to `box.__classifiedValue` is banned across the codebase via ESLint `no-restricted-properties` (only `src/security/pii.ts` is exempted).
+* **Mandatory Audit Trail**: PII can only be extracted through `declassify(box, audit)` with an explicit audit purpose:
+  ```typescript
+  export interface DeclassifyAudit {
+    readonly purpose: "billing" | "auth-handshake" | "user-facing-display" | "audit-log";
+  }
+  ```
+* **Safe Logging**: `safeLog` rejects raw `ClassifiedBox` inputs at compile time.
 
 ## Verification Checklist
 

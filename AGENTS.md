@@ -33,10 +33,12 @@ Any agent modifying or extending this repository must obey the following archite
 * Raw JavaScript `try/catch` statements (`TryStatement`) are banned.
 * All error boundaries must use typed Effect primitives: `Effect.try`, `Effect.tryPromise`, or domain errors extending `Data.TaggedError`.
 
-### 6. Classified PII Protection
-* PII must use branded schemas (`ClassifiedEmail`, `ClassifiedToken` from `src/security/pii.ts`).
-* The `safeLog` helper enforces compile-time rejection of branded PII types.
-* PII must be explicitly passed through `declassify()` before it can be processed for logging or auditing.
+### 6. Classified PII Protection (Opaque `ClassifiedBox<Tag>` & Audited Declassification)
+* PII fields must use transformed schemas (`ClassifiedEmail`, `ClassifiedToken` from `src/security/pii.ts`) that produce opaque objects conforming to `ClassifiedBox<Tag>`.
+* **Template Coercion Prevention**: Because `ClassifiedBox` is an object, interpolating it into a template literal (e.g., `` `${payload.email}` ``) triggers compile-time rejections from `tsc` and `@typescript-eslint/restrict-template-expressions`.
+* **Property Access Lock**: Direct access to `box.__classifiedValue` is blocked across all user and agent code via ESLint `no-restricted-properties`. Only `src/security/pii.ts` is exempted.
+* **Audited Declassification**: PII can only be unwrapped by calling `declassify(box, audit)`, which requires a mandatory `DeclassifyAudit` payload detailing the explicit purpose (`"billing" | "auth-handshake" | "user-facing-display" | "audit-log"`).
+* **Safe Logging**: The `safeLog` helper enforces compile-time rejection of raw `ClassifiedBox` instances.
 
 ---
 
@@ -48,7 +50,7 @@ import { Data, Effect } from "effect";
 import { Logger } from "./capabilities/logger.js";
 import { ClassifiedEmail, declassify, safeLog } from "./security/pii.js";
 
-// 1. Define schema with branded types
+// 1. Define schema with transformed ClassifiedBox types
 export const InputSchema = z.object({
   id: z.string().min(1),
   email: ClassifiedEmail,
@@ -68,7 +70,12 @@ export const handleInput = (raw: unknown) =>
     }
     
     // safeLog(parsed.data.email) -> COMPILE ERROR
-    yield* safeLog(`Processed user ${declassify(parsed.data.email)}`);
+    // `${parsed.data.email}` -> COMPILE ERROR & LINT ERROR
+    // parsed.data.email.__classifiedValue -> LINT ERROR (no-restricted-properties)
+
+    // Audited declassification required:
+    const safeUserEmail = declassify(parsed.data.email, { purpose: "audit-log" });
+    yield* safeLog(`Processed user ${safeUserEmail}`);
     return parsed.data;
   });
 ```

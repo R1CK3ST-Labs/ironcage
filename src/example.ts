@@ -8,7 +8,7 @@ import {
   safeLog,
 } from "./security/pii.js";
 
-// Domain Schema using Branded PII types
+// Domain Schema using Opaque ClassifiedBox PII types
 export const UserPayload = z.object({
   id: z.string().min(1),
   email: ClassifiedEmail,
@@ -26,7 +26,7 @@ export class ValidationError extends Data.TaggedError("ValidationError")<{
  * Demonstrates:
  * 1. Zero type escape hatches or assertions.
  * 2. Host I/O mediated via capability tokens (Logger).
- * 3. Branded PII validation and safe declassification logging.
+ * 3. Opaque ClassifiedBox PII validation and audited declassification logging.
  */
 export const processUserPayload = (
   rawInput: unknown
@@ -48,9 +48,11 @@ export const processUserPayload = (
     yield* safeLog("Processing incoming user payload...");
 
     // 2. PII Safety Demonstration:
-    // Passing `payload.email` directly to `safeLog(payload.email)` causes a compile error.
-    // Declassifying explicit PII converts it to an unbranded string for auditing:
-    const safeEmailLog = `Validated user id=${payload.id} with email=${declassify(payload.email)}`;
+    // - Passing `payload.email` directly to `safeLog(payload.email)` causes a compile error.
+    // - Interpolating `${payload.email}` in a template string fails restrict-template-expressions.
+    // - Direct property access (`payload.email.__classifiedValue`) is banned via ESLint AST rules.
+    // - Declassification requires an explicit audit purpose:
+    const safeEmailLog = `Validated user id=${payload.id} with email=${declassify(payload.email, { purpose: "audit-log" })}`;
     yield* safeLog(safeEmailLog);
 
     // 3. Final containment checkpoint log

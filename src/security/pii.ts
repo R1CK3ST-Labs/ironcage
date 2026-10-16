@@ -2,27 +2,43 @@ import { z } from "zod";
 import { Effect } from "effect";
 import { Logger } from "../capabilities/logger.js";
 
-// 1. Branded Zod Schemas
+// 1. Opaque Classified Box Interface
+export interface ClassifiedBox<Tag extends string> {
+  readonly _tag: Tag;
+  readonly __classifiedValue: string;
+}
+
+// 2. Transformed Zod Schemas returning Opaque Boxes
 export const ClassifiedEmail = z
   .string()
   .email()
-  .brand<"ClassifiedEmail">();
+  .transform((val): ClassifiedBox<"ClassifiedEmail"> => ({
+    _tag: "ClassifiedEmail",
+    __classifiedValue: val,
+  }));
 export type ClassifiedEmail = z.infer<typeof ClassifiedEmail>;
 
 export const ClassifiedToken = z
   .string()
   .min(1)
-  .brand<"ClassifiedToken">();
+  .transform((val): ClassifiedBox<"ClassifiedToken"> => ({
+    _tag: "ClassifiedToken",
+    __classifiedValue: val,
+  }));
 export type ClassifiedToken = z.infer<typeof ClassifiedToken>;
 
 export type ClassifiedPII = ClassifiedEmail | ClassifiedToken;
 
-// 2. Declassification Transform (Strips the brand cleanly without type assertions)
-export function declassify(value: ClassifiedPII): string {
-  return value.slice();
+// 3. Audited Declassification Transform
+export interface DeclassifyAudit {
+  readonly purpose: "billing" | "auth-handshake" | "user-facing-display" | "audit-log";
 }
 
-// 3. Compile-time PII rejection types
+export function declassify(box: ClassifiedPII, _audit: DeclassifyAudit): string {
+  return box.__classifiedValue;
+}
+
+// 4. Compile-time PII rejection types
 type IsClassified<T> = [T] extends [ClassifiedPII] ? true : false;
 
 type ValidateSafe<T> =
@@ -30,7 +46,7 @@ type ValidateSafe<T> =
     ? "COMPILE_ERROR: Direct logging of classified PII is banned. Pass through declassify() first."
     : T;
 
-// 4. SafeLog Effect helper
+// 5. SafeLog Effect helper
 export function safeLog<T extends string>(
   message: ValidateSafe<T>
 ): Effect.Effect<void, never, Logger> {

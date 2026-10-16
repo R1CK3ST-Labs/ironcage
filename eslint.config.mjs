@@ -49,6 +49,13 @@ export default tseslint.config(
           "ts-check": false,
         },
       ],
+      "@typescript-eslint/no-unused-vars": [
+        "error",
+        {
+          argsIgnorePattern: "^_",
+          varsIgnorePattern: "^_",
+        },
+      ],
 
       // 2. BAN EVAL, IMPLIED EVAL & FUNCTION CONSTRUCTORS
       "no-eval": "error",
@@ -96,6 +103,22 @@ export default tseslint.config(
           message: "Computed bracket access on global objects is banned (anti-obfuscation rule).",
         },
       ],
+
+      // 6. BAN DIRECT ACCESS TO CLASSIFIED VALUES
+      "no-restricted-properties": [
+        "error",
+        {
+          property: "__classifiedValue",
+          message: "Direct access to __classifiedValue is banned. Use declassify(box, { purpose }) instead.",
+        },
+      ],
+    },
+  },
+  {
+    files: ["src/security/pii.ts"],
+    rules: {
+      // Permit declassify() in pii.ts to extract __classifiedValue
+      "no-restricted-properties": "off",
     },
   }
 );
