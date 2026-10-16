@@ -2,10 +2,11 @@ import { z } from "zod";
 import { Effect } from "effect";
 import { Logger } from "../capabilities/logger.js";
 
-// 1. Opaque Classified Box Interface
+// 1. Opaque Classified Box Interface with JSON Redaction
 export interface ClassifiedBox<Tag extends string> {
   readonly _tag: Tag;
   readonly __classifiedValue: string;
+  readonly toJSON: () => string;
 }
 
 // 2. Transformed Zod Schemas returning Opaque Boxes
@@ -15,6 +16,7 @@ export const ClassifiedEmail = z
   .transform((val): ClassifiedBox<"ClassifiedEmail"> => ({
     _tag: "ClassifiedEmail",
     __classifiedValue: val,
+    toJSON: () => "[REDACTED_ClassifiedEmail]",
   }));
 export type ClassifiedEmail = z.infer<typeof ClassifiedEmail>;
 
@@ -24,6 +26,7 @@ export const ClassifiedToken = z
   .transform((val): ClassifiedBox<"ClassifiedToken"> => ({
     _tag: "ClassifiedToken",
     __classifiedValue: val,
+    toJSON: () => "[REDACTED_ClassifiedToken]",
   }));
 export type ClassifiedToken = z.infer<typeof ClassifiedToken>;
 
@@ -47,8 +50,10 @@ type ValidateSafe<T> =
     : T;
 
 // 5. SafeLog Effect helper
-export function safeLog<T extends string>(
+export function safeLog<T extends string | ClassifiedPII>(
   message: ValidateSafe<T>
 ): Effect.Effect<void, never, Logger> {
-  return Effect.flatMap(Logger, (logger) => logger.log(message));
+  return Effect.flatMap(Logger, (logger) =>
+    typeof message === "string" ? logger.log(message) : Effect.void
+  );
 }
