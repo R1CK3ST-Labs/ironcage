@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import type { AuthorSource } from "./author-manifest.js";
 import { IndependenceError } from "./errors.js";
 
 export interface ReviewerIdentity {
@@ -6,6 +7,8 @@ export interface ReviewerIdentity {
   readonly model: string;
   readonly sessionId: string;
   readonly authorModel: string | null;
+  readonly authorSessionId: string | null;
+  readonly authorSource: AuthorSource;
 }
 
 const UUID_V4 =
@@ -15,8 +18,35 @@ export interface IdentityInput {
   readonly reviewerModel: string;
   readonly authorModel: string;
   readonly authorSessionId: string;
+  readonly authorSource: AuthorSource;
   readonly sessionId: string;
 }
+
+const modelSourceLabel = (source: AuthorSource): string => {
+  if (source === "manifest") {
+    return "the author manifest";
+  }
+  if (source === "pr-metadata") {
+    return "pull request metadata";
+  }
+  if (source === "env") {
+    return "IRONCAGE_AUTHOR_MODEL";
+  }
+  return "the author record";
+};
+
+const sessionSourceLabel = (source: AuthorSource): string => {
+  if (source === "manifest") {
+    return "the author manifest";
+  }
+  if (source === "pr-metadata") {
+    return "pull request metadata";
+  }
+  if (source === "env") {
+    return "IRONCAGE_AUTHOR_SESSION";
+  }
+  return "the author record";
+};
 
 /**
  * The reviewer is a new session on a caller-supplied model.
@@ -45,7 +75,7 @@ export const establishIdentity = (
   if (authorModel.length > 0 && authorModel.toLowerCase() === model.toLowerCase()) {
     return Effect.fail(
       new IndependenceError({
-        details: "reviewer model must differ from IRONCAGE_AUTHOR_MODEL",
+        details: `reviewer model must differ from ${modelSourceLabel(input.authorSource)}`,
       }),
     );
   }
@@ -53,7 +83,7 @@ export const establishIdentity = (
   if (authorSession.length > 0 && authorSession.toLowerCase() === input.sessionId.toLowerCase()) {
     return Effect.fail(
       new IndependenceError({
-        details: "reviewer session must differ from IRONCAGE_AUTHOR_SESSION",
+        details: `reviewer session must differ from ${sessionSourceLabel(input.authorSource)}`,
       }),
     );
   }
@@ -62,6 +92,8 @@ export const establishIdentity = (
     model,
     sessionId: input.sessionId,
     authorModel: authorModel.length === 0 ? null : authorModel,
+    authorSessionId: authorSession.length === 0 ? null : authorSession,
+    authorSource: input.authorSource,
   };
   return Effect.succeed(identity);
 };

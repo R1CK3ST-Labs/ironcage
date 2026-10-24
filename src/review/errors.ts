@@ -28,13 +28,18 @@ export class JsonParseError extends Data.TaggedError("JsonParseError")<{
   readonly details: string;
 }> {}
 
+export class AuthorManifestError extends Data.TaggedError("AuthorManifestError")<{
+  readonly details: string;
+}> {}
+
 export type ReviewError =
   | ChecklistError
   | DiffError
   | IndependenceError
   | ReviewConfigError
   | ReviewProviderError
-  | FindingsError;
+  | FindingsError
+  | AuthorManifestError;
 
 const reviewDetails = (error: ReviewError): string => `${error._tag}: ${error.details}`;
 
@@ -44,7 +49,8 @@ const knownReviewError = (error: unknown): error is ReviewError =>
   error instanceof IndependenceError ||
   error instanceof ReviewConfigError ||
   error instanceof ReviewProviderError ||
-  error instanceof FindingsError;
+  error instanceof FindingsError ||
+  error instanceof AuthorManifestError;
 
 /** Render a failure without dumping the fiber, the request, or the API key. */
 export const renderFailure = (cause: Cause.Cause<unknown>): string => {

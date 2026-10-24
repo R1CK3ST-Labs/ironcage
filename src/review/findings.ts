@@ -1,5 +1,6 @@
 import { Effect, type Schema } from "effect";
 import { z } from "zod";
+import type { AuthorSource } from "./author-manifest.js";
 import type { Checklist } from "./checklist.js";
 import { FindingsError, JsonParseError } from "./errors.js";
 import { parseJsonValue } from "./json.js";
@@ -24,6 +25,8 @@ export interface ReviewerReportIdentity {
   readonly model: string;
   readonly sessionId: string;
   readonly authorModel: string | null;
+  readonly authorSessionId: string | null;
+  readonly authorSource: AuthorSource;
 }
 
 export interface ReviewReport {

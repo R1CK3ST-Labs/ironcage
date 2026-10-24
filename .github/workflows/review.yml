@@ -12,12 +12,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -45,13 +45,14 @@ jobs:
         env:
           IRONCAGE_API_KEY: ${{ secrets.IRONCAGE_API_KEY }}
           IRONCAGE_REVIEW_MODEL: ${{ vars.IRONCAGE_REVIEW_MODEL }}
-          IRONCAGE_AUTHOR_MODEL: ${{ vars.IRONCAGE_AUTHOR_MODEL }}
-          IRONCAGE_AUTHOR_SESSION: ${{ vars.IRONCAGE_AUTHOR_SESSION }}
           IRONCAGE_REVIEW_PROVIDER: ${{ vars.IRONCAGE_REVIEW_PROVIDER }}
           IRONCAGE_REVIEW_BASE_URL: ${{ vars.IRONCAGE_REVIEW_BASE_URL }}
+          IRONCAGE_PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           git fetch --no-tags origin "${{ github.event.pull_request.base.sha }}"
           git diff --no-ext-diff --unified=3 \
             "${{ github.event.pull_request.base.sha }}" \
             "${{ github.sha }}" > "${RUNNER_TEMP}/ironcage.diff"
+          # Author identity is ironcage.author.json when the pull request
+          # commits one, otherwise Ironcage-Author-* lines in the pull request body.
           node scripts/ironcage.mjs review --diff "${RUNNER_TEMP}/ironcage.diff" --checklist checklist

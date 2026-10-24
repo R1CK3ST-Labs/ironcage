@@ -8,7 +8,9 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-green.svg)](LICENSE)
 [![Zero-Escape AST](https://img.shields.io/badge/Type%20Escapes-0%20Allowed-red.svg)](#guarantees)
 
-Ironcage is a quality gate for AI-written TypeScript. The fence is ESLint plus a strict compiler. Host I/O is an Effect capability. Personal data is a `ClassifiedBox` that does not stringify, inspect, or log as plaintext.
+Ironcage is a quality gate for AI-written TypeScript. The fence is ESLint plus a strict compiler. Host I/O is an Effect capability. Personal data is a `ClassifiedBox` that does not stringify, inspect, or log as plaintext. `ironcage review` sends a diff to a model that is not the author, using a key you supply. `ironcage doctor` checks that key and the provider, and it prints `set` or `missing`.
+
+Start with [docs/walkthrough.md](docs/walkthrough.md). The license is [Apache-2.0](LICENSE). Publishing to npm and changing repository visibility are maintainer steps in [docs/launch-checklist.md](docs/launch-checklist.md). Report security issues through [SECURITY.md](SECURITY.md).
 
 ## Guarantees
 
@@ -44,21 +46,17 @@ npm run review -- --diff change.diff
 ironcage/
 ├── checklist/                    # versioned review rules, one YAML file each
 ├── src/
-│   ├── capabilities/logger.ts    # only file that may call console
-│   ├── capabilities/llm-http.ts  # HTTPS transport; declassifies the key onto one header
-│   ├── review/                   # checklist, diff, prompt, findings, provider interface
-│   ├── security/audit.ts         # who / why / when, never the value
-│   ├── security/pii.ts           # ClassifiedBox, declassify, safeLog
+│   ├── capabilities/             # logger, llm-http, secret-exec, reachability
+│   ├── review/                   # checklist, doctor, identity, findings
+│   ├── security/                 # ClassifiedBox, audit, redaction
 │   └── example.ts                # reference workflow
-├── scripts/ironcage.mjs          # `ironcage review`; the only reader of the API key
-├── tests/                        # fence, ClassifiedBox, reviewer, and transport
-├── docs/checklist.md             # how to add a rule from a real bug
-├── docs/reviewer.md              # independent reviewer and BYOK boundary
-├── docs/fence-lock.md
-└── .github/workflows/            # ci.yml (fence, audit, gitleaks, semgrep), review.yml
+├── scripts/ironcage.mjs          # review, doctor, author; the only process.env reader
+├── tests/                        # fence, ClassifiedBox, reviewer, doctor
+├── docs/                         # walkthrough, threat model, launch checklist
+└── .github/workflows/            # ci.yml and review.yml, Actions pinned to SHAs
 ```
 
-`src/capabilities/` may import host modules. It may not read `process` or `globalThis`. New host I/O belongs in a new capability file there, not in agent code. Only `logger.ts` may call `console`. `scripts/ironcage.mjs` is the audited env boundary for `IRONCAGE_API_KEY` because the fence forbids `process` inside `src/`.
+`src/capabilities/` may import host modules. It may not read `process` or `globalThis`. New host I/O belongs in a new capability file there, not in agent code. Only `logger.ts` may call `console`. `scripts/ironcage.mjs` is the audited env boundary because the fence forbids `process` inside `src/`. The keychain and the credential helper run through `SecretExec` with `shell: false`.
 
 ## Writing confined code
 
@@ -113,19 +111,23 @@ Runtime dependencies are `effect` 4 and `zod` 4. `@effect/schema` was removed; i
 
 ```bash
 npm run build
+node scripts/ironcage.mjs doctor
+node scripts/ironcage.mjs author --model example-author-model --session 22222222-2222-4222-8222-222222222222
 git diff > /tmp/change.diff
-IRONCAGE_API_KEY=... IRONCAGE_REVIEW_MODEL=... npm run review -- --diff /tmp/change.diff
+IRONCAGE_REVIEW_MODEL=reviewer-model node scripts/ironcage.mjs review --diff /tmp/change.diff
 ```
 
-The key is read from `IRONCAGE_API_KEY`, sealed with `ClassifiedToken`, and declassified only inside `src/capabilities/llm-http.ts` with purpose `auth-handshake`. It is not accepted as an argument, not written to the JSON report, and redacted from provider errors. The CLI mints a new UUID v4 session on every run. Set `IRONCAGE_AUTHOR_MODEL` (and optionally `IRONCAGE_AUTHOR_SESSION`) and the run refuses when the reviewer would reuse them. The default provider is OpenAI-compatible HTTPS; `IRONCAGE_REVIEW_PROVIDER=anthropic` selects Anthropic. Cleartext URLs and credentials embedded in the base URL are refused.
+The credential is loaded from the OS keychain, then `IRONCAGE_CREDENTIAL_HELPER`, then `IRONCAGE_API_KEY`. It is sealed with `ClassifiedToken` and declassified only inside `src/capabilities/llm-http.ts` with purpose `auth-handshake`. It is not accepted as an argument, not written to the JSON report, and redacted from provider errors. `doctor` reports presence as `set` or `missing` and probes `{base}/models` without sending the key.
 
-A finding is `severity`, `file`, `line`, `rule`, and `explanation`. Severity `error` fails the review (exit 1). Warnings and notes are reported and the verdict stays pass. Exit 2 means the diff, checklist, identity, or key was not usable. See [docs/reviewer.md](docs/reviewer.md).
+The CLI mints a new UUID v4 session on every run. Author identity comes from `ironcage.author.json`, then `Ironcage-Author-Model` / `Ironcage-Author-Session` lines, then the author environment variables. The run refuses when the reviewer model or the new session matches that record. The default provider is OpenAI-compatible HTTPS; `IRONCAGE_REVIEW_PROVIDER=anthropic` selects Anthropic. Cleartext URLs and credentials embedded in the base URL are refused.
 
-The `Independent reviewer` workflow runs this on pull requests only when the `IRONCAGE_API_KEY` secret is set. Without that secret the job logs a skip and exits 0. Set the repository variable `IRONCAGE_REVIEW_MODEL` before enabling the secret. `IRONCAGE_AUTHOR_MODEL` should be the model the coding agent uses.
+A finding is `severity`, `file`, `line`, `rule`, and `explanation`. Severity `error` fails the review (exit 1). Warnings and notes are reported and the verdict stays pass. Exit 2 means the diff, checklist, identity, or key was not usable. See [docs/reviewer.md](docs/reviewer.md) and [docs/threat-model.md](docs/threat-model.md).
+
+The `Independent reviewer` workflow runs this on pull requests only when the `IRONCAGE_API_KEY` secret is set. Without that secret the job logs a skip and exits 0. Set the repository variable `IRONCAGE_REVIEW_MODEL` before enabling the secret. Commit `ironcage.author.json` or add the author lines to the pull request body so independence does not depend on an author-model variable.
 
 ## Checklist
 
-`checklist/version.yaml` is the checklist version. Every other `checklist/<id>.yaml` file is one rule with `id`, `description`, `example`, and `enforcement` (`lint`, `test`, or `reviewer`). The seeded rules cover hallucinated imports, missing error handling, silent catches, dead code, unbounded loops, missing tests, hardcoded secrets, console logging, untyped `any`, giant files and functions, duplicated logic, and unvalidated input. Lint-owned rules are the ones the fence already rejects. The rest are for the independent reviewer. Adding a rule from a real bug is described in [docs/checklist.md](docs/checklist.md).
+`checklist/version.yaml` is the checklist version. Every other `checklist/<id>.yaml` file is one rule with `id`, `description`, `example`, and `enforcement` (`lint`, `test`, or `reviewer`). The seeded rules cover hallucinated imports, missing error handling, silent catches, dead code, unbounded loops, missing tests, hardcoded secrets, console logging, untyped `any`, giant files and functions, duplicated logic, and unvalidated input. Lint-owned rules are the ones the fence already rejects. The rest are for the independent reviewer. Adding a rule from a real bug is described in [docs/checklist.md](docs/checklist.md). [docs/incidents/silent-catch.md](docs/incidents/silent-catch.md) is the worked example.
 
 ## Security scans
 
@@ -135,20 +137,17 @@ Pull requests and pushes to `main` run three scanners in `.github/workflows/ci.y
 - gitleaks 8.30.1. `.gitleaks.toml` allows the ClassifiedBox fixture in `src/example.ts` and the older commit that contained documentation samples. A new secret still fails the scan.
 - Semgrep 1.182.1 with the `p/typescript` ruleset (`semgrep scan`, no Semgrep Cloud token)
 
-CodeQL is not used here. On a private repository, CodeQL code scanning requires GitHub Code Security. Semgrep's OSS CLI and the gitleaks CLI run without that license. All three jobs must pass.
+Actions are pinned to full commit SHAs. Dependabot opens updates for npm and for those Actions. CodeQL is not enabled yet. On a private repository, CodeQL code scanning requires GitHub Code Security. Semgrep's OSS CLI and the gitleaks CLI run without that license. Enable CodeQL after the repository is public. All three jobs must pass.
+
+## Launch
+
+`package.json` is publish-ready (`bin`, `files`, `engines`, `repository`) and this tree does not publish itself. The public name is Ironcage. Branch protection, the npm account, CodeQL, and repository visibility are listed in [docs/launch-checklist.md](docs/launch-checklist.md). [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) are the contribution and conduct documents.
 
 ## Fence follow-ups
 
-- Turn on branch protection that requires code-owner review. Until then, CODEOWNERS does not block a push.
+- Turn on branch protection that requires code-owner review. Until then, CODEOWNERS does not block a push. The owner is `@THE-R1CK3ST-RICK`.
 - Treat the checksum as review-gated, not as a signature.
-- Add FileSystem and Config capabilities. Do not widen the logger exemption. The HTTPS reviewer transport is the network capability for this phase.
+- Add FileSystem and Config capabilities. Do not widen the logger exemption. Review HTTPS, the reachability probe, and credential commands are the host capabilities for this phase.
 - Persist the audit log. The current log and the `safeLog` drop counter are process-local memory.
 - Decide a stronger seal than a `WeakMap`. A debugger can still read the value. `node:inspector` is banned at lint time only.
 - Values shorter than 4 characters are compared by equality so they do not collide with an actor name. Substring matching starts at 4 characters. Timestamps are compared by exact equality.
-- Pin GitHub Action SHAs if the supply chain for Actions becomes in scope.
-
-## Phase 3
-
-- BYOK UX: a setup command that checks the provider without printing the key, OS keychain or a secret manager instead of a raw environment variable, and a recorded author model so independence does not depend on a second variable.
-- Docs: a public walkthrough, a threat model for the reviewer session, and incident notes that show a bug becoming a checklist rule.
-- Public launch: visibility stays private until the maintainer changes it. Before that, require CODEOWNERS review, pin Actions, publish the `ironcage` bin, and turn on CodeQL once the repository is public.

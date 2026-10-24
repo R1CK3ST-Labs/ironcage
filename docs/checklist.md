@@ -23,6 +23,8 @@ The report from `ironcage review` includes `checklistVersion`, so a result can b
 
 ## Add a rule from a real bug
 
+[incidents/silent-catch.md](incidents/silent-catch.md) is an example of this path: a swallowed error became `silent-catch`.
+
 1. Write down the bug: the pull request or commit, the bad diff, and which check failed to catch it.
 2. Reduce the bad code to a short `example`. Use a placeholder instead of a real credential, and do not include a working exploit.
 3. Add `checklist/<id>.yaml` with `id`, `description`, `example`, and `enforcement`.

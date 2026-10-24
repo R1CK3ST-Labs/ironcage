@@ -50,8 +50,11 @@ const input = (overrides: Partial<ReviewInput> = {}): ReviewInput => ({
   checklistFiles: checklist,
   apiKey: sampleCredential,
   reviewerModel: "reviewer-model",
-  authorModel: "author-model",
-  authorSessionId: AUTHOR_SESSION,
+  author: {
+    source: "env",
+    model: "author-model",
+    sessionId: AUTHOR_SESSION,
+  },
   sessionId: SESSION,
   ...overrides,
 });
@@ -103,6 +106,7 @@ describe("diff and identity", () => {
         reviewerModel: "Author-Model",
         authorModel: "author-model",
         authorSessionId: "",
+        authorSource: "env",
         sessionId: SESSION,
       }),
     );
@@ -128,6 +132,8 @@ describe("runReview", () => {
     expect(exit.value.reviewer.role).toBe("independent-reviewer");
     expect(exit.value.reviewer.sessionId).toBe(SESSION);
     expect(exit.value.reviewer.authorModel).toBe("author-model");
+    expect(exit.value.reviewer.authorSessionId).toBe(AUTHOR_SESSION);
+    expect(exit.value.reviewer.authorSource).toBe("env");
     expect(exit.value.checklistVersion).toBe(1);
     const report = JSON.stringify(exit.value);
     expect(report.includes(sampleCredential)).toBe(false);
@@ -140,6 +146,9 @@ describe("runReview", () => {
     expect(call?.system.includes("not the author")).toBe(true);
     expect(call?.system.includes(SESSION)).toBe(true);
     expect(call?.system.includes("unvalidated-input")).toBe(true);
+    expect(call?.system.includes("author-model")).toBe(true);
+    expect(call?.system.includes(AUTHOR_SESSION)).toBe(true);
+    expect(call?.system.includes("Author record: env")).toBe(true);
     expect(call?.user.includes("src/new.ts")).toBe(true);
   });
 
@@ -194,7 +203,45 @@ describe("runReview", () => {
     const exit = await run.exit;
     expect(run.seen).toHaveLength(0);
     expect(details(exit)).toContain("must differ");
+    expect(details(exit)).toContain("IRONCAGE_AUTHOR_MODEL");
     expect(Exit.isFailure(exit) && exitCodeForError(exit.cause)).toBe(2);
+  });
+
+  it("treats the recorded author manifest as the independence source", async () => {
+    const blocked = runWith(
+      '{"findings":[]}',
+      input({
+        reviewerModel: "cursor-author",
+        author: {
+          source: "manifest",
+          model: "cursor-author",
+          sessionId: AUTHOR_SESSION,
+        },
+      }),
+    );
+    const blockedExit = await blocked.exit;
+    expect(blocked.seen).toHaveLength(0);
+    expect(details(blockedExit)).toContain("author manifest");
+
+    const allowed = runWith(
+      '{"findings":[]}',
+      input({
+        reviewerModel: "author-model",
+        author: {
+          source: "manifest",
+          model: "cursor-author",
+          sessionId: AUTHOR_SESSION,
+        },
+      }),
+    );
+    const allowedExit = await allowed.exit;
+    expect(allowed.seen).toHaveLength(1);
+    expect(Exit.isSuccess(allowedExit)).toBe(true);
+    if (Exit.isSuccess(allowedExit)) {
+      expect(allowedExit.value.reviewer.authorSource).toBe("manifest");
+      expect(allowedExit.value.reviewer.authorModel).toBe("cursor-author");
+      expect(JSON.stringify(allowedExit.value).includes(sampleCredential)).toBe(false);
+    }
   });
 
   it("fails closed on an unknown rule and on a missing key", async () => {
@@ -246,6 +293,26 @@ describe("cli arguments", () => {
     expect(positional._tag).toBe("invalid");
     if (positional._tag === "invalid") {
       expect(positional.details.includes(sampleCredential)).toBe(false);
+    }
+    const doctorKey = parseArgs(["doctor", "--api-key", sampleCredential]);
+    expect(doctorKey._tag).toBe("invalid");
+    if (doctorKey._tag === "invalid") {
+      expect(doctorKey.details.includes(sampleCredential)).toBe(false);
+    }
+    const author = parseArgs([
+      "author",
+      "--model",
+      "author-model",
+      "--session",
+      AUTHOR_SESSION,
+    ]);
+    expect(author._tag === "author" && author.outPath).toBe("ironcage.author.json");
+    const doctor = parseArgs(["doctor", "--offline", "--key-source", "env"]);
+    expect(doctor._tag === "doctor" && doctor.offline && doctor.keySource).toBe("env");
+    const badSource = parseArgs(["doctor", "--key-source", sampleCredential]);
+    expect(badSource._tag).toBe("invalid");
+    if (badSource._tag === "invalid") {
+      expect(badSource.details.includes(sampleCredential)).toBe(false);
     }
   });
 });
