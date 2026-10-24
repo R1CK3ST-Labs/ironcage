@@ -1,5 +1,11 @@
 node_modules/
 dist/
+coverage/
+
+# Created only while fence tests lint a temporary source file.
+src/__fence_probe__.ts
+src/__probe_*.ts
+src/capabilities/__probe_*.ts
 .DS_Store
 Thumbs.db
 npm-debug.log*

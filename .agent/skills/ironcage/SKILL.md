@@ -18,21 +18,21 @@ Ironcage places coding agents inside an AST sandbox governed by ESLint (`eslint.
 |  [Agent Code in src/]                                              |
 |    * Zero `any` or type assertions (`as ...`)                      |
 |    * Zero `@ts-*` suppression directives                           |
-|    * Zero ambient globals (`process`, `fetch`, `globalThis`)       |
+|    * Zero ambient globals (`console`, `process`, `globalThis`)     |
 |    * Pure Effect-TS control flow (no raw `try/catch`)              |
 |    * Opaque PII confinement (`ClassifiedBox<Tag>`, `declassify`)   |
 |         |                                                          |
 |         v (Explicit Capability Tokens)                             |
 |  [src/capabilities/] (Audited Host Adapters)                       |
-|    * Logger, FileSystem, Network layers                            |
-|    * Encapsulates raw Node I/O and ambient side-effects            |
+|    * Logger is the only shipped capability                         |
+|    * Only logger.ts may call console                               |
 +--------------------------------------------------------------------+
 ```
 
 ## Mandatory Guardrail Rules
 
 ### 1. Zero Type Escapes
-* Never use `any`. Use `unknown` and validate via Zod or `@effect/schema`.
+* Never use `any`. Use `unknown` and validate via Zod.
 * Never use `as Type` or double casts (`as unknown as Type`). ESLint enforces `assertionStyle: "never"`.
 * Never suppress compiler errors with `// @ts-ignore` or `// @ts-expect-error`.
 
@@ -41,12 +41,16 @@ Ironcage places coding agents inside an AST sandbox governed by ESLint (`eslint.
 * All imports must be static ESM statements.
 
 ### 3. Capability-Mediated Host I/O
-* Never import `fs`, `child_process`, `net`, `http`, `vm`, or `worker_threads` outside `src/capabilities/`.
-* Host operations must be implemented as Effect services:
+* Never import `fs`, `child_process`, `net`, `http`, `https`, `os`, `vm`, `worker_threads`, or `process` outside `src/capabilities/`. Ban both `name` and `node:name`, including `fs/promises` and `node:process`.
+* Never call `console` outside `src/capabilities/logger.ts`. Log through the `Logger` capability.
+* Host operations must be implemented as Effect 4 services (`Context.Tag` does not exist):
   ```typescript
-  export class HostAdapter extends Context.Tag("HostAdapter")<HostAdapter, HostService>() {}
+  export class HostAdapter extends Context.Service<HostAdapter, HostService>()(
+    "HostAdapter",
+  ) {}
   ```
 * Provide implementations via `Layer` to the execution runner.
+* Inline disable comments do not suppress fence rules.
 
 ### 4. Pure Functional Control Flow
 * Never write raw `try { ... } catch (e) { ... }`.
@@ -57,29 +61,30 @@ Ironcage places coding agents inside an AST sandbox governed by ESLint (`eslint.
   ```typescript
   export interface ClassifiedBox<Tag extends string> {
     readonly _tag: Tag;
-    readonly __classifiedValue: string;
+    readonly toJSON: () => string;
+    readonly toString: () => string;
+    readonly valueOf: () => string;
   }
   ```
-* **Template Coercion Prevention**: `ClassifiedBox` is an object, preventing accidental template string interpolation (`${payload.email}` fails `restrict-template-expressions` and `tsc`).
-* **Direct Property Access Block**: Direct access to `box.__classifiedValue` is banned across the codebase via ESLint `no-restricted-properties` (only `src/security/pii.ts` is exempted).
-* **Mandatory Audit Trail**: PII can only be extracted through `declassify(box, audit)` with an explicit audit purpose:
+* **Template Coercion Prevention**: `ClassifiedBox` is an object, so `` `${payload.email}` `` fails `restrict-template-expressions` and `tsc`.
+* **Direct Property Access Block**: Direct access to `box.__classifiedValue` is banned in every file, including `src/security/pii.ts`. The getter returns a redacted label. The plaintext is in a private WeakMap.
+* **Mandatory Audit Trail**: `declassify` is an Effect. It records who (`actor`), why (`purpose`), and when (`Clock`). The entry never contains the value:
   ```typescript
-  export interface DeclassifyAudit {
-    readonly purpose: "billing" | "auth-handshake" | "user-facing-display" | "audit-log";
-  }
+  const revealed = yield* declassify(box, {
+    purpose: "audit-log",
+    actor: "workflow.name",
+  });
   ```
-* **Safe Logging**: `safeLog` rejects raw `ClassifiedBox` inputs at compile time.
+* **Safe Logging**: `safeLog` rejects a raw `ClassifiedBox` at compile time. A non-string that reaches `safeLogRuntime` increments `readDroppedLogCount()` and warns without the value.
+* **Redaction**: `toJSON`, `toString`, `valueOf`, and Node inspect return `[REDACTED_<Tag>]`.
 
 ## Verification Checklist
 
 Always run these verification steps prior to reporting task completion:
 
-1. **Type Check**:
-   ```bash
-   npx tsc --noEmit
-   ```
-2. **AST & Guardrail Linting**:
-   ```bash
-   npx eslint .
-   ```
-3. Ensure both commands exit with code `0`.
+1. **Type Check**: `npm run check`
+2. **Lint** (`--max-warnings 0`): `npm run lint`
+3. **Tests**: `npm test`
+4. **Fence lock**: `npm run verify-fence`
+
+All four commands must exit with code `0`. See `docs/fence-lock.md`. Do not regenerate `fence.lock.json` unless a locked fence file changed on purpose.

@@ -1,0 +1,12 @@
+export const REQUIRED_HOST_ROOTS: readonly string[];
+export const hostImportGroups: readonly string[];
+export const extraHostSpecifiers: readonly string[];
+export const requiredHostImportSpecs: readonly string[];
+export const AGENT_GLOBAL_NAMES: readonly string[];
+export const SYNTAX_DYNAMIC_IMPORT: string;
+export const SYNTAX_TRY: string;
+export const SYNTAX_REQUIRE: string;
+export const SYNTAX_GLOBAL_MEMBER: string;
+export const SYNTAX_GLOBAL_COMPUTED: string;
+export const REQUIRED_SYNTAX_SELECTORS: readonly string[];
+export const CLASSIFIED_PROPERTY: string;
