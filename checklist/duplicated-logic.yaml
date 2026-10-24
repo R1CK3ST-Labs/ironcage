@@ -1,0 +1,9 @@
+id: duplicated-logic
+enforcement: reviewer
+description: >
+  The same decision or transformation is copied into a second place.
+  Identical consecutive statements are a lint error; the reviewer looks
+  for the same logic repeated with small edits.
+example: |
+  const priceA = cents > 0 ? cents / 100 : 0;
+  const priceB = other > 0 ? other / 100 : 0;

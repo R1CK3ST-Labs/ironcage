@@ -1,0 +1,13 @@
+id: dead-code
+enforcement: reviewer
+description: >
+  The diff adds code that cannot run or that nothing calls. Unused locals
+  are already a lint error; unused exports and unreachable branches still
+  need a reviewer.
+example: |
+  export const format = (value: string): string => {
+    if (value.length >= 0) {
+      return value.trim();
+    }
+    return value.toUpperCase();
+  };

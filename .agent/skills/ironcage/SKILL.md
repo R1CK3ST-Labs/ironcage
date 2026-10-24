@@ -88,3 +88,5 @@ Always run these verification steps prior to reporting task completion:
 4. **Fence lock**: `npm run verify-fence`
 
 All four commands must exit with code `0`. See `docs/fence-lock.md`. Do not regenerate `fence.lock.json` unless a locked fence file changed on purpose.
+
+`IRONCAGE_API_KEY` is read only by `scripts/ironcage.mjs`. Do not read `process.env` from `src/`. The independent reviewer and the checklist are described in `docs/reviewer.md` and `docs/checklist.md`.

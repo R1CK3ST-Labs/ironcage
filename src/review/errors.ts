@@ -1,0 +1,71 @@
+import { Cause, Data, Option } from "effect";
+
+export class ChecklistError extends Data.TaggedError("ChecklistError")<{
+  readonly details: string;
+}> {}
+
+export class DiffError extends Data.TaggedError("DiffError")<{
+  readonly details: string;
+}> {}
+
+export class IndependenceError extends Data.TaggedError("IndependenceError")<{
+  readonly details: string;
+}> {}
+
+export class ReviewConfigError extends Data.TaggedError("ReviewConfigError")<{
+  readonly details: string;
+}> {}
+
+export class ReviewProviderError extends Data.TaggedError("ReviewProviderError")<{
+  readonly details: string;
+}> {}
+
+export class FindingsError extends Data.TaggedError("FindingsError")<{
+  readonly details: string;
+}> {}
+
+export class JsonParseError extends Data.TaggedError("JsonParseError")<{
+  readonly details: string;
+}> {}
+
+export type ReviewError =
+  | ChecklistError
+  | DiffError
+  | IndependenceError
+  | ReviewConfigError
+  | ReviewProviderError
+  | FindingsError;
+
+const reviewDetails = (error: ReviewError): string => `${error._tag}: ${error.details}`;
+
+const knownReviewError = (error: unknown): error is ReviewError =>
+  error instanceof ChecklistError ||
+  error instanceof DiffError ||
+  error instanceof IndependenceError ||
+  error instanceof ReviewConfigError ||
+  error instanceof ReviewProviderError ||
+  error instanceof FindingsError;
+
+/** Render a failure without dumping the fiber, the request, or the API key. */
+export const renderFailure = (cause: Cause.Cause<unknown>): string => {
+  const found = Cause.findErrorOption(cause);
+  if (Option.isSome(found) && knownReviewError(found.value)) {
+    return reviewDetails(found.value);
+  }
+  return "review failed with an unexpected defect";
+};
+
+/**
+ * Exit 2 is a local problem (checklist, diff, identity, missing key).
+ * Exit 1 is a review that did not pass or a provider that did not answer.
+ */
+export const exitCodeForError = (cause: Cause.Cause<unknown>): number => {
+  const found = Cause.findErrorOption(cause);
+  if (!Option.isSome(found) || !knownReviewError(found.value)) {
+    return 1;
+  }
+  if (found.value instanceof ReviewProviderError || found.value instanceof FindingsError) {
+    return 1;
+  }
+  return 2;
+};

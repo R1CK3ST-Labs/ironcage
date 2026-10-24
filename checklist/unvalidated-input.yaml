@@ -1,0 +1,9 @@
+id: unvalidated-input
+enforcement: reviewer
+description: >
+  Data from outside the function is used before a schema parse. Boundaries
+  take unknown and return a typed error when parsing fails.
+example: |
+  export const greet = (input: { name: string }): string => {
+    return input.name.trim();
+  };

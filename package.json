@@ -12,6 +12,7 @@
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
     "verify-fence": "node scripts/verify-fence.mjs",
+    "review": "npm run build && node scripts/ironcage.mjs review",
     "ci": "npm run lint && npm run check && npm run test && npm run verify-fence"
   },
   "keywords": [
@@ -23,6 +24,9 @@
   ],
   "author": "",
   "license": "Apache-2.0",
+  "bin": {
+    "ironcage": "./scripts/ironcage.mjs"
+  },
   "dependencies": {
     "effect": "^4.0.6",
     "zod": "^4.6.7"

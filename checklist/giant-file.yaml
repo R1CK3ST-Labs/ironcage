@@ -1,0 +1,10 @@
+id: giant-file
+enforcement: reviewer
+description: >
+  A new or edited file is over 400 lines, or a new or edited function is
+  over 80 lines. Split it by responsibility before adding more behavior.
+example: |
+  export const handle = (input: unknown): string => {
+    // one function that parses, authorizes, writes, and formats the reply
+    return "ok";
+  };

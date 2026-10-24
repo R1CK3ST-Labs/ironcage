@@ -1,0 +1,10 @@
+id: missing-error-handling
+enforcement: reviewer
+description: >
+  A call that can fail is ignored. The result is not checked and no typed
+  error is returned to the caller.
+example: |
+  export const load = (id: string): string => {
+    const parsed = schema.safeParse(id);
+    return parsed.data.name;
+  };

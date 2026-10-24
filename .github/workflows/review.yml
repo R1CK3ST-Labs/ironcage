@@ -1,0 +1,57 @@
+name: Independent reviewer
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    name: ironcage review
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Check reviewer key
+        id: key
+        env:
+          IRONCAGE_API_KEY: ${{ secrets.IRONCAGE_API_KEY }}
+        run: |
+          if [ -z "$IRONCAGE_API_KEY" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "IRONCAGE_API_KEY is not configured. Skipping independent review."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Review pull request diff
+        if: steps.key.outputs.configured == 'true'
+        env:
+          IRONCAGE_API_KEY: ${{ secrets.IRONCAGE_API_KEY }}
+          IRONCAGE_REVIEW_MODEL: ${{ vars.IRONCAGE_REVIEW_MODEL }}
+          IRONCAGE_AUTHOR_MODEL: ${{ vars.IRONCAGE_AUTHOR_MODEL }}
+          IRONCAGE_AUTHOR_SESSION: ${{ vars.IRONCAGE_AUTHOR_SESSION }}
+          IRONCAGE_REVIEW_PROVIDER: ${{ vars.IRONCAGE_REVIEW_PROVIDER }}
+          IRONCAGE_REVIEW_BASE_URL: ${{ vars.IRONCAGE_REVIEW_BASE_URL }}
+        run: |
+          git fetch --no-tags origin "${{ github.event.pull_request.base.sha }}"
+          git diff --no-ext-diff --unified=3 \
+            "${{ github.event.pull_request.base.sha }}" \
+            "${{ github.sha }}" > "${RUNNER_TEMP}/ironcage.diff"
+          node scripts/ironcage.mjs review --diff "${RUNNER_TEMP}/ironcage.diff" --checklist checklist

@@ -1,0 +1,11 @@
+id: silent-catch
+enforcement: lint
+description: >
+  An error is caught and discarded. The fence rejects every raw try
+  statement, including a catch that does nothing.
+example: |
+  try {
+    save(user);
+  } catch {
+    // ignored
+  }

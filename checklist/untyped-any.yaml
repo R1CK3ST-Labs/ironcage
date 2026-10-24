@@ -1,0 +1,9 @@
+id: untyped-any
+enforcement: lint
+description: >
+  A value is typed as any, so the compiler no longer checks it. The fence
+  rejects explicit any and type assertions.
+example: |
+  export const read = (value: any): string => {
+    return value.name;
+  };

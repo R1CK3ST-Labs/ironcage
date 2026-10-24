@@ -1,0 +1,8 @@
+id: hallucinated-import
+enforcement: reviewer
+description: >
+  The diff imports a module or calls an API that does not exist in the
+  project, its declared dependencies, or the language runtime.
+example: |
+  import { readRemoteConfig } from "./config/does-not-exist.js";
+  export const value = readRemoteConfig();
