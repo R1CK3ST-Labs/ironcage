@@ -8,9 +8,10 @@ All code authored in `src/` (outside `src/capabilities/`) is strictly confined. 
 - Follow user and repository instructions first.
 - Zero suppression comments: Never emit `ai-guard-disable`, `eslint-disable`, `@ts-ignore`, or `@ts-expect-error`.
 - Zero type escapes: No `any`, no type assertions (`as ...`), and no double casts.
-- No ambient host globals: Accessing `process`, `fetch`, `globalThis`, `Function`, `Reflect`, or `window` is banned.
-- No dynamic execution: `eval`, `new Function()`, dynamic `import()`, and CommonJS `require()` are banned.
-- Host I/O isolation: Node host modules (`fs`, `child_process`, `net`, `http`, `vm`, `worker_threads`) are banned in `src/` and only permitted in `src/capabilities/`.
+- No ambient host globals: Accessing `console`, `process`, `fetch`, `globalThis`, `Function`, `Reflect`, or `window` is banned. `globalThis.process` and `node:process` are banned too.
+- No console outside `src/capabilities/logger.ts`. Route logging through the Effect `Logger` capability.
+- No dynamic execution: `eval`, `new Function()`, dynamic `import()`, and CommonJS `require()` are banned. Inline disable comments do not turn rules off.
+- Host I/O isolation: Node host modules (`fs`, `child_process`, `net`, `http`, `https`, `os`, `vm`, `worker_threads`, `process`, both `x` and `node:x`) are banned in `src/` and only permitted in `src/capabilities/`.
 
 ## Error Handling
 
@@ -26,7 +27,7 @@ Good: Effect.fail(new SpecificDomainError({ details: "failed" }))
 
 Rule: no-restricted-globals (process)
 Bad:  const apiKey = process.env.API_KEY;
-Good: Access environment variables through an audited capability in src/capabilities/ or inject via Effect Context.Tag.
+Good: Access environment variables through an audited capability in src/capabilities/ or inject via Effect Context.Service.
 
 ## Async Correctness
 
@@ -48,7 +49,7 @@ Rule: Opaque ClassifiedBox Confinement
 Bad:  safeLog(user.email); // Compile error
 Bad:  `User: ${user.email}`; // restrict-template-expressions lint error
 Bad:  user.email.__classifiedValue; // no-restricted-properties lint error
-Good: const email = declassify(user.email, { purpose: "audit-log" }); yield* safeLog(`User: ${email}`);
+Good: const email = yield* declassify(user.email, { purpose: "audit-log", actor: "workflow.name" }); yield* safeLog(`User id logged; email characters=${String(email.length)}`);
 
 ## Security & SQL
 

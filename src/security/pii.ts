@@ -1,59 +1,195 @@
-import { z } from "zod";
 import { Effect } from "effect";
+import { z } from "zod";
 import { Logger } from "../capabilities/logger.js";
+import {
+  AuditError,
+  AuditLog,
+  Clock,
+  type DeclassifyAudit,
+  type DeclassifyAuditEntry,
+} from "./audit.js";
 
-// 1. Opaque Classified Box Interface with JSON Redaction
+/**
+ * Opaque classified value.
+ *
+ * The plaintext lives in a module-private WeakMap. The object itself only
+ * exposes redacted `toJSON`, `toString`, `valueOf`, and Node inspect hooks.
+ * A non-enumerable `__classifiedValue` getter returns the redacted label so
+ * property access cannot reveal the plaintext. `declassify` is the only
+ * reader, and it writes an audit entry that does not contain the value.
+ */
 export interface ClassifiedBox<Tag extends string> {
   readonly _tag: Tag;
-  readonly __classifiedValue: string;
   readonly toJSON: () => string;
+  readonly toString: () => string;
+  readonly valueOf: () => string;
 }
 
-// 2. Transformed Zod Schemas returning Opaque Boxes
+const sealedValues = new WeakMap<ClassifiedBox<string>, string>();
+
+const redactedFor = (tag: string): string => `[REDACTED_${tag}]`;
+
+/**
+ * Substring checks false-positive when a very short value is contained in an
+ * ordinary actor name. Values shorter than this are compared for equality.
+ */
+const SUBSTRING_LEAK_FLOOR = 4;
+
+const containsValue = (field: string, secret: string): boolean => {
+  if (secret.length === 0) {
+    return false;
+  }
+  if (secret.length < SUBSTRING_LEAK_FLOOR) {
+    return field === secret;
+  }
+  return field.includes(secret);
+};
+
+const seal = <Tag extends string>(tag: Tag, value: string): ClassifiedBox<Tag> => {
+  const redacted = redactedFor(tag);
+  const box: ClassifiedBox<Tag> = {
+    _tag: tag,
+    toJSON: () => redacted,
+    toString: () => redacted,
+    valueOf: () => redacted,
+  };
+  Object.defineProperty(box, "__classifiedValue", {
+    enumerable: false,
+    configurable: false,
+    get: () => redacted,
+  });
+  Object.defineProperty(box, Symbol.for("nodejs.util.inspect.custom"), {
+    enumerable: false,
+    configurable: false,
+    writable: false,
+    value: () => redacted,
+  });
+  Object.defineProperty(box, Symbol.toPrimitive, {
+    enumerable: false,
+    configurable: false,
+    writable: false,
+    value: () => redacted,
+  });
+  sealedValues.set(box, value);
+  return Object.freeze(box);
+};
+
 export const ClassifiedEmail = z
-  .string()
   .email()
-  .transform((val): ClassifiedBox<"ClassifiedEmail"> => ({
-    _tag: "ClassifiedEmail",
-    __classifiedValue: val,
-    toJSON: () => "[REDACTED_ClassifiedEmail]",
-  }));
+  .transform((val): ClassifiedBox<"ClassifiedEmail"> => seal("ClassifiedEmail", val));
 export type ClassifiedEmail = z.infer<typeof ClassifiedEmail>;
 
 export const ClassifiedToken = z
   .string()
   .min(1)
-  .transform((val): ClassifiedBox<"ClassifiedToken"> => ({
-    _tag: "ClassifiedToken",
-    __classifiedValue: val,
-    toJSON: () => "[REDACTED_ClassifiedToken]",
-  }));
+  .transform((val): ClassifiedBox<"ClassifiedToken"> => seal("ClassifiedToken", val));
 export type ClassifiedToken = z.infer<typeof ClassifiedToken>;
 
 export type ClassifiedPII = ClassifiedEmail | ClassifiedToken;
 
-// 3. Audited Declassification Transform
-export interface DeclassifyAudit {
-  readonly purpose: "billing" | "auth-handshake" | "user-facing-display" | "audit-log";
-}
+const entryLeaks = (entry: DeclassifyAuditEntry, secret: string): boolean =>
+  containsValue(entry.actor, secret) ||
+  entry.at === secret ||
+  entry.tag === secret ||
+  entry.purpose === secret ||
+  entry.event === secret;
 
-export function declassify(box: ClassifiedPII, _audit: DeclassifyAudit): string {
-  return box.__classifiedValue;
-}
+/**
+ * Reveal a classified value and append a structured audit entry.
+ *
+ * The entry records who (`actor`), why (`purpose`), and when (`Clock`).
+ * It is refused when any recorded field would contain the value.
+ */
+export const declassify = (
+  box: ClassifiedPII,
+  audit: DeclassifyAudit,
+): Effect.Effect<string, AuditError, AuditLog | Clock> =>
+  Effect.gen(function* () {
+    const secret = sealedValues.get(box);
+    if (secret === undefined) {
+      return yield* Effect.fail(
+        new AuditError({
+          details: "classified box was not issued by ironcage",
+        }),
+      );
+    }
+    const actor = audit.actor.trim();
+    if (actor.length === 0) {
+      return yield* Effect.fail(
+        new AuditError({ details: "declassify requires a non-empty actor" }),
+      );
+    }
+    if (containsValue(audit.actor, secret) || containsValue(actor, secret)) {
+      return yield* Effect.fail(
+        new AuditError({
+          details: "declassify actor must not contain the classified value",
+        }),
+      );
+    }
+    const clock = yield* Clock;
+    const at = clock.nowIso();
+    if (at === secret) {
+      return yield* Effect.fail(
+        new AuditError({
+          details: "declassify timestamp must not be the classified value",
+        }),
+      );
+    }
+    const entry: DeclassifyAuditEntry = {
+      event: "declassify",
+      tag: box._tag,
+      purpose: audit.purpose,
+      actor,
+      at,
+    };
+    if (entryLeaks(entry, secret)) {
+      return yield* Effect.fail(
+        new AuditError({
+          details: "audit entry would have contained the classified value",
+        }),
+      );
+    }
+    const log = yield* AuditLog;
+    yield* log.record(entry);
+    return secret;
+  });
 
-// 4. Compile-time PII rejection types
 type IsClassified<T> = [T] extends [ClassifiedPII] ? true : false;
 
-type ValidateSafe<T> =
-  IsClassified<T> extends true
-    ? "COMPILE_ERROR: Direct logging of classified PII is banned. Pass through declassify() first."
-    : T;
+type ValidateSafe<T> = IsClassified<T> extends true
+  ? "COMPILE_ERROR: Direct logging of classified PII is banned. Pass through declassify() first."
+  : T;
 
-// 5. SafeLog Effect helper
+let droppedLogCount = 0;
+
+/** How many non-string safeLog values have been refused in this process. */
+export const readDroppedLogCount = (): number => droppedLogCount;
+
+/**
+ * Runtime gate used by `safeLog`.
+ *
+ * Strings are written. Every other value increments the drop counter and
+ * emits a warning that does not include the value.
+ */
+export const safeLogRuntime = (
+  message: unknown,
+): Effect.Effect<void, never, Logger> =>
+  Effect.gen(function* () {
+    const logger = yield* Logger;
+    if (typeof message === "string") {
+      yield* logger.log(message);
+      return;
+    }
+    droppedLogCount += 1;
+    const dropped = droppedLogCount;
+    yield* logger.warn(
+      `safeLog dropped a non-string message; classified values are never written (dropped=${String(dropped)})`,
+    );
+  });
+
+/** Typed log facade. A ClassifiedBox argument is a compile error. */
 export function safeLog<T extends string | ClassifiedPII>(
-  message: ValidateSafe<T>
+  message: ValidateSafe<T>,
 ): Effect.Effect<void, never, Logger> {
-  return Effect.flatMap(Logger, (logger) =>
-    typeof message === "string" ? logger.log(message) : Effect.void
-  );
+  return safeLogRuntime(message);
 }

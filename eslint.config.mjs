@@ -1,12 +1,91 @@
 import tseslint from "typescript-eslint";
 import aiGuard from "eslint-plugin-ai-guard";
+import {
+  AGENT_GLOBAL_NAMES,
+  CLASSIFIED_PROPERTY,
+  hostImportGroups,
+  SYNTAX_DYNAMIC_IMPORT,
+  SYNTAX_GLOBAL_COMPUTED,
+  SYNTAX_GLOBAL_MEMBER,
+  SYNTAX_REQUIRE,
+  SYNTAX_TRY,
+} from "./scripts/fence-policy.mjs";
+
+// Fence rules live in this file. Inline suppression is disabled.
+// Update fence.lock.json when this file or the policy/verifier changes.
+// See docs/fence-lock.md.
+
+const tsFiles = ["src/**/*.ts", "src/**/*.tsx", "tests/**/*.ts"];
+
+const globalMessage = (name) => {
+  switch (name) {
+    case "console":
+      return "Route logging through the Logger capability. console can leak classified values.";
+    case "eval":
+      return "eval is banned.";
+    case "fetch":
+      return "Use an Effect HttpClient capability instead of global fetch.";
+    case "Function":
+      return "Dynamic Function construction is banned.";
+    case "global":
+      return "Direct global access is banned. It aliases globalThis.";
+    case "globalThis":
+      return "Direct globalThis access is banned. It can reach process and console.";
+    case "process":
+      return "Use an Effect capability instead of the process global.";
+    case "Reflect":
+      return "Reflect is banned to prevent capability bypass.";
+    case "self":
+      return "Direct self access is banned.";
+    case "window":
+      return "Direct window access is banned.";
+    default:
+      return "This global is banned inside the fence.";
+  }
+};
+
+const globalBan = (names) => [
+  "error",
+  ...names.map((name) => ({ name, message: globalMessage(name) })),
+];
+
+const syntaxBan = [
+  "error",
+  {
+    selector: SYNTAX_DYNAMIC_IMPORT,
+    message: "Dynamic import() is banned. All dependencies must be statically analyzable.",
+  },
+  {
+    selector: SYNTAX_TRY,
+    message: "Raw try/catch is banned. Use Effect.try / Effect.tryPromise with typed errors.",
+  },
+  {
+    selector: SYNTAX_REQUIRE,
+    message: "CommonJS require() is banned.",
+  },
+  {
+    selector: SYNTAX_GLOBAL_MEMBER,
+    message: "Member access on global aliases is banned. This blocks globalThis.process and globalThis.console.",
+  },
+  {
+    selector: SYNTAX_GLOBAL_COMPUTED,
+    message: "Computed access on global objects is banned.",
+  },
+];
 
 export default tseslint.config(
   {
-    ignores: ["dist/**", "node_modules/**", "eslint.config.mjs"],
+    ignores: ["dist/**", "node_modules/**", "coverage/**"],
   },
   {
-    files: ["src/**/*.ts", "src/**/*.tsx"],
+    files: ["**/*.{ts,tsx,mjs,cjs,js}"],
+    linterOptions: {
+      noInlineConfig: true,
+      reportUnusedDisableDirectives: "error",
+    },
+  },
+  {
+    files: tsFiles,
     languageOptions: {
       parserOptions: {
         projectService: true,
@@ -16,20 +95,18 @@ export default tseslint.config(
   },
   ...tseslint.configs.strictTypeChecked.map((config) => ({
     ...config,
-    files: ["src/**/*.ts", "src/**/*.tsx"],
+    files: tsFiles,
   })),
   {
-    files: ["src/**/*.ts", "src/**/*.tsx"],
+    files: tsFiles,
     plugins: {
       "ai-guard": aiGuard,
     },
     rules: aiGuard.configs.strict.rules,
   },
   {
-    files: ["src/**/*.ts", "src/**/*.tsx"],
-    ignores: ["src/capabilities/**"], // Only human-audited capability adapters may touch host I/O
+    files: tsFiles,
     rules: {
-      // 1. BAN TYPE ESCAPE HATCHES (Including the `as unknown as T` double-cast loophole)
       "@typescript-eslint/no-explicit-any": "error",
       "@typescript-eslint/no-unsafe-argument": "error",
       "@typescript-eslint/no-unsafe-assignment": "error",
@@ -56,69 +133,84 @@ export default tseslint.config(
           varsIgnorePattern: "^_",
         },
       ],
-
-      // 2. BAN EVAL, IMPLIED EVAL & FUNCTION CONSTRUCTORS
       "no-eval": "error",
       "no-new-func": "error",
       "no-implied-eval": "off",
       "@typescript-eslint/no-implied-eval": "error",
       "@typescript-eslint/no-require-imports": "error",
-
-      // 3. BAN AMBIENT GLOBALS (Force explicit Effect-TS Capability Tokens)
-      "no-restricted-globals": [
-        "error",
-        { name: "fetch", message: "Use an Effect HttpClient capability instead of global fetch." },
-        { name: "process", message: "Use an Effect Config/Env capability instead of global process." },
-        { name: "globalThis", message: "Direct globalThis access is banned to prevent sandbox escapes." },
-        { name: "Function", message: "Dynamic Function construction is banned." },
-        { name: "Reflect", message: "Reflect API is banned to prevent capability bypass." },
-      ],
-
-      // 4. BAN HOST I/O IMPORTS OUTSIDE `src/capabilities/`
-      "no-restricted-imports": [
+      "no-console": "error",
+      "no-warning-comments": [
         "error",
         {
-          paths: [
-            "fs", "node:fs", "fs/promises", "node:fs/promises",
-            "child_process", "node:child_process",
-            "net", "node:net", "http", "node:http", "https", "node:https",
-            "vm", "node:vm", "worker_threads", "node:worker_threads",
+          terms: [
+            "eslint-disable",
+            "eslint-enable",
+            "eslint-env",
+            "@ts-ignore",
+            "@ts-expect-error",
+            "@ts-nocheck",
+            "ai-guard-disable",
           ],
+          location: "anywhere",
         },
       ],
-
-      // 5. AST SELECTORS: BLOCK DYNAMIC IMPORT(), RAW TRY/CATCH & BRACKET GLOBAL BYPASSES
-      "no-restricted-syntax": [
-        "error",
-        {
-          selector: "ImportExpression",
-          message: "Dynamic import() is banned. All dependencies must be statically analyzable.",
-        },
-        {
-          selector: "TryStatement",
-          message: "Raw try/catch is banned. Use Effect.try / Effect.tryPromise with typed errors.",
-        },
-        {
-          selector: "MemberExpression[computed=true][object.name=/^(window|global|globalThis|self|process)$/]",
-          message: "Computed bracket access on global objects is banned (anti-obfuscation rule).",
-        },
-      ],
-
-      // 6. BAN DIRECT ACCESS TO CLASSIFIED VALUES
+      "no-restricted-globals": globalBan(AGENT_GLOBAL_NAMES),
+      "no-restricted-syntax": syntaxBan,
       "no-restricted-properties": [
         "error",
         {
-          property: "__classifiedValue",
-          message: "Direct access to __classifiedValue is banned. Use declassify(box, { purpose }) instead.",
+          property: CLASSIFIED_PROPERTY,
+          message:
+            "Direct access to __classifiedValue is banned. Use declassify(box, { purpose, actor }) instead.",
         },
       ],
     },
   },
   {
-    files: ["src/security/pii.ts"],
+    files: ["src/**/*.ts", "src/**/*.tsx", "tests/**/*.ts"],
+    ignores: ["src/capabilities/**"],
     rules: {
-      // Permit declassify() in pii.ts to extract __classifiedValue
-      "no-restricted-properties": "off",
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: [...hostImportGroups],
+              message:
+                "Host module imports are banned outside src/capabilities/. Use an Effect capability.",
+            },
+          ],
+        },
+      ],
     },
-  }
+  },
+  {
+    files: ["src/capabilities/logger.ts"],
+    rules: {
+      "no-console": "off",
+      "no-restricted-globals": globalBan(
+        AGENT_GLOBAL_NAMES.filter((name) => name !== "console"),
+      ),
+    },
+  },
+  {
+    files: ["eslint.config.mjs", "scripts/**/*.mjs", "vitest.config.mjs"],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: "module",
+    },
+    rules: {
+      "no-eval": "error",
+      "no-new-func": "error",
+      "no-implied-eval": "error",
+      "no-console": "error",
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: SYNTAX_DYNAMIC_IMPORT,
+          message: "Dynamic import() is banned.",
+        },
+      ],
+    },
+  },
 );

@@ -1,0 +1,12 @@
+# Ironcage fence lock. See docs/fence-lock.md.
+# GitHub enforces these owners only after branch protection requires code owner review.
+
+/eslint.config.mjs @THE-R1CK3ST-RICK
+/fence.lock.json @THE-R1CK3ST-RICK
+/scripts/ @THE-R1CK3ST-RICK
+/.github/CODEOWNERS @THE-R1CK3ST-RICK
+/.github/workflows/ @THE-R1CK3ST-RICK
+/src/security/ @THE-R1CK3ST-RICK
+/src/capabilities/ @THE-R1CK3ST-RICK
+/tests/ @THE-R1CK3ST-RICK
+/docs/fence-lock.md @THE-R1CK3ST-RICK

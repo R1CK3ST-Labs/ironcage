@@ -21,13 +21,15 @@ Any agent modifying or extending this repository must obey the following archite
 * Dynamic `import()` expressions (`ImportExpression`) are banned. All modules must be statically analyzable.
 
 ### 3. No Ambient Host Globals
-* Direct access to ambient globals (`process`, `globalThis`, `fetch`, `Function`, `Reflect`, `window`) is banned.
-* Accessing system environment variables or network I/O requires explicit Effect capability tokens (Context / Layer).
-* Computed bracket access on globals (e.g., `globalThis["fs"]` or `process["env"]`) is blocked via AST selectors.
+* Direct access to ambient globals (`console`, `process`, `globalThis`, `fetch`, `Function`, `Reflect`, `window`, `eval`) is banned.
+* `console.*` is banned everywhere except `src/capabilities/logger.ts`. Log through the `Logger` capability.
+* Accessing system environment variables or network I/O requires explicit Effect capability services (`Context.Service` / `Layer`). Effect 4 has no `Context.Tag`.
+* Member access and computed bracket access on globals (for example `globalThis.process` or `globalThis["process"]`) are blocked via AST selectors.
+* Inline disable comments do not suppress fence rules (`noInlineConfig`). Do not emit them.
 
 ### 4. Host I/O Isolation (`src/capabilities/`)
-* Imports of Node host modules (`fs`, `child_process`, `net`, `http`, `https`, `vm`, `worker_threads`) are banned in general code.
-* Only human-audited capability adapters placed strictly in `src/capabilities/` are permitted to import host modules or interact with ambient host runtime features.
+* Imports of Node host modules are banned in both the bare form and the `node:` form, including subpaths (`fs`, `node:fs`, `fs/promises`, `node:process`, `os`, `http`, `https`, `vm`, `worker_threads`, and the rest of `scripts/fence-policy.mjs`).
+* Only human-audited capability adapters placed strictly in `src/capabilities/` may import host modules. Those files still may not read `process` or `globalThis`. Only `logger.ts` may call `console`.
 
 ### 5. Deterministic Error Handling
 * Raw JavaScript `try/catch` statements (`TryStatement`) are banned.
@@ -36,9 +38,10 @@ Any agent modifying or extending this repository must obey the following archite
 ### 6. Classified PII Protection (Opaque `ClassifiedBox<Tag>` & Audited Declassification)
 * PII fields must use transformed schemas (`ClassifiedEmail`, `ClassifiedToken` from `src/security/pii.ts`) that produce opaque objects conforming to `ClassifiedBox<Tag>`.
 * **Template Coercion Prevention**: Because `ClassifiedBox` is an object, interpolating it into a template literal (e.g., `` `${payload.email}` ``) triggers compile-time rejections from `tsc` and `@typescript-eslint/restrict-template-expressions`.
-* **Property Access Lock**: Direct access to `box.__classifiedValue` is blocked across all user and agent code via ESLint `no-restricted-properties`. Only `src/security/pii.ts` is exempted.
-* **Audited Declassification**: PII can only be unwrapped by calling `declassify(box, audit)`, which requires a mandatory `DeclassifyAudit` payload detailing the explicit purpose (`"billing" | "auth-handshake" | "user-facing-display" | "audit-log"`).
-* **Safe Logging**: The `safeLog` helper enforces compile-time rejection of raw `ClassifiedBox` instances.
+* **Property Access Lock**: Direct access to `box.__classifiedValue` is blocked in every file, including `src/security/pii.ts`, via ESLint `no-restricted-properties`. The property is a redacted tripwire. The plaintext is not stored on it.
+* **Audited Declassification**: `declassify(box, audit)` is an Effect. It requires `purpose` (`"billing" | "auth-handshake" | "user-facing-display" | "audit-log"`) and a non-empty `actor`. It records who, why, and when. The audit entry has no value field.
+* **Safe Logging**: `safeLog` rejects a `ClassifiedBox` at compile time. A non-string that reaches `safeLogRuntime` increments `readDroppedLogCount()` and warns through `Logger` without including the value.
+* **Redaction**: `toJSON`, `toString`, `valueOf`, and Node inspect return `[REDACTED_<Tag>]`.
 
 ---
 
@@ -73,9 +76,14 @@ export const handleInput = (raw: unknown) =>
     // `${parsed.data.email}` -> COMPILE ERROR & LINT ERROR
     // parsed.data.email.__classifiedValue -> LINT ERROR (no-restricted-properties)
 
-    // Audited declassification required:
-    const safeUserEmail = declassify(parsed.data.email, { purpose: "audit-log" });
-    yield* safeLog(`Processed user ${safeUserEmail}`);
+    // Audited declassification. The Effect records actor, purpose, and time.
+    const safeUserEmail = yield* declassify(parsed.data.email, {
+      purpose: "audit-log",
+      actor: "workflow.handleInput",
+    });
+    yield* safeLog(
+      `Processed user ${parsed.data.id}; email characters=${String(safeUserEmail.length)}`,
+    );
     return parsed.data;
   });
 ```
@@ -87,7 +95,10 @@ export const handleInput = (raw: unknown) =>
 Before completing any task, agents must run and verify:
 
 ```bash
-npm run check  # npx tsc --noEmit
-npm run lint   # npx eslint .
+npm run check         # tsc --noEmit
+npm run lint          # eslint . --max-warnings 0
+npm test              # vitest
+npm run verify-fence  # fence.lock.json plus loaded-config invariants
 ```
-Both commands must exit with 0 errors and 0 warnings.
+
+All four commands must exit with 0 errors and 0 warnings. The fence lock is described in `docs/fence-lock.md`. Do not pass `--update` unless the fence files themselves were changed on purpose, and commit the regenerated `fence.lock.json` with that change.
