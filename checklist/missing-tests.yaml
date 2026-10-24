@@ -1,0 +1,12 @@
+id: missing-tests
+enforcement: reviewer
+description: >
+  New behavior is added without a test that would fail if the behavior
+  changed. A new exported function needs a test in the same change.
+example: |
+  export const discount = (cents: number): number => {
+    if (cents > 10_000) {
+      return cents - 500;
+    }
+    return cents;
+  };

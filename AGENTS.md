@@ -102,3 +102,7 @@ npm run verify-fence  # fence.lock.json plus loaded-config invariants
 ```
 
 All four commands must exit with 0 errors and 0 warnings. The fence lock is described in `docs/fence-lock.md`. Do not pass `--update` unless the fence files themselves were changed on purpose, and commit the regenerated `fence.lock.json` with that change.
+
+## Independent review
+
+`src/review/` reviews a diff against `checklist/`. Do not read `process.env` to obtain `IRONCAGE_API_KEY`. The CLI in `scripts/ironcage.mjs` is the only reader. Seal the key with `ClassifiedToken` and declassify it only in `src/capabilities/llm-http.ts`. A review run uses a new session and must not reuse the author model. See `docs/reviewer.md` and `docs/checklist.md`.

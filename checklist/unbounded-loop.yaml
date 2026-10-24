@@ -1,0 +1,13 @@
+id: unbounded-loop
+enforcement: reviewer
+description: >
+  A loop has no progress condition and no maximum iteration count, so a
+  bad input can hang the process.
+example: |
+  export const waitForReady = (events: string[]): string | undefined => {
+    let index = 0;
+    while (events[index] !== "ready") {
+      index += 1;
+    }
+    return events[index];
+  };

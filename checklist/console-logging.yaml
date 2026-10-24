@@ -1,0 +1,9 @@
+id: console-logging
+enforcement: lint
+description: >
+  The diff logs through the console object. Agent code must use the Logger
+  capability. Only src/capabilities/logger.ts may call console.
+example: |
+  export const trace = (message: string): void => {
+    console.log(message);
+  };
