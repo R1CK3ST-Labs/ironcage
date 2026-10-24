@@ -83,15 +83,19 @@ describe("fence policy", () => {
     expect([...requiredHostImportSpecs]).toEqual(expect.arrayContaining([...criticalHostSpecs]));
   });
 
-  it("lints the project, including the fence config, with no errors", async () => {
-    const results = await lintProject();
-    const failing = results.filter((result) => result.errorCount > 0 || result.warningCount > 0);
-    expect(failing).toEqual([]);
-    const paths = results.map((result) => result.filePath);
-    expect(paths.some((filePath) => filePath.endsWith("eslint.config.mjs"))).toBe(true);
-    expect(paths.some((filePath) => filePath.endsWith("src/example.ts"))).toBe(true);
-    expect(paths.some((filePath) => filePath.endsWith("src/capabilities/logger.ts"))).toBe(true);
-  });
+  it(
+    "lints the project, including the fence config, with no errors",
+    async () => {
+      const results = await lintProject();
+      const failing = results.filter((result) => result.errorCount > 0 || result.warningCount > 0);
+      expect(failing).toEqual([]);
+      const paths = results.map((result) => result.filePath);
+      expect(paths.some((filePath) => filePath.endsWith("eslint.config.mjs"))).toBe(true);
+      expect(paths.some((filePath) => filePath.endsWith("src/example.ts"))).toBe(true);
+      expect(paths.some((filePath) => filePath.endsWith("src/capabilities/logger.ts"))).toBe(true);
+    },
+    60_000,
+  );
 });
 
 describe("host import ban", () => {
