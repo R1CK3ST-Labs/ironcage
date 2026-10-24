@@ -141,7 +141,7 @@ Actions are pinned to full commit SHAs. Dependabot opens updates for npm and for
 
 ## Launch
 
-`package.json` is publish-ready (`bin`, `files`, `engines`, `repository`) and this tree does not publish itself. Branch protection, the npm account, CodeQL, the public name, and repository visibility are listed in [docs/launch-checklist.md](docs/launch-checklist.md). [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) are the contribution and conduct documents.
+`package.json` is publish-ready (`bin`, `files`, `engines`, `repository`) and this tree does not publish itself. The public name is Ironcage. Branch protection, the npm account, CodeQL, and repository visibility are listed in [docs/launch-checklist.md](docs/launch-checklist.md). [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) are the contribution and conduct documents.
 
 ## Fence follow-ups
 
