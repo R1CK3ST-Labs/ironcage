@@ -1,0 +1,308 @@
+import { Effect, Exit, Layer } from "effect";
+import { describe, expect, it } from "vitest";
+import {
+  Reachability,
+  type ReachabilityObservation,
+} from "../../src/capabilities/reachability.js";
+import {
+  SecretExec,
+  SecretExecError,
+  type SecretExecRequest,
+  type SecretExecResult,
+} from "../../src/capabilities/secret-exec.js";
+import type { AuthorRecord } from "../../src/review/author-manifest.js";
+import {
+  doctorExitCode,
+  renderDoctorJson,
+  runDoctor,
+  type DoctorInput,
+  type DoctorReport,
+} from "../../src/review/doctor.js";
+import { inspectKeyFormat, reachabilityUrl } from "../../src/review/key-format.js";
+import {
+  helperRequestStdin,
+  planKeychainRead,
+  parseHelperStdout,
+} from "../../src/review/key-sources.js";
+import { OPENAI_DEFAULT_URL, type LlmEndpoint } from "../../src/review/llm-request.js";
+import { REDACTED_TOKEN } from "../../src/security/redact.js";
+
+const keychainSample = "sk-keychain-ironcage-doctor-fixture";
+const envSample = "sk-env-ironcage-doctor-fixture-value";
+const helperSample = "sk-helper-ironcage-doctor-fixture";
+const badPrefix = "pk-test-ironcage-doctor-fixture";
+const shortSample = "sk-short";
+
+const openAi: LlmEndpoint = {
+  kind: "openai",
+  url: OPENAI_DEFAULT_URL,
+};
+
+const author: AuthorRecord = { source: "none", model: "", sessionId: "" };
+
+const base = (overrides: Partial<DoctorInput> = {}): DoctorInput => ({
+  mode: "auto",
+  platform: "linux",
+  helperPath: "",
+  envSecret: "",
+  endpoint: openAi,
+  offline: true,
+  author,
+  ...overrides,
+});
+
+const reachable: ReachabilityObservation = {
+  outcome: "reachable",
+  httpStatus: 401,
+  reason: "http",
+};
+
+const run = (
+  input: DoctorInput,
+  exec: (request: SecretExecRequest) => Effect.Effect<SecretExecResult, SecretExecError>,
+  probe: (url: string) => ReachabilityObservation = () => reachable,
+) => {
+  const layer = Layer.mergeAll(
+    Layer.succeed(SecretExec, { run: exec }),
+    Layer.succeed(Reachability, { probe: (url) => Effect.succeed(probe(url)) }),
+  );
+  return Effect.runPromiseExit(runDoctor(input).pipe(Effect.provide(layer)));
+};
+
+const jsonOf = async (
+  input: DoctorInput,
+  exec: (request: SecretExecRequest) => Effect.Effect<SecretExecResult, SecretExecError>,
+  probe?: (url: string) => ReachabilityObservation,
+) => {
+  const exit = await run(input, exec, probe);
+  expect(Exit.isSuccess(exit)).toBe(true);
+  if (!Exit.isSuccess(exit)) {
+    return null;
+  }
+  const rendered = renderDoctorJson(exit.value.report, exit.value.redactionNeedle);
+  return { result: exit.value, rendered };
+};
+
+describe("doctor", () => {
+  it("reports a missing credential as missing and prints neither value", async () => {
+    const seen = await jsonOf(base({ envSecret: "" }), () =>
+      Effect.fail(new SecretExecError({ code: "spawn-failed" })),
+    );
+    expect(seen).not.toBeNull();
+    if (seen === null) {
+      return;
+    }
+    expect(seen.result.report.key.presence).toBe("missing");
+    expect(seen.result.report.key.formatReason).toBe("empty");
+    expect(seen.result.report.sources.map((source) => source.presence)).toEqual([
+      "unavailable",
+      "unavailable",
+      "missing",
+    ]);
+    expect(doctorExitCode(seen.result.report)).toBe(2);
+    expect(seen.rendered.includes(keychainSample)).toBe(false);
+    expect(seen.rendered.includes(envSample)).toBe(false);
+  });
+
+  it("prefers the keychain and keeps every secret out of the report", async () => {
+    const seen = await jsonOf(
+      base({
+        envSecret: envSample,
+        author: {
+          source: "manifest",
+          model: "cursor-author",
+          sessionId: "author-session-id-9f3a",
+        },
+      }),
+      (request) => {
+        expect(request.command).toBe("secret-tool");
+        expect(request.args.join(" ").includes(keychainSample)).toBe(false);
+        return Effect.succeed({ exitCode: 0, stdout: `${keychainSample}\n` });
+      },
+    );
+    expect(seen).not.toBeNull();
+    if (seen === null) {
+      return;
+    }
+    expect(seen.result.report.key).toEqual({
+      presence: "set",
+      source: "keychain",
+      format: "ok",
+      formatReason: "ok",
+    });
+    expect(seen.result.report.sources.map((source) => `${source.id}:${source.presence}`)).toEqual([
+      "keychain:set",
+      "helper:skipped",
+      "env:skipped",
+    ]);
+    expect(seen.result.report.author).toEqual({
+      source: "manifest",
+      model: "set",
+      session: "set",
+    });
+    expect(seen.rendered.includes("cursor-author")).toBe(false);
+    expect(seen.rendered.includes("author-session-id-9f3a")).toBe(false);
+    expect(seen.rendered.includes(keychainSample)).toBe(false);
+    expect(seen.rendered.includes(envSample)).toBe(false);
+    expect(doctorExitCode(seen.result.report)).toBe(0);
+  });
+
+  it("falls back to the environment when the keychain is unavailable", async () => {
+    const seen = await jsonOf(base({ envSecret: envSample }), () =>
+      Effect.fail(new SecretExecError({ code: "spawn-failed" })),
+    );
+    expect(seen).not.toBeNull();
+    if (seen === null) {
+      return;
+    }
+    expect(seen.result.report.key.presence).toBe("set");
+    expect(seen.result.report.key.source).toBe("env");
+    expect(seen.rendered.includes(envSample)).toBe(false);
+  });
+
+  it("does not consult the keychain when the source is env", async () => {
+    let called = false;
+    const seen = await jsonOf(base({ mode: "env", envSecret: envSample, platform: "darwin" }), () => {
+      called = true;
+      return Effect.succeed({ exitCode: 0, stdout: `${keychainSample}\n` });
+    });
+    expect(called).toBe(false);
+    expect(seen?.result.report.key.source).toBe("env");
+    expect(seen?.result.report.sources).toEqual([{ id: "env", presence: "set" }]);
+  });
+
+  it("reports an unexpected prefix without echoing the credential", async () => {
+    const seen = await jsonOf(base({ mode: "env", envSecret: badPrefix }), () =>
+      Effect.succeed({ exitCode: 0, stdout: "" }),
+    );
+    expect(seen).not.toBeNull();
+    if (seen === null) {
+      return;
+    }
+    expect(seen.result.report.key.presence).toBe("set");
+    expect(seen.result.report.key.format).toBe("invalid");
+    expect(seen.result.report.key.formatReason).toBe("unexpected-prefix");
+    expect(seen.rendered.includes(badPrefix)).toBe(false);
+    expect(seen.rendered.includes("pk-test")).toBe(false);
+    expect(doctorExitCode(seen.result.report)).toBe(2);
+  });
+
+  it("rejects a short credential without printing it", async () => {
+    const seen = await jsonOf(base({ mode: "env", envSecret: shortSample }), () =>
+      Effect.succeed({ exitCode: 0, stdout: "" }),
+    );
+    expect(seen?.result.report.key.formatReason).toBe("too-short");
+    expect(seen?.rendered.includes(shortSample)).toBe(false);
+  });
+
+  it("probes the provider without putting the credential on the URL", async () => {
+    const urls: string[] = [];
+    const seen = await jsonOf(
+      base({ mode: "env", envSecret: envSample, offline: false }),
+      () => Effect.succeed({ exitCode: 0, stdout: "" }),
+      (url) => {
+        urls.push(url);
+        return { outcome: "unreachable", httpStatus: null, reason: "timeout" };
+      },
+    );
+    expect(urls).toEqual(["https://api.openai.com/v1/models"]);
+    expect(urls[0]?.includes(envSample)).toBe(false);
+    expect(seen?.result.report.provider.reachability).toBe("unreachable");
+    expect(seen?.result.report.provider.reason).toBe("timeout");
+    expect(seen?.result.report.provider.host).toBe("api.openai.com");
+    expect(doctorExitCode(seen?.result.report ?? baseReport())).toBe(2);
+    expect(seen?.rendered.includes(envSample)).toBe(false);
+  });
+
+  it("reads a credential helper and skips a Windows keychain", async () => {
+    const seen = await jsonOf(
+      base({
+        platform: "win32",
+        helperPath: "/usr/local/bin/ironcage-secret",
+        envSecret: envSample,
+      }),
+      (request) => {
+        expect(request.command).toBe("/usr/local/bin/ironcage-secret");
+        expect(request.args).toEqual([]);
+        expect(request.stdin.includes(helperSample)).toBe(false);
+        expect(request.stdin.includes("protocol=ironcage.credential/v1")).toBe(true);
+        return Effect.succeed({ exitCode: 0, stdout: `secret=${helperSample}\n` });
+      },
+    );
+    expect(seen?.result.report.key.source).toBe("helper");
+    expect(seen?.result.report.key.presence).toBe("set");
+    expect(seen?.result.report.sources[0]).toEqual({ id: "keychain", presence: "unavailable" });
+    expect(seen?.rendered.includes(helperSample)).toBe(false);
+    expect(seen?.rendered.includes(envSample)).toBe(false);
+  });
+
+  it("scrubs a credential that was copied into a printable field", () => {
+    const report: DoctorReport = {
+      key: {
+        presence: "set",
+        source: "env",
+        format: "ok",
+        formatReason: "ok",
+      },
+      sources: [],
+      provider: {
+        kind: "openai",
+        host: envSample,
+        reachability: "reachable",
+        reason: "http",
+        httpStatus: 200,
+      },
+      author: {
+        source: "none",
+        model: "missing",
+        session: "missing",
+      },
+    };
+    const rendered = renderDoctorJson(report, envSample);
+    expect(rendered.includes(envSample)).toBe(false);
+    expect(rendered.includes(REDACTED_TOKEN)).toBe(true);
+  });
+});
+
+const baseReport = (): DoctorReport => ({
+  key: {
+    presence: "missing",
+    source: "none",
+    format: "invalid",
+    formatReason: "empty",
+  },
+  sources: [],
+  provider: {
+    kind: "openai",
+    host: "api.openai.com",
+    reachability: "unreachable",
+    reason: "timeout",
+    httpStatus: null,
+  },
+  author: {
+    source: "none",
+    model: "missing",
+    session: "missing",
+  },
+});
+
+describe("credential plans", () => {
+  it("uses fixed keychain argv and a helper protocol with no secret", () => {
+    const darwin = planKeychainRead("darwin");
+    expect(darwin.command).toBe("security");
+    expect(darwin.args.includes("-w")).toBe(true);
+    expect(darwin.supported).toBe(true);
+    expect(planKeychainRead("linux").command).toBe("secret-tool");
+    expect(planKeychainRead("win32").supported).toBe(false);
+    const stdin = helperRequestStdin();
+    expect(stdin.includes("protocol=ironcage.credential/v1")).toBe(true);
+    expect(stdin.includes(envSample)).toBe(false);
+    expect(parseHelperStdout(`secret=${envSample}\n`).status).toBe("set");
+    expect(parseHelperStdout("secret=one\nsecret=two\n").status).toBe("invalid");
+    const custom: LlmEndpoint = { kind: "openai", url: "https://example.com/v1" };
+    expect(inspectKeyFormat("custom-gateway-token-value", custom).format).toBe("ok");
+    expect(reachabilityUrl(custom)).toBe("https://example.com/v1/models");
+    const spaced = inspectKeyFormat(`prefix ${envSample}`, openAi);
+    expect(spaced.formatReason).toBe("whitespace");
+  });
+});

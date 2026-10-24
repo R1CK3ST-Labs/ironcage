@@ -34,6 +34,8 @@ export const buildPrompt = (
 ): Effect.Effect<ReviewPrompt, ReviewConfigError> => {
   const author =
     identity.authorModel === null ? "not provided" : identity.authorModel;
+  const authorSession =
+    identity.authorSessionId === null ? "not provided" : identity.authorSessionId;
   const ids = checklist.rules.map((rule) => rule.id).join(", ");
   const system = [
     "You are the Ironcage independent reviewer.",
@@ -43,6 +45,8 @@ export const buildPrompt = (
     `Reviewer model: ${identity.model}`,
     `Reviewer session: ${identity.sessionId}`,
     `Author model: ${author}`,
+    `Author session: ${authorSession}`,
+    `Author record: ${identity.authorSource}`,
     `Checklist version: ${String(checklist.version)}`,
     "Return one JSON object and no other text:",
     '{"findings":[{"severity":"error","file":"path","line":1,"rule":"checklist-id","explanation":"why"}]}',

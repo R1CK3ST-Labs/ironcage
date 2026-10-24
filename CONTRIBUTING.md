@@ -1,0 +1,62 @@
+# Contributing
+
+Thanks for working on Ironcage. The project is a quality gate for AI-written TypeScript. Changes should stay inside the fence, keep credentials out of git, and leave `npm run ci` green.
+
+## Setup
+
+Node.js 22 or newer.
+
+```bash
+git clone https://github.com/THE-R1CK3ST-RICK/ironcage.git
+cd ironcage
+npm ci
+npm run build
+npm run ci
+```
+
+`npm run ci` is lint (`--max-warnings 0`), `tsc --noEmit`, Vitest, and `npm run verify-fence`.
+
+Bring a review key up with [docs/walkthrough.md](docs/walkthrough.md). `ironcage doctor` is the setup check. It prints `set` or `missing` and does not print the key.
+
+## Rules for code in `src/`
+
+The fence is `eslint.config.mjs` plus `tsconfig.json`. Inline suppression comments do not turn rules off.
+
+- No `any`, no type assertions, no `@ts-ignore` / `@ts-expect-error` / `@ts-nocheck`.
+- No `try/catch`. Use `Effect.try`, `Effect.tryPromise`, or `Data.TaggedError`.
+- No `console`, `process`, `globalThis`, `fetch`, `Function`, `Reflect`, or `window` in agent code. Log through the `Logger` capability. Only `src/capabilities/logger.ts` may call `console`.
+- No dynamic `import()`, `eval`, `new Function()`, or `require()`.
+- Node host modules are legal only in `src/capabilities/`. Those files still cannot read `process` or `globalThis`.
+- Personal data and the provider credential use `ClassifiedBox`. Reveal them with `declassify`. Do not read `.__classifiedValue`.
+
+`AGENTS.md` is the long form. `scripts/ironcage.mjs` is the only file that reads `process.env`.
+
+## Checklist rules
+
+A bug that escaped review becomes a YAML rule. [docs/incidents/silent-catch.md](docs/incidents/silent-catch.md) is the example, and [docs/checklist.md](docs/checklist.md) is the procedure. Bump `checklist/version.yaml` when ids or enforcement change.
+
+## Fence lock
+
+`fence.lock.json` checksums the fence, the verifier, `CODEOWNERS`, and `ci.yml`. If you change one of those on purpose:
+
+```bash
+node scripts/verify-fence.mjs --update
+node scripts/verify-fence.mjs
+```
+
+Commit the updated lock with the change. Do not add a switch that skips the check.
+
+## Pull requests
+
+- Run `npm run ci` before you push.
+- Do not commit `.env` files, keys, tokens, or `ironcage.author.json` values that belong to a private session you did not mean to publish. The manifest format is public; a real session id is your choice to commit.
+- Describe the user-visible change and how you tested it.
+- `@THE-R1CK3ST-RICK` is the code owner in `.github/CODEOWNERS`. GitHub enforces that only after branch protection requires code-owner review. Until then, request the review anyway.
+
+## Security reports
+
+Use the process in [SECURITY.md](SECURITY.md). Do not open a public issue that contains a credential or a working bypass.
+
+## Conduct
+
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) applies to issues, pull requests, and reviews.

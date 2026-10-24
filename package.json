@@ -2,7 +2,7 @@
   "name": "ironcage",
   "version": "1.0.0",
   "type": "module",
-  "description": "IRONCAGE DETERMINISTIC AST HARNESS",
+  "description": "Quality gate for AI-written TypeScript: a locked AST fence, classified data, and an independent BYOK reviewer.",
   "engines": {
     "node": ">=22"
   },
@@ -13,6 +13,8 @@
     "test": "vitest run",
     "verify-fence": "node scripts/verify-fence.mjs",
     "review": "npm run build && node scripts/ironcage.mjs review",
+    "doctor": "npm run build && node scripts/ironcage.mjs doctor",
+    "prepublishOnly": "npm run build",
     "ci": "npm run lint && npm run check && npm run test && npm run verify-fence"
   },
   "keywords": [
@@ -20,10 +22,38 @@
     "security",
     "sandbox",
     "effect-ts",
-    "ast-guard"
+    "ast-guard",
+    "byok",
+    "code-review"
   ],
-  "author": "",
+  "author": "THE-R1CK3ST-RICK",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/THE-R1CK3ST-RICK/ironcage.git"
+  },
+  "homepage": "https://github.com/THE-R1CK3ST-RICK/ironcage#readme",
+  "bugs": {
+    "url": "https://github.com/THE-R1CK3ST-RICK/ironcage/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist",
+    "scripts/ironcage.mjs",
+    "scripts/load-checklist.mjs",
+    "scripts/load-checklist.d.mts",
+    "scripts/fence-policy.mjs",
+    "scripts/fence-invariants.mjs",
+    "scripts/verify-fence.mjs",
+    "checklist",
+    "docs",
+    "eslint.config.mjs",
+    "fence.lock.json",
+    "LICENSE",
+    "README.md"
+  ],
   "bin": {
     "ironcage": "./scripts/ironcage.mjs"
   },

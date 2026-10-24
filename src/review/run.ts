@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import type { AuthorRecord } from "./author-manifest.js";
 import { parseChecklist, type ChecklistFile } from "./checklist.js";
 import { parseDiff } from "./diff.js";
 import { ReviewConfigError, type ReviewError } from "./errors.js";
@@ -13,8 +14,7 @@ export interface ReviewInput {
   readonly checklistFiles: readonly ChecklistFile[];
   readonly apiKey: string;
   readonly reviewerModel: string;
-  readonly authorModel: string;
-  readonly authorSessionId: string;
+  readonly author: AuthorRecord;
   readonly sessionId: string;
 }
 
@@ -33,8 +33,9 @@ export const runReview = (
     const diff = yield* parseDiff(input.diffText);
     const identity = yield* establishIdentity({
       reviewerModel: input.reviewerModel,
-      authorModel: input.authorModel,
-      authorSessionId: input.authorSessionId,
+      authorModel: input.author.model,
+      authorSessionId: input.author.sessionId,
+      authorSource: input.author.source,
       sessionId: input.sessionId,
     });
     const sealed = ClassifiedToken.safeParse(input.apiKey.trim());
@@ -56,6 +57,8 @@ export const runReview = (
         model: identity.model,
         sessionId: identity.sessionId,
         authorModel: identity.authorModel,
+        authorSessionId: identity.authorSessionId,
+        authorSource: identity.authorSource,
       },
       findings,
     };

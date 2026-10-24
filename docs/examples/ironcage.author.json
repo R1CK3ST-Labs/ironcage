@@ -1,0 +1,5 @@
+{
+  "schema": "ironcage.author/v1",
+  "model": "example-author-model",
+  "sessionId": "22222222-2222-4222-8222-222222222222"
+}

@@ -25,7 +25,7 @@ Every linted file sets `linterOptions.noInlineConfig: true`. A comment that woul
 
 ## Who can change the fence
 
-`.github/CODEOWNERS` names `@THE-R1CK3ST-RICK` for the fence, the lock, the verifier, CI, `src/security/`, `src/capabilities/`, and `tests/`.
+`.github/CODEOWNERS` names `@THE-R1CK3ST-RICK` as the repository owner, and again for the fence, the lock, the verifier, CI, `src/security/`, `src/capabilities/`, and `tests/`.
 
 GitHub applies that file only after branch protection requires a review from code owners. Until that setting is on, CODEOWNERS is a review map, not an enforcement mechanism. The checksum is also not a signature: anyone who can commit can regenerate `fence.lock.json`. The lock's job is to make that regeneration visible in review and to fail CI when the config and the lock drift.
 

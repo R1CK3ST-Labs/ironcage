@@ -24,7 +24,7 @@ Ironcage places coding agents inside an AST sandbox governed by ESLint (`eslint.
 |         |                                                          |
 |         v (Explicit Capability Tokens)                             |
 |  [src/capabilities/] (Audited Host Adapters)                       |
-|    * Logger is the only shipped capability                         |
+|    * logger, llm-http, secret-exec, reachability                 |
 |    * Only logger.ts may call console                               |
 +--------------------------------------------------------------------+
 ```
@@ -89,4 +89,4 @@ Always run these verification steps prior to reporting task completion:
 
 All four commands must exit with code `0`. See `docs/fence-lock.md`. Do not regenerate `fence.lock.json` unless a locked fence file changed on purpose.
 
-`IRONCAGE_API_KEY` is read only by `scripts/ironcage.mjs`. Do not read `process.env` from `src/`. The independent reviewer and the checklist are described in `docs/reviewer.md` and `docs/checklist.md`.
+`process.env` is read only by `scripts/ironcage.mjs`. Do not read it from `src/`. Keychain and credential-helper commands go through `SecretExec`. `ironcage doctor` prints `set` or `missing` and does not send the API key. Author identity for review independence is `ironcage.author.json`, then pull-request metadata, then `IRONCAGE_AUTHOR_MODEL`. See `docs/reviewer.md`, `docs/walkthrough.md`, and `docs/threat-model.md`.

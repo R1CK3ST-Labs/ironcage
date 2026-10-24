@@ -15,3 +15,18 @@ export const AUTHOR_SESSION_ENV = "IRONCAGE_AUTHOR_SESSION";
 export const REVIEW_PROVIDER_ENV = "IRONCAGE_REVIEW_PROVIDER";
 
 export const REVIEW_BASE_URL_ENV = "IRONCAGE_REVIEW_BASE_URL";
+
+/** `auto`, `env`, `keychain`, or `helper`. Empty means auto. */
+export const KEY_SOURCE_ENV = "IRONCAGE_KEY_SOURCE";
+
+/**
+ * Executable path for the credential-helper source.
+ * The process is spawned with `shell: false` and no extra arguments.
+ */
+export const CREDENTIAL_HELPER_ENV = "IRONCAGE_CREDENTIAL_HELPER";
+
+/**
+ * Pull-request body bridge for GitHub Actions.
+ * This is the raw body, not the author model. Local runs use a file instead.
+ */
+export const PR_BODY_ENV = "IRONCAGE_PR_BODY";

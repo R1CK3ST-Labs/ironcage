@@ -86,6 +86,22 @@ export const resolveEndpoint = (
     return endpoint;
   });
 
+/** Hostname of an already validated review base URL. */
+export const endpointHost = (url: string): Effect.Effect<string, ReviewConfigError> =>
+  Effect.try({
+    try: () => new URL(url).hostname,
+    catch: () => new ReviewConfigError({ details: "review base URL must include a host" }),
+  }).pipe(
+    Effect.flatMap((host) => {
+      if (host.length === 0) {
+        return Effect.fail(
+          new ReviewConfigError({ details: "review base URL must include a host" }),
+        );
+      }
+      return Effect.succeed(host);
+    }),
+  );
+
 const joinEndpoint = (endpoint: LlmEndpoint): string => {
   const suffix = endpoint.kind === "openai" ? OPENAI_SUFFIX : ANTHROPIC_SUFFIX;
   if (endpoint.url.endsWith(suffix)) {

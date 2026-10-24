@@ -1,8 +1,8 @@
 {
   "algorithm": "sha256",
   "files": {
-    ".github/CODEOWNERS": "05f9a35700ae84ff01e2457212def5a37a3b47afa766f496f35d8f66712f006b",
-    ".github/workflows/ci.yml": "90c247c4da70824cc90be9ca05f6b4a63b00ba27eebc7082a4f06cf3497ee553",
+    ".github/CODEOWNERS": "4d4777569c0cd7403275edb623e36739c6d3e44ca67ebffc8c01189f7d5a9b33",
+    ".github/workflows/ci.yml": "8c316d9cc1226d4dcd553d1e84566b35ab36384c33997b1d5349d24bae6351fa",
     "eslint.config.mjs": "5a89741d081b5dcd3d2d0efb8e7fba4b1e15632c5faab924a35f5f19d2fef77d",
     "scripts/fence-invariants.mjs": "114c6e7c0663171b5bc7be7b8ae0f51155dbb6aa5b377d3f1f686456955d655c",
     "scripts/fence-policy.mjs": "9caeb48a9b5d7a9964feee9760361dde8f75f1b32cbe89a83176e0fd07a295db",

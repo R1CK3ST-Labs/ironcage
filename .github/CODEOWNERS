@@ -1,6 +1,10 @@
-# Ironcage fence lock. See docs/fence-lock.md.
-# GitHub enforces these owners only after branch protection requires code owner review.
+# Ironcage repository owner. GitHub enforces this file only after branch
+# protection requires a review from code owners. The last matching pattern wins.
+# See docs/fence-lock.md and docs/launch-checklist.md.
 
+* @THE-R1CK3ST-RICK
+
+# Fence paths stay explicit so a later owner change cannot happen by accident.
 /eslint.config.mjs @THE-R1CK3ST-RICK
 /fence.lock.json @THE-R1CK3ST-RICK
 /scripts/ @THE-R1CK3ST-RICK

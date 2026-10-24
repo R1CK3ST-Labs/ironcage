@@ -105,4 +105,4 @@ All four commands must exit with 0 errors and 0 warnings. The fence lock is desc
 
 ## Independent review
 
-`src/review/` reviews a diff against `checklist/`. Do not read `process.env` to obtain `IRONCAGE_API_KEY`. The CLI in `scripts/ironcage.mjs` is the only reader. Seal the key with `ClassifiedToken` and declassify it only in `src/capabilities/llm-http.ts`. A review run uses a new session and must not reuse the author model. See `docs/reviewer.md` and `docs/checklist.md`.
+`src/review/` reviews a diff against `checklist/`. Do not read `process.env` to obtain `IRONCAGE_API_KEY`. The CLI in `scripts/ironcage.mjs` is the only `process.env` reader. Keychain and credential-helper reads go through `SecretExec`. Seal the key with `ClassifiedToken` and declassify it only in `src/capabilities/llm-http.ts`. `ironcage doctor` reports `set` or `missing` and does not send the key. A review run uses a new session. Author model and session come from `ironcage.author.json`, then pull-request metadata, then the author environment variables. See `docs/reviewer.md`, `docs/walkthrough.md`, and `docs/threat-model.md`.

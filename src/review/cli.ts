@@ -1,11 +1,16 @@
+import { AUTHOR_MANIFEST_FILENAME } from "./author-manifest.js";
 import {
   PROVIDER_CREDENTIAL_ENV,
   AUTHOR_MODEL_ENV,
   AUTHOR_SESSION_ENV,
+  CREDENTIAL_HELPER_ENV,
+  KEY_SOURCE_ENV,
+  PR_BODY_ENV,
   REVIEW_BASE_URL_ENV,
   REVIEW_MODEL_ENV,
   REVIEW_PROVIDER_ENV,
 } from "./env-names.js";
+import { isSourceMode, type SourceMode } from "./key-sources.js";
 
 export type ParsedArgs =
   | { readonly _tag: "help" }
@@ -13,29 +18,81 @@ export type ParsedArgs =
       readonly _tag: "review";
       readonly diffPath: string | null;
       readonly checklistDir: string;
+      readonly authorManifestPath: string | null;
+      readonly prMetadataPath: string | null;
+      readonly keySource: SourceMode | null;
+    }
+  | {
+      readonly _tag: "doctor";
+      readonly authorManifestPath: string | null;
+      readonly prMetadataPath: string | null;
+      readonly keySource: SourceMode | null;
+      readonly offline: boolean;
+    }
+  | {
+      readonly _tag: "author";
+      readonly model: string;
+      readonly sessionId: string;
+      readonly outPath: string;
     }
   | { readonly _tag: "invalid"; readonly details: string };
 
 export const helpText = [
   "ironcage review [--diff <file>] [--checklist <dir>]",
+  "ironcage doctor [--offline] [--key-source auto|env|keychain|helper]",
+  "ironcage author --model <name> --session <id> [--out <file>]",
   "",
-  "Read a unified diff and review it against checklist YAML.",
-  "The diff is read from stdin when --diff is omitted.",
-  "A new reviewer session is created for every run and is not read from the environment.",
+  "review    Read a unified diff and review it against checklist YAML.",
+  "          The diff is read from stdin when --diff is omitted.",
+  "doctor    Check credential presence, format, and provider reachability.",
+  "          Prints set or missing. The credential value is never printed.",
+  "author    Write an author manifest so review independence has a record.",
   "",
-  `${PROVIDER_CREDENTIAL_ENV}          provider credential, environment only`,
-  `${REVIEW_MODEL_ENV}     reviewer model, required`,
-  `${AUTHOR_MODEL_ENV}     author model, optional; the reviewer model must differ`,
-  `${AUTHOR_SESSION_ENV}   author session, optional; the new session must differ`,
+  "A new reviewer session is created for every review and is not read from the environment.",
+  "Author identity is read from ironcage.author.json, then pull-request metadata, then the environment.",
+  "",
+  `${PROVIDER_CREDENTIAL_ENV}          provider credential`,
+  `${KEY_SOURCE_ENV}       auto (default), env, keychain, or helper`,
+  `${CREDENTIAL_HELPER_ENV}  credential helper executable`,
+  `${REVIEW_MODEL_ENV}     reviewer model, required for review`,
+  `${AUTHOR_MODEL_ENV}     author model fallback when no manifest or PR metadata is present`,
+  `${AUTHOR_SESSION_ENV}   author session fallback`,
+  `${PR_BODY_ENV}       pull-request body, used when --pr-metadata is omitted`,
   `${REVIEW_PROVIDER_ENV}  openai or anthropic (default openai)`,
   `${REVIEW_BASE_URL_ENV}  https base URL (default is the provider API)`,
   "",
-  "The API key is never accepted as an argument and is never written to the report.",
-  "Exit 0 is a pass, 1 is a failed review or provider error, 2 is local configuration.",
+  "The API key is never accepted as an argument and is never written to a report.",
+  "review exit 0 is a pass, 1 is a failed review or provider error, 2 is local configuration.",
+  "doctor exit 0 means the credential is present and well formed and the provider answered.",
+  "doctor exit 2 means the credential is missing or invalid, or the provider did not answer.",
   "",
 ].join("\n");
 
 const KEY_FLAGS = ["--api-key", "--key", "-k"];
+
+interface FlagState {
+  diffPath: string | null;
+  checklistDir: string;
+  authorManifestPath: string | null;
+  prMetadataPath: string | null;
+  keySource: SourceMode | null;
+  offline: boolean;
+  model: string | null;
+  sessionId: string | null;
+  outPath: string | null;
+}
+
+const emptyState = (): FlagState => ({
+  diffPath: null,
+  checklistDir: "checklist",
+  authorManifestPath: null,
+  prMetadataPath: null,
+  keySource: null,
+  offline: false,
+  model: null,
+  sessionId: null,
+  outPath: null,
+});
 
 const takeValue = (
   argv: readonly string[],
@@ -49,23 +106,78 @@ const takeValue = (
   return { value };
 };
 
+const flagsFor = (command: "review" | "doctor" | "author"): ReadonlySet<string> => {
+  if (command === "review") {
+    return new Set([
+      "--diff",
+      "--checklist",
+      "--author-manifest",
+      "--pr-metadata",
+      "--key-source",
+    ]);
+  }
+  if (command === "doctor") {
+    return new Set(["--offline", "--author-manifest", "--pr-metadata", "--key-source"]);
+  }
+  return new Set(["--model", "--session", "--out"]);
+};
+
+const applyFlag = (
+  state: FlagState,
+  argv: readonly string[],
+  index: number,
+  flag: string,
+): { readonly next: number } | { readonly details: string } => {
+  if (flag === "--offline") {
+    state.offline = true;
+    return { next: index + 1 };
+  }
+  const taken = takeValue(argv, index, flag);
+  if ("details" in taken) {
+    return taken;
+  }
+  if (flag === "--diff") {
+    state.diffPath = taken.value;
+  } else if (flag === "--checklist") {
+    state.checklistDir = taken.value;
+  } else if (flag === "--author-manifest") {
+    state.authorManifestPath = taken.value;
+  } else if (flag === "--pr-metadata") {
+    state.prMetadataPath = taken.value;
+  } else if (flag === "--out") {
+    state.outPath = taken.value;
+  } else if (flag === "--model") {
+    state.model = taken.value;
+  } else if (flag === "--session") {
+    state.sessionId = taken.value;
+  } else if (flag === "--key-source") {
+    if (!isSourceMode(taken.value)) {
+      return { details: "key source must be auto, env, keychain, or helper" };
+    }
+    state.keySource = taken.value;
+  } else {
+    return { details: "unexpected argument (value omitted)" };
+  }
+  return { next: index + 2 };
+};
+
 /** Parse argv after the node binary and script path. Values that are not flags are not echoed. */
 export const parseArgs = (argv: readonly string[]): ParsedArgs => {
   if (argv.includes("--help") || argv.includes("-h")) {
     return { _tag: "help" };
   }
-  const command = argv[0];
-  if (command === undefined) {
+  if (argv.length === 0) {
     return {
       _tag: "invalid",
-      details: "usage: ironcage review [--diff <file>] [--checklist <dir>]",
+      details: "usage: ironcage review | doctor | author",
     };
   }
-  if (command !== "review") {
+  const command = argv[0];
+  if (command !== "review" && command !== "doctor" && command !== "author") {
     return { _tag: "invalid", details: "unknown command (value omitted)" };
   }
-  let diffPath: string | null = null;
-  let checklistDir = "checklist";
+  const allowed = flagsFor(command);
+  const state = emptyState();
   let index = 1;
   while (index < argv.length) {
     const flag = argv[index];
@@ -75,23 +187,47 @@ export const parseArgs = (argv: readonly string[]): ParsedArgs => {
     if (KEY_FLAGS.includes(flag)) {
       return {
         _tag: "invalid",
-        details: `${PROVIDER_CREDENTIAL_ENV} is read from the environment and cannot be passed as an argument`,
+        details: `${PROVIDER_CREDENTIAL_ENV} is read from a credential source and cannot be passed as an argument`,
       };
     }
-    if (flag === "--diff" || flag === "--checklist") {
-      const taken = takeValue(argv, index, flag);
-      if ("details" in taken) {
-        return { _tag: "invalid", details: taken.details };
-      }
-      if (flag === "--diff") {
-        diffPath = taken.value;
-      } else {
-        checklistDir = taken.value;
-      }
-      index += 2;
-      continue;
+    if (!flag.startsWith("--") || !allowed.has(flag)) {
+      return { _tag: "invalid", details: "unexpected argument (value omitted)" };
     }
-    return { _tag: "invalid", details: "unexpected argument (value omitted)" };
+    const applied = applyFlag(state, argv, index, flag);
+    if ("details" in applied) {
+      return { _tag: "invalid", details: applied.details };
+    }
+    index = applied.next;
   }
-  return { _tag: "review", diffPath, checklistDir };
+  if (command === "review") {
+    return {
+      _tag: "review",
+      diffPath: state.diffPath,
+      checklistDir: state.checklistDir,
+      authorManifestPath: state.authorManifestPath,
+      prMetadataPath: state.prMetadataPath,
+      keySource: state.keySource,
+    };
+  }
+  if (command === "doctor") {
+    return {
+      _tag: "doctor",
+      authorManifestPath: state.authorManifestPath,
+      prMetadataPath: state.prMetadataPath,
+      keySource: state.keySource,
+      offline: state.offline,
+    };
+  }
+  if (state.model === null || state.sessionId === null) {
+    return {
+      _tag: "invalid",
+      details: "author requires --model and --session",
+    };
+  }
+  return {
+    _tag: "author",
+    model: state.model,
+    sessionId: state.sessionId,
+    outPath: state.outPath ?? AUTHOR_MANIFEST_FILENAME,
+  };
 };
