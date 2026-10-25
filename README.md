@@ -1,4 +1,4 @@
-# Project Ironcage
+# Ironcage
 
 > Deterministic TypeScript and Effect-TS harness for autonomous AI coding agents.
 
@@ -11,6 +11,16 @@
 Ironcage is a quality gate for AI-written TypeScript. The fence is ESLint plus a strict compiler. Host I/O is an Effect capability. Personal data is a `ClassifiedBox` that does not stringify, inspect, or log as plaintext. `ironcage review` sends a diff to a model that is not the author, using a key you supply. `ironcage doctor` checks that key and the provider, and it prints `set` or `missing`.
 
 Start with [docs/walkthrough.md](docs/walkthrough.md). The license is [Apache-2.0](LICENSE). Publishing to npm and changing repository visibility are maintainer steps in [docs/launch-checklist.md](docs/launch-checklist.md). Report security issues through [SECURITY.md](SECURITY.md).
+
+## Agent guidance
+
+Ironcage is AI-first and ships guidance for coding agents on purpose. These files are part of the repository, not leftover editor settings.
+
+- [`AGENTS.md`](AGENTS.md) is the source of truth for the fence, classified data, and the verification commands.
+- [`CLAUDE.md`](CLAUDE.md), [`.cursorrules`](.cursorrules), and [`.github/copilot-instructions.md`](.github/copilot-instructions.md) are short pointers so Claude Code, Cursor, and GitHub Copilot load that same guidance.
+- [`.agent/skills/ironcage/SKILL.md`](.agent/skills/ironcage/SKILL.md) is the skill entry for agents that read the skill format.
+
+Change the rules in `AGENTS.md`. The pointer files stay thin so a second copy cannot drift.
 
 ## Guarantees
 

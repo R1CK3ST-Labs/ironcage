@@ -18,7 +18,7 @@ The maintainer acknowledges reports on the advisory. Fixes land as pull requests
 
 ## Supported line
 
-Until the first npm release, the supported line is the `main` branch of this repository. `package.json` may already say `1.0.0`; that version is not a published release by itself. After the first public release, supported versions will be listed here.
+Until the first npm release, the supported line is the `main` branch of this repository. `package.json` is `0.1.0`; that version is not a published release by itself. After the first public release, supported versions will be listed here.
 
 ## Credential handling
 

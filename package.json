@@ -1,6 +1,6 @@
 {
   "name": "ironcage",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "type": "module",
   "description": "Quality gate for AI-written TypeScript: a locked AST fence, classified data, and an independent BYOK reviewer.",
   "engines": {
@@ -48,9 +48,15 @@
     "scripts/fence-invariants.mjs",
     "scripts/verify-fence.mjs",
     "checklist",
-    "docs",
+    "docs/checklist.md",
+    "docs/examples",
+    "docs/fence-lock.md",
+    "docs/reviewer.md",
+    "docs/threat-model.md",
+    "docs/walkthrough.md",
     "eslint.config.mjs",
     "fence.lock.json",
+    "CHANGELOG.md",
     "LICENSE",
     "README.md"
   ],

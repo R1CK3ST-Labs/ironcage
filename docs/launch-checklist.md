@@ -15,6 +15,42 @@ Do not publish to npm, change repository visibility, buy a domain, or edit Actio
 - [x] Public docs: walkthrough, threat model, incident note, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`
 - [x] `ironcage doctor`, keychain and credential-helper sources, and `ironcage.author.json`
 - [x] The public name is Ironcage (package, CLI, and repository)
+- [x] `package.json` version is `0.1.0`, recorded in `CHANGELOG.md`. It is not published and it is not a git tag
+- [x] The npm `files` list ships public docs only. `docs/incidents/` and `docs/launch-checklist.md` stay in the git repository and are not in the tarball
+
+## Secret scan
+
+Scanned on 2026-10-25 (UTC) from a full local clone. `git rev-list --all` listed 19 commits, including remote-only Dependabot branches. No secret values are written below.
+
+### gitleaks 8.30.1
+
+Command: `gitleaks detect --log-opts="--all" --redact`
+
+Gitleaks auto-loaded `.gitleaks.toml`. That file extends the default rules and allowlists one historical commit plus the ClassifiedBox fixture regex already named in the config.
+
+- Commits scanned: 15
+- Findings: 0
+- The other 4 commits are merge commits. `git log -p` does not emit a patch for them, so gitleaks does not count them. Their file changes are in the parent commits, which were scanned.
+
+A follow-up with the same log options and a config that extends the default rules and has no allowlist reported 4 findings. Every value was redacted by `--redact`. All four are rule `generic-api-key` in commit `998a1d1395fb` (2026-10-15). Those lines are not on current `main`. `.gitleaks.toml` documents that commit as removed documentation samples.
+
+| Rule | File | Commit | Lines |
+| --- | --- | --- | --- |
+| `generic-api-key` | `.github/copilot-instructions.md` | `998a1d1395fb` | 66 |
+| `generic-api-key` | `.cursorrules` | `998a1d1395fb` | 52 |
+| `generic-api-key` | `src/example.ts` | `998a1d1395fb` | 66 |
+| `generic-api-key` | `CLAUDE.md` | `998a1d1395fb` | 45 |
+
+### trufflehog 3.99.7
+
+Command: `trufflehog git file://. --only-verified`
+
+- Verified secrets: 0
+- The finish line also reported `unverified_secrets: 0`, 281 chunks, and 566361 bytes
+
+### CI
+
+The gitleaks job in `.github/workflows/ci.yml` checks out with `fetch-depth: 0` and installs gitleaks 8.30.1. That depth is the full history. No workflow change was required. With no `--log-opts`, gitleaks uses `git log -p -U0 --full-history --all`.
 
 ## Owner steps still open
 
@@ -22,8 +58,7 @@ Do not publish to npm, change repository visibility, buy a domain, or edit Actio
 
 - [ ] Re-check the npm name `ironcage` immediately before publish. On 2026-10-24 `ironcage` returned 404 from the registry. The name can be claimed before you publish.
 - [ ] Create or confirm the npm account that will own the package. Turn on two-factor authentication. Prefer a trusted publisher or granular token over a classic automation token stored in a shell.
-- [ ] Decide the first version. `package.json` is `1.0.0`. Change it before publish if the public launch should be `0.x`.
-- [ ] From a clean tree on the release commit, run `npm pack --dry-run` and read the file list. Then `npm publish`. `prepublishOnly` builds first. Do not publish from CI until the account and 2FA choices above are done.
+- [ ] From a clean tree on the release commit, run `npm pack --dry-run` and read the file list. Then `npm publish` version `0.1.0`. `prepublishOnly` builds first. Do not publish from CI until the account and 2FA choices above are done.
 
 ### GitHub
 
@@ -32,6 +67,10 @@ Do not publish to npm, change repository visibility, buy a domain, or edit Actio
 - [ ] After the repository is public, enable CodeQL (GitHub code scanning). CodeQL on a private repository needs GitHub Code Security, which is why CI uses Semgrep and gitleaks today. See the security scans section of the README.
 - [ ] Create the Actions secret `IRONCAGE_API_KEY` only when you want the independent reviewer to call a provider. Set the repository variable `IRONCAGE_REVIEW_MODEL` to a model that is not the authoring model. Leave the key out of variables.
 - [ ] Confirm Dependabot is allowed to open pull requests on the private repository (Dependabot alerts and security updates are separate toggles in the repository settings).
+
+### History rewrite (owner approval, do last)
+
+- [ ] Before going public, rewrite history to replace the personal Gmail author on the 4 commits from 2026-10-15 and 2026-10-16 (`998a1d1`, `7935ce8`, `b622378`, `dd62926`) with the GitHub noreply address used on later commits. This requires owner approval. Do it last. An agent must not force-push or rewrite history to perform this step.
 
 ### Domain
 

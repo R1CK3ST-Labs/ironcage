@@ -8,7 +8,7 @@ All code authored in `src/` (outside `src/capabilities/`) is strictly confined b
 
 ## The Ironcage Rules
 
-Any agent modifying or extending this repository must obey the following architectural rules:
+Any agent modifying or extending this repository must follow the user request and the rules in this file. This file is the source of truth. `CLAUDE.md`, `.cursorrules`, and `.github/copilot-instructions.md` only point here.
 
 ### 1. Zero Type Escapes
 * **No `any`**: Explicit `any`, unsafe calls, unsafe assignments, and unsafe member accesses are hard errors.
@@ -34,6 +34,7 @@ Any agent modifying or extending this repository must obey the following archite
 ### 5. Deterministic Error Handling
 * Raw JavaScript `try/catch` statements (`TryStatement`) are banned.
 * All error boundaries must use typed Effect primitives: `Effect.try`, `Effect.tryPromise`, or domain errors extending `Data.TaggedError`.
+* Do not fail with a bare `Error`. Use a specific `Data.TaggedError`.
 
 ### 6. Classified PII Protection (Opaque `ClassifiedBox<Tag>` & Audited Declassification)
 * PII fields must use transformed schemas (`ClassifiedEmail`, `ClassifiedToken` from `src/security/pii.ts`) that produce opaque objects conforming to `ClassifiedBox<Tag>`.
@@ -42,6 +43,14 @@ Any agent modifying or extending this repository must obey the following archite
 * **Audited Declassification**: `declassify(box, audit)` is an Effect. It requires `purpose` (`"billing" | "auth-handshake" | "user-facing-display" | "audit-log"`) and a non-empty `actor`. It records who, why, and when. The audit entry has no value field.
 * **Safe Logging**: `safeLog` rejects a `ClassifiedBox` at compile time. A non-string that reaches `safeLogRuntime` increments `readDroppedLogCount()` and warns through `Logger` without including the value.
 * **Redaction**: `toJSON`, `toString`, `valueOf`, and Node inspect return `[REDACTED_<Tag>]`.
+
+### 7. Async correctness
+* Do not pass async callbacks to `Array.prototype.map`, `filter`, `forEach`, or `reduce`.
+* Do not `await` in a loop when the work can run together. Use `Effect.all`.
+* Do not leave a floating promise or an unyielded Effect. `yield*` it or return it.
+
+### 8. SQL
+* Do not concatenate user input into a SQL string. Pass parameters (`$1` and a values array).
 
 ---
 
