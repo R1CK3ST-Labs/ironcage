@@ -5,6 +5,14 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # typescript-eslint 8.x accepts typescript >=4.8.4 <6.1.0.
+      # A major bump fails npm ci until that peer range moves.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      # Majors track Node majors. engines and CI stay on Node 22.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

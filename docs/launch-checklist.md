@@ -7,7 +7,7 @@ Do not publish to npm, change repository visibility, buy a domain, or edit Actio
 ## Already in the repository
 
 - [x] `CODEOWNERS` names `@THE-R1CK3ST-RICK` for the repository and for the fence paths
-- [x] GitHub Actions are pinned to full commit SHAs (`actions/checkout` v4.4.0, `actions/setup-node` v4.4.0, `actions/setup-python` v5.6.0)
+- [x] GitHub Actions are pinned to full commit SHAs (`actions/checkout` v7.0.1, `actions/setup-node` v7.1.0, `actions/setup-python` v7.1.0)
 - [x] Dependabot is configured for npm and GitHub Actions (`.github/dependabot.yml`)
 - [x] `package.json` has `bin`, a `files` whitelist, `engines.node`, `repository`, `homepage`, `bugs`, and `publishConfig.access`
 - [x] `prepublishOnly` runs `npm run build` so a future publish includes `dist/`
