@@ -1,5 +1,5 @@
 /** Unified diffs larger than this are refused instead of being truncated. */
-export const MAX_DIFF_CHARS = 200_000;
+export const MAX_DIFF_CHARS = 100_000;
 
 /** System prompt plus diff. Larger reviews must be split. */
 export const MAX_PROMPT_CHARS = 120_000;

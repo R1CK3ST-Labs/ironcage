@@ -40,11 +40,19 @@ export const executeHttps = (
     try: () =>
       new Promise<HttpResponse>((resolve, reject) => {
         let settled = false;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const clear = (): void => {
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+        };
         const fail = (error: Error): void => {
           if (settled) {
             return;
           }
           settled = true;
+          clear();
           reject(error);
         };
         const succeed = (value: HttpResponse): void => {
@@ -52,6 +60,7 @@ export const executeHttps = (
             return;
           }
           settled = true;
+          clear();
           resolve(value);
         };
         const req = request(
@@ -94,6 +103,10 @@ export const executeHttps = (
         req.on("error", (error: Error) => {
           fail(error);
         });
+        timer = setTimeout(() => {
+          req.destroy();
+          fail(new Error("review request timed out"));
+        }, REVIEW_TIMEOUT_MS);
         req.write(call.body);
         req.end();
       }),

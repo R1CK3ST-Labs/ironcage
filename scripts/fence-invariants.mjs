@@ -225,29 +225,7 @@ const pushMissing = (problems, label, actual, required) => {
   }
 };
 
-export const fenceProblems = async () => {
-  const problems = [];
-  const agent = await requireConfig("src/example.ts");
-  const logger = await requireConfig("src/capabilities/logger.ts");
-  const capability = await requireConfig("src/capabilities/other.ts");
-  const pii = await requireConfig("src/security/pii.ts");
-  const configFile = await requireConfig("eslint.config.mjs");
-  const loaded = [
-    ["src/example.ts", agent],
-    ["src/capabilities/logger.ts", logger],
-    ["src/capabilities/other.ts", capability],
-    ["src/security/pii.ts", pii],
-    ["eslint.config.mjs", configFile],
-  ];
-  for (const [label, config] of loaded) {
-    if (config === undefined) {
-      problems.push(`no eslint config for ${label}`);
-    }
-  }
-  if (problems.length > 0 || agent === undefined || logger === undefined || capability === undefined || pii === undefined || configFile === undefined) {
-    return problems;
-  }
-
+const checkAgentConfig = (agent, problems) => {
   const agentOptions = agent.linterOptions ?? {};
   if (agentOptions.noInlineConfig !== true) {
     problems.push("agent files must set linterOptions.noInlineConfig");
@@ -255,7 +233,6 @@ export const fenceProblems = async () => {
   if (agentOptions.reportUnusedDisableDirectives !== "error" && agentOptions.reportUnusedDisableDirectives !== 2) {
     problems.push("agent files must report unused disable directives as errors");
   }
-
   const agentRules = agent.rules ?? {};
   const requiredErrors = [
     "no-console",
@@ -278,7 +255,6 @@ export const fenceProblems = async () => {
       problems.push(`src/example.ts must error on ${ruleId}`);
     }
   }
-
   pushMissing(problems, "restricted globals", namedOptions(agentRules["no-restricted-globals"], "name"), AGENT_GLOBAL_NAMES);
   pushMissing(problems, "syntax selectors", namedOptions(agentRules["no-restricted-syntax"], "selector"), REQUIRED_SYNTAX_SELECTORS);
   const importGroups = new Set();
@@ -292,7 +268,9 @@ export const fenceProblems = async () => {
   if (!properties.includes(CLASSIFIED_PROPERTY)) {
     problems.push("classified property access must stay banned");
   }
+};
 
+const checkLoggerConfig = (logger, problems) => {
   const loggerRules = logger.rules ?? {};
   if (severityOf(loggerRules["no-console"]) !== "off") {
     problems.push("logger.ts is the only console adapter and must be exempt from no-console");
@@ -307,7 +285,9 @@ export const fenceProblems = async () => {
   if (severityOf(loggerRules["no-restricted-imports"]) !== "off") {
     problems.push("src/capabilities/ must stay exempt from the host import ban");
   }
+};
 
+const checkCapabilityConfig = (capability, problems) => {
   const capabilityRules = capability.rules ?? {};
   if (severityOf(capabilityRules["no-console"]) !== "error") {
     problems.push("capabilities other than logger.ts must ban console");
@@ -318,7 +298,9 @@ export const fenceProblems = async () => {
   if (severityOf(capabilityRules["no-restricted-imports"]) !== "off") {
     problems.push("src/capabilities/ must stay exempt from the host import ban");
   }
+};
 
+const checkPiiConfig = (pii, problems) => {
   const piiRules = pii.rules ?? {};
   if (severityOf(piiRules["no-restricted-properties"]) !== "error") {
     problems.push("src/security/pii.ts must not be exempt from the classified property ban");
@@ -326,7 +308,9 @@ export const fenceProblems = async () => {
   if (!namedOptions(piiRules["no-restricted-properties"], "property").includes(CLASSIFIED_PROPERTY)) {
     problems.push("src/security/pii.ts must ban __classifiedValue");
   }
+};
 
+const checkConfigFile = (configFile, problems) => {
   const configRules = configFile.rules ?? {};
   if (severityOf(configRules["no-eval"]) !== "error" || severityOf(configRules["no-console"]) !== "error") {
     problems.push("eslint.config.mjs must be linted and must ban eval and console");
@@ -337,6 +321,34 @@ export const fenceProblems = async () => {
   if (configFile.linterOptions?.noInlineConfig !== true) {
     problems.push("the fence config file must disable inline config");
   }
+};
 
+export const fenceProblems = async () => {
+  const problems = [];
+  const agent = await requireConfig("src/example.ts");
+  const logger = await requireConfig("src/capabilities/logger.ts");
+  const capability = await requireConfig("src/capabilities/other.ts");
+  const pii = await requireConfig("src/security/pii.ts");
+  const configFile = await requireConfig("eslint.config.mjs");
+  const loaded = [
+    ["src/example.ts", agent],
+    ["src/capabilities/logger.ts", logger],
+    ["src/capabilities/other.ts", capability],
+    ["src/security/pii.ts", pii],
+    ["eslint.config.mjs", configFile],
+  ];
+  for (const [label, config] of loaded) {
+    if (config === undefined) {
+      problems.push(`no eslint config for ${label}`);
+    }
+  }
+  if (problems.length > 0 || agent === undefined || logger === undefined || capability === undefined || pii === undefined || configFile === undefined) {
+    return problems;
+  }
+  checkAgentConfig(agent, problems);
+  checkLoggerConfig(logger, problems);
+  checkCapabilityConfig(capability, problems);
+  checkPiiConfig(pii, problems);
+  checkConfigFile(configFile, problems);
   return problems;
 };

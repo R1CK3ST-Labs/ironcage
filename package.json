@@ -75,5 +75,27 @@
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.72.0",
     "vitest": "^5.0.5"
+  },
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./security/pii": {
+      "types": "./dist/security/pii.d.ts",
+      "import": "./dist/security/pii.js"
+    },
+    "./security/audit": {
+      "types": "./dist/security/audit.d.ts",
+      "import": "./dist/security/audit.js"
+    },
+    "./capabilities/logger": {
+      "types": "./dist/capabilities/logger.d.ts",
+      "import": "./dist/capabilities/logger.js"
+    }
+  },
+  "overrides": {
+    "minimatch": "^11.0.1"
   }
 }

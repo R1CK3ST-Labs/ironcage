@@ -50,7 +50,12 @@ const MANIFEST_KEYS = ["schema", "model", "sessionId"];
 const isRecord = (value: Schema.MutableJson): value is Schema.MutableJsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+const DANGEROUS_AUTHOR_CHARS = /[<>{}\r\n\t]/;
+
 const fieldOk = (value: string): boolean => {
+  if (DANGEROUS_AUTHOR_CHARS.test(value)) {
+    return false;
+  }
   if (value.length === 0 || value.length > MAX_AUTHOR_FIELD_LENGTH) {
     return false;
   }

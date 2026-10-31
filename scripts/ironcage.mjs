@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { Effect, Exit, Layer } from "effect";
 import { makeReviewLayer } from "../dist/capabilities/llm-http.js";
 import { ReachabilityLive } from "../dist/capabilities/reachability.js";
