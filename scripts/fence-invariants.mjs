@@ -24,8 +24,8 @@ export const LOCK_FILES = [
 const lockPath = path.join(root, "fence.lock.json");
 
 const hashFile = (relativePath) => {
-  const bytes = readFileSync(path.join(root, relativePath));
-  return createHash("sha256").update(bytes).digest("hex");
+  const content = readFileSync(path.join(root, relativePath), "utf8").replace(/\r\n/g, "\n");
+  return createHash("sha256").update(content, "utf8").digest("hex");
 };
 
 export const currentHashes = () => {

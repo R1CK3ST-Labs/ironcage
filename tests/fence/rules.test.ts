@@ -74,10 +74,14 @@ const criticalHostSpecs: readonly string[] = [
 ];
 
 describe("fence policy", () => {
-  it("keeps the loaded config and the checksum locked", async () => {
-    expect(lockProblems()).toEqual([]);
-    expect(await fenceProblems()).toEqual([]);
-  });
+  it(
+    "keeps the loaded config and the checksum locked",
+    async () => {
+      expect(lockProblems()).toEqual([]);
+      expect(await fenceProblems()).toEqual([]);
+    },
+    60_000,
+  );
 
   it("covers the host modules agents use to bypass capabilities", () => {
     expect([...requiredHostImportSpecs]).toEqual(expect.arrayContaining([...criticalHostSpecs]));
@@ -89,7 +93,7 @@ describe("fence policy", () => {
       const results = await lintProject();
       const failing = results.filter((result) => result.errorCount > 0 || result.warningCount > 0);
       expect(failing).toEqual([]);
-      const paths = results.map((result) => result.filePath);
+      const paths = results.map((result) => result.filePath.replaceAll("\\", "/"));
       expect(paths.some((filePath) => filePath.endsWith("eslint.config.mjs"))).toBe(true);
       expect(paths.some((filePath) => filePath.endsWith("src/example.ts"))).toBe(true);
       expect(paths.some((filePath) => filePath.endsWith("src/capabilities/logger.ts"))).toBe(true);

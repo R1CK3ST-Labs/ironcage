@@ -1,0 +1,9 @@
+# Ensure LF line endings on all platforms for bit-exact fence lock verification
+* text=auto eol=lf
+*.mjs text eol=lf
+*.ts text eol=lf
+*.json text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
