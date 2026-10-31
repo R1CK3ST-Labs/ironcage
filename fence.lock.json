@@ -3,9 +3,12 @@
   "files": {
     ".github/CODEOWNERS": "4d4777569c0cd7403275edb623e36739c6d3e44ca67ebffc8c01189f7d5a9b33",
     ".github/workflows/ci.yml": "a1756106dbc94f245b088467afd19db57da10d3dcf6c993506d4d0be6fa150ad",
+    ".github/workflows/review.yml": "4d09f54801252307ca49f0df2cd8a27e65232fca8675506dc774215a88203379",
     "eslint.config.mjs": "5a89741d081b5dcd3d2d0efb8e7fba4b1e15632c5faab924a35f5f19d2fef77d",
-    "scripts/fence-invariants.mjs": "7bd088add60aa6f0b9c7ecd215ff507fa74ce7a705504af16c3e86741fcb9052",
+    "scripts/fence-invariants.mjs": "8cdd25804a5c31966ba649978abbf0fe09d27af34ec6c970ddadd98b78873e6f",
     "scripts/fence-policy.mjs": "9caeb48a9b5d7a9964feee9760361dde8f75f1b32cbe89a83176e0fd07a295db",
+    "scripts/ironcage.mjs": "46b4751b011193ae1a54dd4da2f1c391316d9ec0468ab7113ae0e7704290c44c",
+    "scripts/load-checklist.mjs": "83eac99ac11f43d5673074c81557758352da611bdee8e807fbf055ba65616a86",
     "scripts/verify-fence.mjs": "b1c5e064f6534749186d90302d5e8c2305c451321aebb4434dc57f540f4cb3ed"
   }
 }

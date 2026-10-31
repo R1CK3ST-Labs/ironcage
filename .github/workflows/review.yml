@@ -11,9 +11,10 @@ jobs:
     name: ironcage review
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout trusted base
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
 
       - name: Setup Node.js
@@ -49,10 +50,15 @@ jobs:
           IRONCAGE_REVIEW_BASE_URL: ${{ vars.IRONCAGE_REVIEW_BASE_URL }}
           IRONCAGE_PR_BODY: ${{ github.event.pull_request.body }}
         run: |
-          git fetch --no-tags origin "${{ github.event.pull_request.base.sha }}"
+          git fetch --no-tags origin "${{ github.sha }}"
           git diff --no-ext-diff --unified=3 \
             "${{ github.event.pull_request.base.sha }}" \
             "${{ github.sha }}" > "${RUNNER_TEMP}/ironcage.diff"
           # Author identity is ironcage.author.json when the pull request
           # commits one, otherwise Ironcage-Author-* lines in the pull request body.
-          node scripts/ironcage.mjs review --diff "${RUNNER_TEMP}/ironcage.diff" --checklist checklist
+          git show "${{ github.sha }}:ironcage.author.json" > "${RUNNER_TEMP}/ironcage.author.json" 2>/dev/null || true
+          if [ -s "${RUNNER_TEMP}/ironcage.author.json" ]; then
+            node scripts/ironcage.mjs review --diff "${RUNNER_TEMP}/ironcage.diff" --author-manifest "${RUNNER_TEMP}/ironcage.author.json" --checklist checklist
+          else
+            node scripts/ironcage.mjs review --diff "${RUNNER_TEMP}/ironcage.diff" --checklist checklist
+          fi

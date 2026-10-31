@@ -13,6 +13,9 @@ The Ironcage fence is the ESLint configuration in `eslint.config.mjs`, fed by th
    - `scripts/verify-fence.mjs`
    - `.github/CODEOWNERS`
    - `.github/workflows/ci.yml`
+   - `.github/workflows/review.yml`
+   - `scripts/ironcage.mjs`
+   - `scripts/load-checklist.mjs`
 2. **Loaded config.** ESLint is asked for the config it would apply to representative paths. The check fails unless those configs still ban the host modules, globals, and syntax selectors in `scripts/fence-policy.mjs`, keep `noInlineConfig` on, and keep `console` legal only in `src/capabilities/logger.ts`.
 
 CI runs `npm run verify-fence` and does not pass `--update`. A green lock means the bytes on disk match the committed hashes and the loaded rules still contain the policy.

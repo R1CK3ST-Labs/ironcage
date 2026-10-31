@@ -15,9 +15,12 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const LOCK_FILES = [
   ".github/CODEOWNERS",
   ".github/workflows/ci.yml",
+  ".github/workflows/review.yml",
   "eslint.config.mjs",
   "scripts/fence-invariants.mjs",
   "scripts/fence-policy.mjs",
+  "scripts/ironcage.mjs",
+  "scripts/load-checklist.mjs",
   "scripts/verify-fence.mjs",
 ];
 
