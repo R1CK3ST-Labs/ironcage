@@ -79,7 +79,7 @@ const jsonOf = async (
   if (!Exit.isSuccess(exit)) {
     return null;
   }
-  const rendered = renderDoctorJson(exit.value.report, exit.value.redactionNeedle);
+  const rendered = renderDoctorJson(exit.value.report, exit.value.redact);
   return { result: exit.value, rendered };
 };
 

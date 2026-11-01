@@ -10,7 +10,7 @@ import {
   type SourcePresence,
 } from "./credentials.js";
 import { ReviewConfigError } from "./errors.js";
-import { inspectKeyFormat, reachabilityUrl, type KeyFormatReason } from "./key-format.js";
+import { reachabilityUrl, type KeyFormatReason } from "./key-format.js";
 import { endpointHost, type LlmEndpoint, type ProviderKind } from "./llm-request.js";
 import { redactSecret } from "../security/redact.js";
 
@@ -58,18 +58,15 @@ export interface DoctorReport {
 
 export interface DoctorResult {
   readonly report: DoctorReport;
-  readonly redactionNeedle: string;
+  readonly redact: (text: string) => string;
 }
 
-const keyReport = (resolved: CredentialResolution, endpoint: LlmEndpoint): DoctorKeyReport => {
-  const format = inspectKeyFormat(resolved.secret, endpoint);
-  return {
-    presence: resolved.presence,
-    source: resolved.selected,
-    format: format.format,
-    formatReason: format.formatReason,
-  };
-};
+const keyReport = (resolved: CredentialResolution): DoctorKeyReport => ({
+  presence: resolved.presence,
+  source: resolved.selected,
+  format: resolved.format.format,
+  formatReason: resolved.format.formatReason,
+});
 
 const authorReport = (author: AuthorRecord): DoctorAuthorReport => ({
   source: author.source,
@@ -92,6 +89,7 @@ export const runDoctor = (
       platform: input.platform,
       helperPath: input.helperPath,
       envSecret: input.envSecret,
+      endpoint: input.endpoint,
     });
     const host = yield* endpointHost(input.endpoint.url);
     let provider: DoctorProviderReport;
@@ -115,20 +113,27 @@ export const runDoctor = (
       };
     }
     const report: DoctorReport = {
-      key: keyReport(resolved, input.endpoint),
+      key: keyReport(resolved),
       sources: resolved.attempts,
       provider,
       author: authorReport(input.author),
     };
     const result: DoctorResult = {
       report,
-      redactionNeedle: resolved.secret ?? "",
+      redact: resolved.redact,
     };
     return result;
   });
 
-export const renderDoctorJson = (report: DoctorReport, redactionNeedle: string): string =>
-  redactSecret(JSON.stringify(report, null, 2), redactionNeedle);
+export const renderDoctorJson = (
+  report: DoctorReport,
+  redactOrNeedle: ((text: string) => string) | string,
+): string => {
+  const json = JSON.stringify(report, null, 2);
+  return typeof redactOrNeedle === "function"
+    ? redactOrNeedle(json)
+    : redactSecret(json, redactOrNeedle);
+};
 
 /**
  * Exit 0 means the credential is present, its format is accepted, and the

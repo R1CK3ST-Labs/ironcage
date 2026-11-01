@@ -13,17 +13,8 @@ export interface LlmEndpoint {
   readonly url: string;
 }
 
-export interface HttpCall {
-  readonly url: string;
-  readonly method: "POST";
-  readonly headers: Readonly<Record<string, string>>;
-  readonly body: string;
-}
-
-export interface HttpResponse {
-  readonly status: number;
-  readonly body: string;
-}
+import type { HttpCall, HttpResponse } from "../capabilities/llm-http.js";
+export type { HttpCall, HttpResponse };
 
 const OPENAI_SUFFIX = "/chat/completions";
 const ANTHROPIC_SUFFIX = "/messages";

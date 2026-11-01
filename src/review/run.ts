@@ -7,12 +7,12 @@ import { parseFindings, verdictFor, type ReviewReport } from "./findings.js";
 import { establishIdentity } from "./identity.js";
 import { buildPrompt } from "./prompt.js";
 import { ReviewProvider } from "./provider.js";
-import { ClassifiedToken } from "../security/pii.js";
+import { ClassifiedToken, type ClassifiedBox } from "../security/pii.js";
 
 export interface ReviewInput {
   readonly diffText: string;
   readonly checklistFiles: readonly ChecklistFile[];
-  readonly apiKey: string;
+  readonly apiKey: ClassifiedBox<"ClassifiedToken"> | string;
   readonly reviewerModel: string;
   readonly author: AuthorRecord;
   readonly sessionId: string;
@@ -38,7 +38,10 @@ export const runReview = (
       authorSource: input.author.source,
       sessionId: input.sessionId,
     });
-    const sealed = ClassifiedToken.safeParse(input.apiKey.trim());
+    const sealed =
+      typeof input.apiKey === "string"
+        ? ClassifiedToken.safeParse(input.apiKey.trim())
+        : { success: true, data: input.apiKey };
     if (!sealed.success) {
       return yield* Effect.fail(
         new ReviewConfigError({ details: "IRONCAGE_API_KEY is missing or empty" }),

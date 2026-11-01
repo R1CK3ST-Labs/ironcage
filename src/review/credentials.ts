@@ -1,3 +1,7 @@
+import { ClassifiedToken, type ClassifiedBox } from "../security/pii.js";
+import { redactSecret } from "../security/redact.js";
+import { inspectKeyFormat, type KeyFormatResult } from "./key-format.js";
+import type { LlmEndpoint } from "./llm-request.js";
 import { Data, Effect } from "effect";
 import { SecretExec, type SecretExecService } from "../capabilities/secret-exec.js";
 import { ReviewConfigError } from "./errors.js";
@@ -39,7 +43,9 @@ export interface CredentialResolution {
   readonly attempts: readonly SourcePresence[];
   readonly selected: CredentialSourceId | "none";
   readonly presence: "set" | "missing";
-  readonly secret: string | null;
+  readonly token: ClassifiedBox<"ClassifiedToken"> | null;
+  readonly format: KeyFormatResult;
+  readonly redact: (text: string) => string;
 }
 
 export interface CredentialReaders {
@@ -53,6 +59,7 @@ export interface CredentialCliInput {
   readonly platform: string;
   readonly helperPath: string;
   readonly envSecret: string;
+  readonly endpoint?: LlmEndpoint;
 }
 
 type ReadAttempt =
@@ -181,12 +188,15 @@ const readAttempt = (
 export const resolveCredential = (
   mode: SourceMode,
   readers: CredentialReaders,
+  endpoint?: LlmEndpoint,
 ): Effect.Effect<CredentialResolution> =>
   Effect.gen(function* () {
     const order = sourceOrder(mode);
     const attempts: SourcePresence[] = [];
     let selected: CredentialSourceId | "none" = "none";
-    let secret: string | null = null;
+    let token: ClassifiedBox<"ClassifiedToken"> | null = null;
+    let format: KeyFormatResult = { format: "invalid", formatReason: "empty" };
+    let redact: (text: string) => string = (t) => t;
     for (const id of order) {
       if (selected !== "none") {
         attempts.push({ id, presence: "skipped" });
@@ -196,7 +206,15 @@ export const resolveCredential = (
       if (attempt._tag === "set") {
         attempts.push({ id, presence: "set" });
         selected = id;
-        secret = attempt.secret;
+        format = endpoint
+          ? inspectKeyFormat(attempt.secret, endpoint)
+          : inspectKeyFormat(attempt.secret, { kind: "openai", url: "" });
+        const parsed = ClassifiedToken.safeParse(attempt.secret);
+        if (parsed.success) {
+          token = parsed.data;
+        }
+        const captured = attempt.secret;
+        redact = (text: string) => redactSecret(text, captured);
         continue;
       }
       attempts.push({ id, presence: attempt._tag === "missing" ? "missing" : "unavailable" });
@@ -205,7 +223,9 @@ export const resolveCredential = (
       attempts,
       selected,
       presence: selected === "none" ? "missing" : "set",
-      secret,
+      token,
+      format,
+      redact,
     };
     return resolution;
   });
@@ -216,9 +236,13 @@ export const resolveCredentialForCli = (
   Effect.gen(function* () {
     const helperPath = yield* validateHelperPath(input.helperPath);
     const exec = yield* SecretExec;
-    return yield* resolveCredential(input.mode, {
-      keychain: keychainCredentialSource(input.platform, exec),
-      helper: helperCredentialSource(helperPath, exec),
-      env: envCredentialSource(input.envSecret),
-    });
+    return yield* resolveCredential(
+      input.mode,
+      {
+        keychain: keychainCredentialSource(input.platform, exec),
+        helper: helperCredentialSource(helperPath, exec),
+        env: envCredentialSource(input.envSecret),
+      },
+      input.endpoint,
+    );
   });

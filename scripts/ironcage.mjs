@@ -30,7 +30,6 @@ import {
   REVIEW_PROVIDER_ENV,
 } from "../dist/review/env-names.js";
 import { exitCodeForError, renderFailure } from "../dist/review/errors.js";
-import { inspectKeyFormat } from "../dist/review/key-format.js";
 import { isSourceMode } from "../dist/review/key-sources.js";
 import { resolveEndpoint } from "../dist/review/llm-request.js";
 import { runReview } from "../dist/review/run.js";
@@ -150,16 +149,17 @@ const loadAuthorRecord = async (parsed) => {
   };
 };
 
-const credentialRequest = (mode) => ({
+const credentialRequest = (mode, endpoint) => ({
   mode,
   platform: process.platform,
   helperPath: readEnv(CREDENTIAL_HELPER_ENV),
   envSecret: readEnv(PROVIDER_CREDENTIAL_ENV),
+  endpoint,
 });
 
-const loadCredential = async (mode) => {
+const loadCredential = async (mode, endpoint) => {
   const exit = await Effect.runPromiseExit(
-    resolveCredentialForCli(credentialRequest(mode)).pipe(Effect.provide(SecretExecLive)),
+    resolveCredentialForCli(credentialRequest(mode, endpoint)).pipe(Effect.provide(SecretExecLive)),
   );
   if (Exit.isFailure(exit)) {
     return { ok: false, details: renderFailure(exit.cause) };
@@ -221,7 +221,7 @@ const runDoctorCommand = async (parsed) => {
     writeErr(`${renderFailure(doctorExit.cause)}\n`);
     return exitCodeForError(doctorExit.cause);
   }
-  writeOut(`${renderDoctorJson(doctorExit.value.report, doctorExit.value.redactionNeedle)}\n`);
+  writeOut(`${renderDoctorJson(doctorExit.value.report, doctorExit.value.redact)}\n`);
   return doctorExitCode(doctorExit.value.report);
 };
 
@@ -258,21 +258,20 @@ const runReviewCommand = async (parsed) => {
     writeErr(`${mode.details}\n`);
     return 2;
   }
-  const loaded = await loadCredential(mode.mode);
+  const loaded = await loadCredential(mode.mode, endpointExit.value);
   if (!loaded.ok) {
     writeErr(`${loaded.details}\n`);
     return 2;
   }
-  if (loaded.credential.presence !== "set" || loaded.credential.secret === null) {
+  if (loaded.credential.presence !== "set" || loaded.credential.token === null) {
     writeErr(`${missingCredentialText(loaded.credential)}\n`);
     return 2;
   }
-  const format = inspectKeyFormat(loaded.credential.secret, endpointExit.value);
-  if (format.format !== "ok") {
-    writeErr(`provider credential format is ${format.formatReason}\n`);
+  if (loaded.credential.format.format !== "ok") {
+    writeErr(`provider credential format is ${loaded.credential.format.formatReason}\n`);
     return 2;
   }
-  const apiKey = loaded.credential.secret;
+  const apiKey = loaded.credential.token;
   const reviewerModel = readEnv(REVIEW_MODEL_ENV);
   if (reviewerModel.length === 0) {
     writeErr(`${REVIEW_MODEL_ENV} is not set.\n`);
@@ -292,17 +291,14 @@ const runReviewCommand = async (parsed) => {
   const entries = await Effect.runPromise(audit.read());
   for (const entry of entries) {
     writeErr(
-      redactSecret(
-        `audit event=${entry.event} tag=${entry.tag} purpose=${entry.purpose} actor=${entry.actor} at=${entry.at}\n`,
-        apiKey,
-      ),
+      loaded.credential.redact(`audit event=${entry.event} tag=${entry.tag} purpose=${entry.purpose} actor=${entry.actor} at=${entry.at}\n`),
     );
   }
   if (Exit.isFailure(exit)) {
-    writeErr(`${redactSecret(renderFailure(exit.cause), apiKey)}\n`);
+    writeErr(`${loaded.credential.redact(renderFailure(exit.cause))}\n`);
     return exitCodeForError(exit.cause);
   }
-  writeOut(`${redactSecret(JSON.stringify(exit.value, null, 2), apiKey)}\n`);
+  writeOut(`${loaded.credential.redact(JSON.stringify(exit.value, null, 2))}\n`);
   return exit.value.verdict === "pass" ? 0 : 1;
 };
 

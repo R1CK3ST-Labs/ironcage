@@ -3,13 +3,7 @@ import { request } from "node:https";
 import { ReviewProviderError } from "../review/errors.js";
 import { parseJsonValue } from "../review/json.js";
 import { MAX_RESPONSE_BYTES, REVIEW_TIMEOUT_MS } from "../review/limits.js";
-import {
-  buildHttpCall,
-  readProviderText,
-  type HttpCall,
-  type HttpResponse,
-  type LlmEndpoint,
-} from "../review/llm-request.js";
+import { buildHttpCall, readProviderText, type LlmEndpoint } from "../review/llm-request.js";
 import type { ReviewPrompt } from "../review/prompt.js";
 import { ReviewProvider, type ReviewProviderService } from "../review/provider.js";
 import { AuditLog, Clock, ClockLive, type AuditLogService } from "../security/audit.js";
@@ -17,6 +11,18 @@ import { declassify, type ClassifiedToken } from "../security/pii.js";
 import { redactSecret } from "../security/redact.js";
 
 export const LLM_HTTP_ACTOR = "capabilities.llm-http";
+
+export interface HttpCall {
+  readonly method: "POST";
+  readonly url: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string;
+}
+
+export interface HttpResponse {
+  readonly status: number;
+  readonly body: string;
+}
 
 export interface HttpTransportService {
   readonly request: (call: HttpCall) => Effect.Effect<HttpResponse, ReviewProviderError>;
