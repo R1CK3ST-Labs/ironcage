@@ -20,7 +20,11 @@ Ironcage is AI-first and ships guidance for coding agents on purpose. These file
 - [`CLAUDE.md`](CLAUDE.md), [`.cursorrules`](.cursorrules), and [`.github/copilot-instructions.md`](.github/copilot-instructions.md) are short pointers so Claude Code, Cursor, and GitHub Copilot load that same guidance.
 - [`.agent/skills/ironcage/SKILL.md`](.agent/skills/ironcage/SKILL.md) is the skill entry for agents that read the skill format.
 
-Change the rules in `AGENTS.md`. The pointer files stay thin so a second copy cannot drift.
+Change the rules in `AGENTS.md`. The pointer files stay thin so a second copy cannot drift. To scaffold `checklist/`, `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, and `.github/copilot-instructions.md` into another repository without overwriting existing files unless `--force` is passed:
+
+```bash
+node scripts/ironcage.mjs init [--dir <target>] [--force]
+```
 
 ## Guarantees
 
@@ -57,10 +61,10 @@ ironcage/
 ├── checklist/                    # versioned review rules, one YAML file each
 ├── src/
 │   ├── capabilities/             # logger, llm-http, secret-exec, reachability
-│   ├── review/                   # checklist, doctor, identity, findings
+│   ├── review/                   # checklist, doctor, identity, findings, llm-provider
 │   ├── security/                 # ClassifiedBox, audit, redaction
 │   └── example.ts                # reference workflow
-├── scripts/ironcage.mjs          # review, doctor, author; the only process.env reader
+├── scripts/ironcage.mjs          # review, doctor, author, init; the only process.env reader
 ├── tests/                        # fence, ClassifiedBox, reviewer, doctor
 ├── docs/                         # walkthrough, threat model, launch checklist
 └── .github/workflows/            # ci.yml and review.yml, Actions pinned to SHAs
@@ -127,9 +131,9 @@ git diff > /tmp/change.diff
 IRONCAGE_REVIEW_MODEL=reviewer-model node scripts/ironcage.mjs review --diff /tmp/change.diff
 ```
 
-The credential is loaded from the OS keychain, then `IRONCAGE_CREDENTIAL_HELPER`, then `IRONCAGE_API_KEY`. It is sealed with `ClassifiedToken` and declassified only inside `src/capabilities/llm-http.ts` with purpose `auth-handshake`. It is not accepted as an argument, not written to the JSON report, and redacted from provider errors. `doctor` reports presence as `set` or `missing` and probes `{base}/models` without sending the key.
+The credential is loaded from the OS keychain, then `IRONCAGE_CREDENTIAL_HELPER`, then `IRONCAGE_API_KEY`. It is sealed with `ClassifiedToken`, passed through `completeReview` in `src/review/llm-provider.ts`, and declassified only inside `executeAuthorizedHttp` in `src/capabilities/llm-http.ts` with purpose `auth-handshake`. It is not accepted as an argument, not written to the JSON report, and redacted from provider errors. `doctor` reports presence as `set` or `missing` and probes `{base}/models` without sending the key.
 
-The CLI mints a new UUID v4 session on every run. Author identity comes from `ironcage.author.json`, then `Ironcage-Author-Model` / `Ironcage-Author-Session` lines, then the author environment variables. The run refuses when the reviewer model or the new session matches that record. The default provider is OpenAI-compatible HTTPS; `IRONCAGE_REVIEW_PROVIDER=anthropic` selects Anthropic. Cleartext URLs and credentials embedded in the base URL are refused.
+The CLI mints a new UUID v4 session on every run. Author identity comes from `ironcage.author.json`, then `Ironcage-Author-Model` / `Ironcage-Author-Session` lines, then the author environment variables. The run refuses when the reviewer model or the new session matches that record. The default provider is OpenAI-compatible HTTPS; `IRONCAGE_REVIEW_PROVIDER=anthropic` selects Anthropic, and `IRONCAGE_REVIEW_PROVIDER=gemini` selects Gemini. Cleartext URLs and credentials embedded in the base URL are refused.
 
 A finding is `severity`, `file`, `line`, `rule`, and `explanation`. Severity `error` fails the review (exit 1). Warnings and notes are reported and the verdict stays pass. Exit 2 means the diff, checklist, identity, or key was not usable. See [docs/reviewer.md](docs/reviewer.md) and [docs/threat-model.md](docs/threat-model.md).
 

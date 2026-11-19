@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { Context, Data, Effect, Layer } from "effect";
-import { MAX_CREDENTIAL_BYTES } from "../review/limits.js";
+
+export const DEFAULT_MAX_SECRET_BYTES = 4_096;
 
 /**
  * Run a credential command without a shell.
@@ -18,6 +19,7 @@ export interface SecretExecRequest {
   readonly args: readonly string[];
   readonly stdin: string;
   readonly timeoutMs: number;
+  readonly maxBytes?: number;
 }
 
 export interface SecretExecResult {
@@ -38,79 +40,91 @@ export class SecretExec extends Context.Service<SecretExec, SecretExecService>()
 const bytesOf = (chunk: Buffer | string): Buffer =>
   typeof chunk === "string" ? Buffer.from(chunk) : chunk;
 
+const spawnSecretProcess = (
+  request: SecretExecRequest,
+  maxBytes: number,
+): Promise<SecretExecResult> =>
+  new Promise<SecretExecResult>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const clear = (): void => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    const fail = (error: SecretExecError): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clear();
+      chunks.length = 0;
+      reject(error);
+    };
+    const succeed = (value: SecretExecResult): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clear();
+      resolve(value);
+    };
+    const child = spawn(request.command, request.args, {
+      shell: false,
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    timer = setTimeout(() => {
+      child.kill();
+      fail(new SecretExecError({ code: "timeout" }));
+    }, request.timeoutMs);
+    child.stderr.resume();
+    child.stdout.on("data", (chunk: Buffer | string) => {
+      const bytes = bytesOf(chunk);
+      size += bytes.byteLength;
+      if (size > maxBytes) {
+        chunks.length = 0;
+        child.kill();
+        fail(new SecretExecError({ code: "too-large" }));
+        return;
+      }
+      chunks.push(bytes);
+    });
+    child.on("error", () => {
+      fail(new SecretExecError({ code: "spawn-failed" }));
+    });
+    child.on("close", (code: number | null) => {
+      if (code !== 0) {
+        chunks.length = 0;
+        succeed({ exitCode: code ?? 1, stdout: "" });
+        return;
+      }
+      succeed({
+        exitCode: 0,
+        stdout: Buffer.concat(chunks).toString("utf8"),
+      });
+    });
+    child.stdin.end(request.stdin);
+  });
+
 export const executeSecretCommand = (
   request: SecretExecRequest,
 ): Effect.Effect<SecretExecResult, SecretExecError> => {
-  if (request.command.length === 0 || request.timeoutMs <= 0) {
+  const maxBytes = request.maxBytes ?? DEFAULT_MAX_SECRET_BYTES;
+  if (
+    request.command.length === 0 ||
+    !Number.isFinite(request.timeoutMs) ||
+    request.timeoutMs <= 0 ||
+    !Number.isFinite(maxBytes) ||
+    maxBytes <= 0
+  ) {
     return Effect.fail(new SecretExecError({ code: "spawn-failed" }));
   }
   return Effect.tryPromise({
-    try: () =>
-      new Promise<SecretExecResult>((resolve, reject) => {
-        let settled = false;
-        let timer: ReturnType<typeof setTimeout> | null = null;
-        const chunks: Buffer[] = [];
-        let size = 0;
-        const clear = (): void => {
-          if (timer !== null) {
-            clearTimeout(timer);
-            timer = null;
-          }
-        };
-        const fail = (error: SecretExecError): void => {
-          if (settled) {
-            return;
-          }
-          settled = true;
-          clear();
-          chunks.length = 0;
-          reject(error);
-        };
-        const succeed = (value: SecretExecResult): void => {
-          if (settled) {
-            return;
-          }
-          settled = true;
-          clear();
-          resolve(value);
-        };
-        const child = spawn(request.command, request.args, {
-          shell: false,
-          windowsHide: true,
-          stdio: ["pipe", "pipe", "pipe"],
-        });
-        timer = setTimeout(() => {
-          child.kill();
-          fail(new SecretExecError({ code: "timeout" }));
-        }, request.timeoutMs);
-        child.stderr.resume();
-        child.stdout.on("data", (chunk: Buffer | string) => {
-          const bytes = bytesOf(chunk);
-          size += bytes.byteLength;
-          if (size > MAX_CREDENTIAL_BYTES) {
-            chunks.length = 0;
-            child.kill();
-            fail(new SecretExecError({ code: "too-large" }));
-            return;
-          }
-          chunks.push(bytes);
-        });
-        child.on("error", () => {
-          fail(new SecretExecError({ code: "spawn-failed" }));
-        });
-        child.on("close", (code: number | null) => {
-          if (code !== 0) {
-            chunks.length = 0;
-            succeed({ exitCode: code ?? 1, stdout: "" });
-            return;
-          }
-          succeed({
-            exitCode: 0,
-            stdout: Buffer.concat(chunks).toString("utf8"),
-          });
-        });
-        child.stdin.end(request.stdin);
-      }),
+    try: () => spawnSecretProcess(request, maxBytes),
     catch: (error: unknown) =>
       error instanceof SecretExecError
         ? error

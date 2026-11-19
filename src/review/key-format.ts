@@ -1,5 +1,6 @@
 import {
   ANTHROPIC_DEFAULT_URL,
+  GEMINI_DEFAULT_URL,
   OPENAI_DEFAULT_URL,
   type LlmEndpoint,
 } from "./llm-request.js";
@@ -50,11 +51,21 @@ const expectsProviderPrefix = (endpoint: LlmEndpoint): boolean => {
   if (endpoint.kind === "openai") {
     return endpoint.url === OPENAI_DEFAULT_URL;
   }
-  return endpoint.url === ANTHROPIC_DEFAULT_URL;
+  if (endpoint.kind === "anthropic") {
+    return endpoint.url === ANTHROPIC_DEFAULT_URL;
+  }
+  return endpoint.url === GEMINI_DEFAULT_URL;
 };
 
-const prefixFor = (endpoint: LlmEndpoint): string =>
-  endpoint.kind === "anthropic" ? "sk-ant-" : "sk-";
+const prefixFor = (endpoint: LlmEndpoint): string => {
+  if (endpoint.kind === "anthropic") {
+    return "sk-ant-";
+  }
+  if (endpoint.kind === "gemini") {
+    return "AIza";
+  }
+  return "sk-";
+};
 
 export const inspectKeyFormat = (
   secret: string | null,

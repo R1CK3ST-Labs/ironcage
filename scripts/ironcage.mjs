@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Effect, Exit, Layer } from "effect";
-import { makeReviewLayer } from "../dist/capabilities/llm-http.js";
+import { makeReviewLayer } from "../dist/review/llm-provider.js";
 import { ReachabilityLive } from "../dist/capabilities/reachability.js";
 import { SecretExecLive } from "../dist/capabilities/secret-exec.js";
 import {
@@ -34,8 +35,15 @@ import { isSourceMode } from "../dist/review/key-sources.js";
 import { resolveEndpoint } from "../dist/review/llm-request.js";
 import { runReview } from "../dist/review/run.js";
 import { makeMemoryAuditLog } from "../dist/security/audit.js";
-import { redactSecret } from "../dist/security/redact.js";
 import { readChecklistDir } from "./load-checklist.mjs";
+
+const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const INIT_ROOT_FILES = [
+  "AGENTS.md",
+  "CLAUDE.md",
+  ".cursorrules",
+  ".github/copilot-instructions.md",
+];
 
 const writeOut = (text) => {
   process.stdout.write(text);
@@ -138,14 +146,20 @@ const loadAuthorRecord = async (parsed) => {
     prMetadata = parsedPr.value;
   }
 
-  return {
-    ok: true,
-    author: resolveAuthor({
+  const resolved = await Effect.runPromiseExit(
+    resolveAuthor({
       manifest,
       prMetadata,
       envModel: readEnv(AUTHOR_MODEL_ENV),
       envSession: readEnv(AUTHOR_SESSION_ENV),
     }),
+  );
+  if (Exit.isFailure(resolved)) {
+    return { ok: false, details: renderFailure(resolved.cause) };
+  }
+  return {
+    ok: true,
+    author: resolved.value,
   };
 };
 
@@ -225,6 +239,61 @@ const runDoctorCommand = async (parsed) => {
   return doctorExitCode(doctorExit.value.report);
 };
 
+const resolveChecklistDir = (requestedDir) =>
+  !existsSync(requestedDir) && requestedDir === "checklist"
+    ? path.join(PACKAGE_ROOT, "checklist")
+    : requestedDir;
+
+const loadChecklistFiles = (requestedDir) => {
+  try {
+    return { ok: true, files: readChecklistDir(resolveChecklistDir(requestedDir)) };
+  } catch (error) {
+    return { ok: false, details: `unable to read the checklist directory (${readErrorCode(error)})` };
+  }
+};
+
+const collectInitFiles = () => {
+  const checklistRoot = path.join(PACKAGE_ROOT, "checklist");
+  const yamlNames = readdirSync(checklistRoot, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".yaml"))
+    .map((entry) => entry.name)
+    .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+  return [...INIT_ROOT_FILES, ...yamlNames.map((name) => path.join("checklist", name))];
+};
+
+const copyInitFile = (targetRoot, relPath, force) => {
+  const srcPath = path.join(PACKAGE_ROOT, relPath);
+  const destPath = path.join(targetRoot, relPath);
+  const label = relPath.replaceAll("\\", "/");
+  const existed = existsSync(destPath);
+  if (existed && !force) {
+    writeOut(`skipped ${label} (already exists; pass --force to overwrite)\n`);
+    return;
+  }
+  const content = readFileSync(srcPath);
+  mkdirSync(path.dirname(destPath), { recursive: true });
+  writeFileSync(destPath, content);
+  writeOut(`${existed ? "overwrote" : "created"} ${label}\n`);
+};
+
+const runInitCommand = (parsed) => {
+  const targetRoot = path.resolve(parsed.dir);
+  try {
+    if (existsSync(targetRoot) && !statSync(targetRoot).isDirectory()) {
+      writeErr("init target is not a directory\n");
+      return 2;
+    }
+    mkdirSync(targetRoot, { recursive: true });
+    for (const relPath of collectInitFiles()) {
+      copyInitFile(targetRoot, relPath, parsed.force);
+    }
+  } catch (error) {
+    writeErr(`unable to initialize ironcage files (${readErrorCode(error)})\n`);
+    return 2;
+  }
+  return 0;
+};
+
 const runReviewCommand = async (parsed) => {
   const diff = readDiff(parsed.diffPath);
   if (!diff.ok) {
@@ -232,13 +301,12 @@ const runReviewCommand = async (parsed) => {
     return 2;
   }
 
-  let checklistFiles;
-  try {
-    checklistFiles = readChecklistDir(parsed.checklistDir);
-  } catch (error) {
-    writeErr(`unable to read the checklist directory (${readErrorCode(error)})\n`);
+  const checklist = loadChecklistFiles(parsed.checklistDir);
+  if (!checklist.ok) {
+    writeErr(`${checklist.details}\n`);
     return 2;
   }
+  const checklistFiles = checklist.files;
 
   const endpointExit = await Effect.runPromiseExit(
     resolveEndpoint(readEnv(REVIEW_PROVIDER_ENV), readEnv(REVIEW_BASE_URL_ENV)),
@@ -317,6 +385,9 @@ const main = async () => {
   }
   if (parsed._tag === "doctor") {
     return runDoctorCommand(parsed);
+  }
+  if (parsed._tag === "init") {
+    return runInitCommand(parsed);
   }
   return runReviewCommand(parsed);
 };

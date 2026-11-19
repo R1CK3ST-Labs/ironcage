@@ -1,6 +1,7 @@
 import { inspect } from "node:util";
 import { Cause, Effect, Exit, Layer, Option } from "effect";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { Logger } from "../../src/capabilities/logger.js";
 import {
   AuditError,
@@ -11,18 +12,37 @@ import {
 } from "../../src/security/audit.js";
 import {
   ClassifiedEmail,
+  ClassifiedPhone,
+  ClassifiedSecret,
   ClassifiedToken,
   declassify,
+  isSealedClassifiedBox,
+  makeClassifiedSchema,
   readDroppedLogCount,
   safeLog,
   safeLogRuntime,
+  type ClassifiedBox,
   type ClassifiedEmail as ClassifiedEmailBox,
+  type ClassifiedPII,
 } from "../../src/security/pii.js";
 
+const ClassifiedSsn = makeClassifiedSchema(
+  "ClassifiedSsn",
+  z.string().regex(/^\d{3}-\d{2}-\d{4}$/),
+);
+type ClassifiedSsnBox = z.infer<typeof ClassifiedSsn>;
+
 type Expect<T extends true> = T;
-type SafeLogRejectsClassified = Parameters<typeof safeLog<ClassifiedEmailBox>>[0] extends ClassifiedEmailBox
-  ? false
-  : true;
+type SafeLogRejects<T extends ClassifiedPII> =
+  Parameters<typeof safeLog<T>>[0] extends T ? false : true;
+type IsExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+
+const verifyNarrowing = (value: unknown): ClassifiedToken | null =>
+  isSealedClassifiedBox(value, "ClassifiedToken") ? value : null;
+const verifyWideNarrowing = (value: unknown): ClassifiedPII | null =>
+  isSealedClassifiedBox(value) ? value : null;
+type NarrowedTokenMatches = IsExact<ReturnType<typeof verifyNarrowing>, ClassifiedToken | null>;
+type NarrowedWideMatches = IsExact<ReturnType<typeof verifyWideNarrowing>, ClassifiedPII | null>;
 
 const fixedTime = "2026-10-24T03:00:00.000Z";
 
@@ -261,8 +281,19 @@ describe("declassify audit", () => {
 
 describe("safeLog", () => {
   it("rejects a classified box at compile time", () => {
-    const accepted: Expect<SafeLogRejectsClassified> = true;
-    expect(accepted).toBe(true);
+    const checks: readonly [
+      Expect<SafeLogRejects<ClassifiedEmailBox>>,
+      Expect<SafeLogRejects<ClassifiedToken>>,
+      Expect<SafeLogRejects<ClassifiedPhone>>,
+      Expect<SafeLogRejects<ClassifiedSecret>>,
+      Expect<SafeLogRejects<ClassifiedPII>>,
+      Expect<SafeLogRejects<ClassifiedSsnBox>>,
+      Expect<NarrowedTokenMatches>,
+      Expect<NarrowedWideMatches>,
+    ] = [true, true, true, true, true, true, true, true];
+    expect(checks.every(Boolean)).toBe(true);
+    expect(verifyNarrowing(null)).toBeNull();
+    expect(verifyWideNarrowing(null)).toBeNull();
   });
 
   it("writes strings and counts dropped non-strings without echoing them", async () => {
@@ -284,5 +315,82 @@ describe("safeLog", () => {
     expect(warningText).toContain(`dropped=${String(before + 2)}`);
     expect(warningText).not.toContain(sentinel);
     expect(logs.join("\n")).not.toContain(sentinel);
+  });
+});
+
+describe("ClassifiedPhone, ClassifiedSecret, and makeClassifiedSchema", () => {
+  it("validates, redacts, and declassifies ClassifiedPhone", async () => {
+    for (const bad of ["", "   ", "not-a-phone", "12345", "+1234567890123456", "123-456-7890\n", "\n123-456-7890", "123-456-7890\0", "++14155552671"]) {
+      expect(ClassifiedPhone.safeParse(bad).success).toBe(false);
+    }
+    expect(ClassifiedPhone.safeParse("+1-415-555-2671").success).toBe(true);
+    expect(ClassifiedPhone.safeParse("(415) 555-2671").success).toBe(true);
+    const phone = ClassifiedPhone.parse("  +14155552671  ");
+    expect(JSON.stringify(phone)).toBe('"[REDACTED_ClassifiedPhone]"');
+    expect(String(phone)).toBe("[REDACTED_ClassifiedPhone]");
+    expect(inspect(phone)).toBe("[REDACTED_ClassifiedPhone]");
+    const harness = makeHarness();
+    const revealed = await Effect.runPromise(
+      declassify(phone, { actor: "sms-worker", purpose: "user-facing-display" }).pipe(Effect.provide(harness.layer)),
+    );
+    expect(revealed).toBe("+14155552671");
+    expect(harness.entries()[0]?.tag).toBe("ClassifiedPhone");
+  });
+
+  it("validates, preserves, redacts, and declassifies ClassifiedSecret", async () => {
+    for (const bad of ["", "   ", "\t\n"]) {
+      expect(ClassifiedSecret.safeParse(bad).success).toBe(false);
+    }
+    const multiline = "  line1\nline2  ";
+    const secret = ClassifiedSecret.parse(multiline);
+    expect(JSON.stringify(secret)).toBe('"[REDACTED_ClassifiedSecret]"');
+    expect(String(secret)).toBe("[REDACTED_ClassifiedSecret]");
+    expect(inspect(secret)).toBe("[REDACTED_ClassifiedSecret]");
+    const harness = makeHarness();
+    const revealed = await Effect.runPromise(
+      declassify(secret, { actor: "vault-worker", purpose: "auth-handshake" }).pipe(Effect.provide(harness.layer)),
+    );
+    expect(revealed).toBe(multiline);
+    expect(harness.entries()[0]?.tag).toBe("ClassifiedSecret");
+  });
+
+  it("supports custom schemas via makeClassifiedSchema and runtime drop safety", async () => {
+    expect(ClassifiedSsn.safeParse("bad-ssn").success).toBe(false);
+    const sentinel = "123-45-6789";
+    const box = ClassifiedSsn.parse(sentinel);
+    expect(box._tag).toBe("ClassifiedSsn");
+    expect(JSON.stringify(box)).toBe('"[REDACTED_ClassifiedSsn]"');
+    const harness = makeHarness();
+    await Effect.runPromise(safeLogRuntime(box).pipe(Effect.provide(harness.layer)));
+    expect(harness.warnings.join("\n")).not.toContain(sentinel);
+    const revealed = await Effect.runPromise(
+      declassify(box, { actor: "payroll-worker", purpose: "billing" }).pipe(Effect.provide(harness.layer)),
+    );
+    expect(revealed).toBe(sentinel);
+    expect(harness.entries()[0]?.tag).toBe("ClassifiedSsn");
+  });
+
+  it("verifies sealed boxes and rejects forged, prototype-wrapped, or proxied boxes", () => {
+    const emailBox = parseEmail("sealed@example.com");
+    const tokenBox = parseToken("sealed-token-value");
+    const phoneBox = ClassifiedPhone.parse("+14155552671");
+    const secretBox = ClassifiedSecret.parse("s3cr3t");
+    const ssnBox = ClassifiedSsn.parse("123-45-6789");
+    for (const box of [emailBox, tokenBox, phoneBox, secretBox, ssnBox]) {
+      expect(isSealedClassifiedBox(box)).toBe(true);
+    }
+    expect(isSealedClassifiedBox(tokenBox, "ClassifiedToken")).toBe(true);
+    expect(isSealedClassifiedBox(tokenBox, "ClassifiedEmail")).toBe(false);
+    expect(verifyNarrowing(tokenBox)).toBe(tokenBox);
+    expect(verifyWideNarrowing(phoneBox)).toBe(phoneBox);
+    const forged: ClassifiedBox<"ClassifiedToken"> = {
+      _tag: "ClassifiedToken", toJSON: () => "", toString: () => "", valueOf: () => "",
+    };
+    const protoSpoof: unknown = Object.create(tokenBox);
+    const proxied = new Proxy(tokenBox, {});
+    for (const invalid of [null, undefined, "token", 42, true, [], {}, { _tag: "ClassifiedToken" }, forged, protoSpoof, proxied]) {
+      expect(isSealedClassifiedBox(invalid)).toBe(false);
+      expect(isSealedClassifiedBox(invalid, "ClassifiedToken")).toBe(false);
+    }
   });
 });

@@ -25,7 +25,7 @@ export interface ClassifiedBox<Tag extends string> {
   readonly valueOf: () => string;
 }
 
-const sealedValues = new WeakMap<ClassifiedBox<string>, string>();
+const sealedValues = new WeakMap<object, string>();
 
 const redactedFor = (tag: string): string => `[REDACTED_${tag}]`;
 
@@ -74,18 +74,102 @@ const seal = <Tag extends string>(tag: Tag, value: string): ClassifiedBox<Tag> =
   return Object.freeze(box);
 };
 
-export const ClassifiedEmail = z
-  .email()
-  .transform((val): ClassifiedBox<"ClassifiedEmail"> => seal("ClassifiedEmail", val));
+export const makeClassifiedSchema = <Tag extends string>(
+  tag: Tag,
+  schema: z.ZodType<string>,
+): z.ZodPipe<z.ZodType<string>, z.ZodTransform<ClassifiedBox<Tag>, string>> =>
+  schema.transform((val): ClassifiedBox<Tag> => seal(tag, val));
+
+export const ClassifiedEmail = makeClassifiedSchema("ClassifiedEmail", z.email());
 export type ClassifiedEmail = z.infer<typeof ClassifiedEmail>;
 
-export const ClassifiedToken = z
-  .string()
-  .min(1)
-  .transform((val): ClassifiedBox<"ClassifiedToken"> => seal("ClassifiedToken", val));
+export const ClassifiedToken = makeClassifiedSchema("ClassifiedToken", z.string().min(1));
 export type ClassifiedToken = z.infer<typeof ClassifiedToken>;
 
-export type ClassifiedPII = ClassifiedEmail | ClassifiedToken;
+const hasControlChar = (value: string): boolean => {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || code === 127) {
+      return true;
+    }
+  }
+  return false;
+};
+
+export const ClassifiedPhone = makeClassifiedSchema(
+  "ClassifiedPhone",
+  z
+    .string()
+    .refine((val) => !hasControlChar(val), {
+      message: "Phone must not contain control characters",
+    })
+    .transform((val) => val.trim())
+    .pipe(
+      z
+        .string()
+        .min(7)
+        .max(32)
+        .regex(/^\+?[\d(][\d ().-]*\d$/)
+        .refine(
+          (val) => {
+            const digits = val.replace(/\D/g, "");
+            return digits.length >= 7 && digits.length <= 15;
+          },
+          { message: "Invalid phone number" },
+        ),
+    ),
+);
+export type ClassifiedPhone = z.infer<typeof ClassifiedPhone>;
+
+export const ClassifiedSecret = makeClassifiedSchema(
+  "ClassifiedSecret",
+  z
+    .string()
+    .min(1)
+    .refine((val) => val.trim().length > 0, {
+      message: "Secret must not be empty",
+    }),
+);
+export type ClassifiedSecret = z.infer<typeof ClassifiedSecret>;
+
+export type ClassifiedPII = ClassifiedBox<string>;
+
+const hasBoxShape = (value: object): value is ClassifiedBox<string> =>
+  "_tag" in value &&
+  typeof value._tag === "string" &&
+  "toJSON" in value &&
+  typeof value.toJSON === "function" &&
+  "toString" in value &&
+  typeof value.toString === "function" &&
+  "valueOf" in value &&
+  typeof value.valueOf === "function";
+
+export function isSealedClassifiedBox<Tag extends string>(
+  value: unknown,
+  tag: Tag,
+): value is ClassifiedBox<Tag>;
+export function isSealedClassifiedBox(
+  value: unknown,
+  tag?: string,
+): value is ClassifiedBox<string>;
+export function isSealedClassifiedBox(
+  value: unknown,
+  tag?: string,
+): value is ClassifiedBox<string> {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  if (!sealedValues.has(value)) {
+    return false;
+  }
+  if (!hasBoxShape(value)) {
+    return false;
+  }
+  if (tag !== undefined && value._tag !== tag) {
+    return false;
+  }
+  return true;
+}
 
 const entryLeaks = (entry: DeclassifyAuditEntry, secret: string): boolean =>
   containsValue(entry.actor, secret) ||

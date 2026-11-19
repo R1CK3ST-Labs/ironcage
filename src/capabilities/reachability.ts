@@ -1,6 +1,11 @@
 import { request } from "node:https";
 import { Context, Effect, Layer } from "effect";
-import { REACHABILITY_TIMEOUT_MS } from "../review/limits.js";
+
+export const DEFAULT_REACHABILITY_TIMEOUT_MS = 10_000;
+
+export interface ProbeHttpsOptions {
+  readonly timeoutMs?: number;
+}
 
 /**
  * Unauthenticated HTTPS GET.
@@ -16,7 +21,10 @@ export interface ReachabilityObservation {
 }
 
 export interface ReachabilityService {
-  readonly probe: (url: string) => Effect.Effect<ReachabilityObservation>;
+  readonly probe: (
+    url: string,
+    options?: ProbeHttpsOptions,
+  ) => Effect.Effect<ReachabilityObservation>;
 }
 
 export class Reachability extends Context.Service<Reachability, ReachabilityService>()(
@@ -31,8 +39,15 @@ const unreachable = (
   reason,
 });
 
-export const probeHttps = (url: string): Effect.Effect<ReachabilityObservation> =>
-  Effect.tryPromise(
+export const probeHttps = (
+  url: string,
+  options?: ProbeHttpsOptions,
+): Effect.Effect<ReachabilityObservation> => {
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_REACHABILITY_TIMEOUT_MS;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return Effect.succeed(unreachable("timeout"));
+  }
+  return Effect.tryPromise(
     () =>
       new Promise<ReachabilityObservation>((resolve) => {
         let settled = false;
@@ -67,7 +82,7 @@ export const probeHttps = (url: string): Effect.Effect<ReachabilityObservation> 
         timer = setTimeout(() => {
           req.destroy();
           finish(unreachable("timeout"));
-        }, REACHABILITY_TIMEOUT_MS);
+        }, timeoutMs);
         req.on("error", () => {
           finish(unreachable("connection"));
         });
@@ -79,7 +94,8 @@ export const probeHttps = (url: string): Effect.Effect<ReachabilityObservation> 
       onSuccess: (value) => value,
     }),
   );
+};
 
 export const ReachabilityLive = Layer.succeed(Reachability, {
-  probe: (url) => probeHttps(url),
+  probe: (url, options) => probeHttps(url, options),
 });

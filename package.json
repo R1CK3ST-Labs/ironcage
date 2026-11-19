@@ -10,6 +10,7 @@
     "build": "tsc -p tsconfig.build.json",
     "check": "tsc --noEmit",
     "lint": "eslint . --max-warnings 0",
+    "pretest": "npm run build",
     "test": "vitest run",
     "verify-fence": "node scripts/verify-fence.mjs",
     "review": "npm run build && node scripts/ironcage.mjs review",
@@ -48,6 +49,10 @@
     "scripts/fence-invariants.mjs",
     "scripts/verify-fence.mjs",
     "checklist",
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".cursorrules",
+    ".github/copilot-instructions.md",
     "docs/checklist.md",
     "docs/examples",
     "docs/fence-lock.md",
@@ -64,16 +69,16 @@
     "ironcage": "./scripts/ironcage.mjs"
   },
   "dependencies": {
-    "effect": "^4.0.6",
+    "effect": "^4.1.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^26.6.5",
-    "eslint": "^10.13.0",
-    "eslint-plugin-ai-guard": "^1.4.2",
+    "@types/node": "^26.6.6",
+    "eslint": "^10.14.0",
+    "eslint-plugin-ai-guard": "^1.4.3",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.72.0",
+    "typescript-eslint": "^8.72.1",
     "vitest": "^5.0.5"
   },
   "types": "./dist/index.d.ts",

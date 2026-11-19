@@ -50,26 +50,14 @@ const MANIFEST_KEYS = ["schema", "model", "sessionId"];
 const isRecord = (value: Schema.MutableJson): value is Schema.MutableJsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const DANGEROUS_AUTHOR_CHARS = /[<>{}\r\n\t]/;
+const AUTHOR_FIELD_PATTERN = /^[A-Za-z0-9._:/@-]+$/;
 
-const fieldOk = (value: string): boolean => {
-  if (DANGEROUS_AUTHOR_CHARS.test(value)) {
-    return false;
-  }
-  if (value.length === 0 || value.length > MAX_AUTHOR_FIELD_LENGTH) {
-    return false;
-  }
-  if (value !== value.trim()) {
-    return false;
-  }
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index);
-    if (code < 0x20 || code === 0x7f) {
-      return false;
-    }
-  }
-  return true;
-};
+export const isValidAuthorField = (value: string): boolean =>
+  value.length > 0 &&
+  value.length <= MAX_AUTHOR_FIELD_LENGTH &&
+  AUTHOR_FIELD_PATTERN.test(value);
+
+const fieldOk = isValidAuthorField;
 
 const manifestFromRecord = (
   value: Schema.MutableJsonObject,
@@ -230,25 +218,54 @@ export const parsePrMetadata = (
  * The manifest wins over pull-request metadata, which wins over the
  * environment. Fields are not mixed across sources.
  */
-export const resolveAuthor = (hints: AuthorHints): AuthorRecord => {
+export const resolveAuthor = (
+  hints: AuthorHints,
+): Effect.Effect<AuthorRecord, AuthorManifestError> => {
   if (hints.manifest !== null) {
-    return {
+    if (!fieldOk(hints.manifest.model) || !fieldOk(hints.manifest.sessionId)) {
+      return Effect.fail(
+        new AuthorManifestError({
+          details: "author manifest model and session must be valid identifiers",
+        }),
+      );
+    }
+    return Effect.succeed({
       source: "manifest",
       model: hints.manifest.model,
       sessionId: hints.manifest.sessionId,
-    };
+    });
   }
   if (hints.prMetadata !== null && hints.prMetadata.present) {
-    return {
+    if (
+      (hints.prMetadata.model !== null && !fieldOk(hints.prMetadata.model)) ||
+      (hints.prMetadata.sessionId !== null && !fieldOk(hints.prMetadata.sessionId))
+    ) {
+      return Effect.fail(
+        new AuthorManifestError({
+          details: "pull request metadata author field must be a valid identifier",
+        }),
+      );
+    }
+    return Effect.succeed({
       source: "pr-metadata",
       model: hints.prMetadata.model ?? "",
       sessionId: hints.prMetadata.sessionId ?? "",
-    };
+    });
   }
   const envModel = hints.envModel.trim();
   const envSession = hints.envSession.trim();
   if (envModel.length > 0 || envSession.length > 0) {
-    return { source: "env", model: envModel, sessionId: envSession };
+    if (
+      (envModel.length > 0 && !fieldOk(envModel)) ||
+      (envSession.length > 0 && !fieldOk(envSession))
+    ) {
+      return Effect.fail(
+        new AuthorManifestError({
+          details: "author environment field must be a valid identifier",
+        }),
+      );
+    }
+    return Effect.succeed({ source: "env", model: envModel, sessionId: envSession });
   }
-  return { source: "none", model: "", sessionId: "" };
+  return Effect.succeed({ source: "none", model: "", sessionId: "" });
 };

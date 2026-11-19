@@ -24,7 +24,12 @@ import {
   planKeychainRead,
   parseHelperStdout,
 } from "../../src/review/key-sources.js";
-import { OPENAI_DEFAULT_URL, type LlmEndpoint } from "../../src/review/llm-request.js";
+import { CREDENTIAL_COMMAND_TIMEOUT_MS } from "../../src/review/limits.js";
+import {
+  GEMINI_DEFAULT_URL,
+  OPENAI_DEFAULT_URL,
+  type LlmEndpoint,
+} from "../../src/review/llm-request.js";
 import { REDACTED_TOKEN } from "../../src/security/redact.js";
 
 const keychainSample = "sk-keychain-ironcage-doctor-fixture";
@@ -83,7 +88,7 @@ const jsonOf = async (
   return { result: exit.value, rendered };
 };
 
-describe("doctor", () => {
+describe("doctor missing and keychain", () => {
   it("reports a missing credential as missing and prints neither value", async () => {
     const seen = await jsonOf(base({ envSecret: "" }), () =>
       Effect.fail(new SecretExecError({ code: "spawn-failed" })),
@@ -146,7 +151,9 @@ describe("doctor", () => {
     expect(seen.rendered.includes(envSample)).toBe(false);
     expect(doctorExitCode(seen.result.report)).toBe(0);
   });
+});
 
+describe("doctor env and key format", () => {
   it("falls back to the environment when the keychain is unavailable", async () => {
     const seen = await jsonOf(base({ envSecret: envSample }), () =>
       Effect.fail(new SecretExecError({ code: "spawn-failed" })),
@@ -194,7 +201,9 @@ describe("doctor", () => {
     expect(seen?.result.report.key.formatReason).toBe("too-short");
     expect(seen?.rendered.includes(shortSample)).toBe(false);
   });
+});
 
+describe("doctor network probe and helper fallback", () => {
   it("probes the provider without putting the credential on the URL", async () => {
     const urls: string[] = [];
     const seen = await jsonOf(
@@ -214,7 +223,8 @@ describe("doctor", () => {
     expect(seen?.rendered.includes(envSample)).toBe(false);
   });
 
-  it("reads a credential helper and skips a Windows keychain", async () => {
+  it("reads a credential helper when a Windows keychain read fails", async () => {
+    const commands: string[] = [];
     const seen = await jsonOf(
       base({
         platform: "win32",
@@ -222,6 +232,10 @@ describe("doctor", () => {
         envSecret: envSample,
       }),
       (request) => {
+        commands.push(request.command);
+        if (request.command === "powershell.exe") {
+          return Effect.succeed({ exitCode: 1, stdout: "" });
+        }
         expect(request.command).toBe("/usr/local/bin/ironcage-secret");
         expect(request.args).toEqual([]);
         expect(request.stdin.includes(helperSample)).toBe(false);
@@ -229,13 +243,16 @@ describe("doctor", () => {
         return Effect.succeed({ exitCode: 0, stdout: `secret=${helperSample}\n` });
       },
     );
+    expect(commands).toEqual(["powershell.exe", "/usr/local/bin/ironcage-secret"]);
     expect(seen?.result.report.key.source).toBe("helper");
     expect(seen?.result.report.key.presence).toBe("set");
     expect(seen?.result.report.sources[0]).toEqual({ id: "keychain", presence: "unavailable" });
     expect(seen?.rendered.includes(helperSample)).toBe(false);
     expect(seen?.rendered.includes(envSample)).toBe(false);
   });
+});
 
+describe("doctor report redaction", () => {
   it("scrubs a credential that was copied into a printable field", () => {
     const report: DoctorReport = {
       key: {
@@ -293,7 +310,15 @@ describe("credential plans", () => {
     expect(darwin.args.includes("-w")).toBe(true);
     expect(darwin.supported).toBe(true);
     expect(planKeychainRead("linux").command).toBe("secret-tool");
-    expect(planKeychainRead("win32").supported).toBe(false);
+    const win32 = planKeychainRead("win32");
+    expect(win32.supported).toBe(true);
+    expect(win32.command).toBe("powershell.exe");
+    expect(win32.args).toContain("-NoProfile");
+    expect(win32.args).toContain("-NonInteractive");
+    expect(win32.args).toContain("-Command");
+    expect(win32.args.join(" ").includes(envSample)).toBe(false);
+    expect(win32.stdin).toBe("");
+    expect(win32.timeoutMs).toBe(CREDENTIAL_COMMAND_TIMEOUT_MS);
     const stdin = helperRequestStdin();
     expect(stdin.includes("protocol=ironcage.credential/v1")).toBe(true);
     expect(stdin.includes(envSample)).toBe(false);
@@ -304,5 +329,59 @@ describe("credential plans", () => {
     expect(reachabilityUrl(custom)).toBe("https://example.com/v1/models");
     const spaced = inspectKeyFormat(`prefix ${envSample}`, openAi);
     expect(spaced.formatReason).toBe("whitespace");
+  });
+});
+
+describe("win32 keychain and gemini doctor", () => {
+  it("loads a Windows keychain credential when powershell.exe exits 0", async () => {
+    const seen = await jsonOf(
+      base({ platform: "win32", envSecret: envSample }),
+      (request) => {
+        expect(request.command).toBe("powershell.exe");
+        expect(request.args.join(" ").includes(keychainSample)).toBe(false);
+        return Effect.succeed({ exitCode: 0, stdout: `${keychainSample}\r\n` });
+      },
+    );
+    expect(seen?.result.report.key).toEqual({
+      presence: "set",
+      source: "keychain",
+      format: "ok",
+      formatReason: "ok",
+    });
+    expect(seen?.rendered.includes(keychainSample)).toBe(false);
+  });
+
+  it("checks Gemini key prefix and reachability URL without sending the secret", async () => {
+    const geminiKey = "AIza-ironcage-gemini-test";
+    const urls: string[] = [];
+    const ok = await jsonOf(
+      base({
+        mode: "env",
+        envSecret: geminiKey,
+        endpoint: { kind: "gemini", url: GEMINI_DEFAULT_URL },
+        offline: false,
+      }),
+      () => Effect.succeed({ exitCode: 0, stdout: "" }),
+      (url) => {
+        urls.push(url);
+        return reachable;
+      },
+    );
+    expect(urls).toEqual(["https://generativelanguage.googleapis.com/v1beta/models"]);
+    expect(urls[0]).not.toContain(geminiKey);
+    expect(ok?.result.report.provider.kind).toBe("gemini");
+    expect(ok?.result.report.key.format).toBe("ok");
+    expect(ok?.rendered.includes(geminiKey)).toBe(false);
+
+    const bad = await jsonOf(
+      base({
+        mode: "env",
+        envSecret: envSample,
+        endpoint: { kind: "gemini", url: GEMINI_DEFAULT_URL },
+      }),
+      () => Effect.succeed({ exitCode: 0, stdout: "" }),
+    );
+    expect(bad?.result.report.key.formatReason).toBe("unexpected-prefix");
+    expect(doctorExitCode(bad?.result.report ?? baseReport())).toBe(2);
   });
 });

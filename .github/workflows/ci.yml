@@ -26,7 +26,7 @@ jobs:
         run: npm ci
 
       - name: Audit dependencies
-        run: npm audit --omit=dev --audit-level=low && npm audit --audit-level=high
+        run: npm audit --audit-level=low
 
       - name: Lint
         run: npm run lint

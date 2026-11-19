@@ -15,7 +15,7 @@ import {
   type CredentialSourceId,
   type SourceMode,
 } from "./key-sources.js";
-import { CREDENTIAL_COMMAND_TIMEOUT_MS } from "./limits.js";
+import { CREDENTIAL_COMMAND_TIMEOUT_MS, MAX_CREDENTIAL_BYTES } from "./limits.js";
 
 export type { CredentialSourceId, SourceMode } from "./key-sources.js";
 
@@ -116,6 +116,7 @@ export const keychainCredentialSource = (
           args: plan.args,
           stdin: plan.stdin,
           timeoutMs: plan.timeoutMs,
+          maxBytes: MAX_CREDENTIAL_BYTES,
         })
         .pipe(
           Effect.mapError(() => unavailable()),
@@ -146,6 +147,7 @@ export const helperCredentialSource = (
         args: [],
         stdin: helperRequestStdin(),
         timeoutMs: CREDENTIAL_COMMAND_TIMEOUT_MS,
+        maxBytes: MAX_CREDENTIAL_BYTES,
       })
       .pipe(
         Effect.mapError(() => unavailable()),

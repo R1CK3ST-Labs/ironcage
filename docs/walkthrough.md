@@ -18,6 +18,16 @@ node scripts/ironcage.mjs --help
 
 After a maintainer publishes the package, the same commands are `npm install -g ironcage` and `ironcage --help`. `prepublishOnly` builds `dist/` before that publish. Do not publish from a fork.
 
+## Initialize a repository
+
+Scaffold `checklist/`, `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, and `.github/copilot-instructions.md` into a target repository:
+
+```bash
+node scripts/ironcage.mjs init --dir /path/to/repo
+```
+
+`--dir` defaults to `.` (the current working directory). Existing files are skipped without overwriting unless `--force` is passed.
+
 ## Bring your own key
 
 The review credential is resolved from three sources, in order, unless you pick one with `--key-source` or `IRONCAGE_KEY_SOURCE`:
@@ -48,6 +58,16 @@ Ironcage reads it with `security find-generic-password -s ironcage -a api-key -w
 secret-tool store --label ironcage service ironcage account api-key
 ```
 
+### Windows keychain
+
+`cmdkey` prompts for the password when `/pass` has no value, keeping the key out of shell history and argv:
+
+```cmd
+cmdkey /generic:ironcage /user:api-key /pass
+```
+
+Ironcage reads generic credential `ironcage:api-key` or `ironcage` (user `api-key`) from Windows Credential Manager via `powershell.exe` and `advapi32.dll!CredReadW`.
+
 ### Credential helper
 
 `IRONCAGE_CREDENTIAL_HELPER` is one executable path. Ironcage spawns it with `shell: false` and no extra arguments. Stdin is:
@@ -65,7 +85,7 @@ A successful helper exits 0 and prints one line:
 secret=<value>
 ```
 
-A wrapper around `op`, `pass`, or a cloud secret manager can speak this protocol. The helper path must not start with `-` and must not contain a newline. Windows has no built-in keychain reader; use a helper or the environment variable.
+A wrapper around `op`, `pass`, or a cloud secret manager can speak this protocol. The helper path must not start with `-` and must not contain a newline.
 
 ### Environment fallback
 
@@ -83,7 +103,7 @@ IRONCAGE_API_KEY=... IRONCAGE_KEY_SOURCE=env node scripts/ironcage.mjs doctor --
 - format: `ok` or `invalid`, with a fixed reason code (`empty`, `too-short`, `too-long`, `whitespace`, `unsupported-character`, `unexpected-prefix`)
 - provider reachability: an HTTPS GET to `{base}/models` with no credential and no request body
 
-Default OpenAI keys must start with `sk-`. Default Anthropic keys must start with `sk-ant-`. A custom `IRONCAGE_REVIEW_BASE_URL` skips the prefix check and still requires a single-line credential of 20 to 512 printable ASCII characters.
+Default OpenAI keys must start with `sk-`. Default Anthropic keys must start with `sk-ant-`. Default Gemini keys must start with `AIza`. A custom `IRONCAGE_REVIEW_BASE_URL` skips the prefix check and still requires a single-line credential of 20 to 512 printable ASCII characters.
 
 ```bash
 IRONCAGE_REVIEW_MODEL=reviewer-model node scripts/ironcage.mjs doctor
@@ -128,7 +148,7 @@ IRONCAGE_REVIEW_MODEL=reviewer-model \
   node scripts/ironcage.mjs review --diff /tmp/change.diff
 ```
 
-`IRONCAGE_REVIEW_PROVIDER` is `openai` (default) or `anthropic`. `IRONCAGE_REVIEW_BASE_URL` must be `https` and must not contain a username or password. The diff can be piped on stdin. `--checklist` defaults to `checklist`.
+`IRONCAGE_REVIEW_PROVIDER` is `openai` (default), `anthropic`, or `gemini`. `IRONCAGE_REVIEW_BASE_URL` must be `https` and must not contain a username or password. The diff can be piped on stdin. `--checklist` defaults to `checklist`; when `--checklist` is omitted and `./checklist` does not exist in the working directory, `ironcage review` falls back to the bundled checklist.
 
 Exit codes: 0 pass, 1 a finding with severity `error` or a provider failure, 2 local configuration. Audit lines on stderr record who declassified the key, why (`auth-handshake`), and when. They do not contain the value.
 

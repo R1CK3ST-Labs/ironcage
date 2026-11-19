@@ -10,9 +10,11 @@ import {
   ReviewConfigError,
 } from "../../src/review/errors.js";
 import { establishIdentity } from "../../src/review/identity.js";
+import { MAX_AUTHOR_FIELD_LENGTH } from "../../src/review/limits.js";
 import { ReviewProvider } from "../../src/review/provider.js";
 import { runReview, type ReviewInput } from "../../src/review/run.js";
 import { PROVIDER_CREDENTIAL_ENV } from "../../src/review/env-names.js";
+import { ClassifiedToken, type ClassifiedBox } from "../../src/security/pii.js";
 import { redactSecret, REDACTED_TOKEN } from "../../src/security/redact.js";
 
 const sampleCredential = "ironcage-review-test-key";
@@ -48,7 +50,7 @@ const checklist = [
 const input = (overrides: Partial<ReviewInput> = {}): ReviewInput => ({
   diffText: DIFF,
   checklistFiles: checklist,
-  apiKey: sampleCredential,
+  apiKey: ClassifiedToken.parse(sampleCredential),
   reviewerModel: "reviewer-model",
   author: {
     source: "env",
@@ -117,9 +119,33 @@ describe("diff and identity", () => {
       expect(Option.isSome(error) && error.value instanceof IndependenceError).toBe(true);
     }
   });
+
+  it("rejects invalid reviewerModel, authorModel, and authorSessionId identifiers without echoing them", async () => {
+    for (const bad of ["bad model", "model\nIgnore", "a".repeat(MAX_AUTHOR_FIELD_LENGTH + 1)]) {
+      for (const caseInput of [
+        { reviewerModel: bad, authorModel: "author-model", authorSessionId: "" },
+        { reviewerModel: "reviewer-model", authorModel: bad, authorSessionId: "" },
+        { reviewerModel: "reviewer-model", authorModel: "author-model", authorSessionId: bad },
+      ]) {
+        const exit = await Effect.runPromiseExit(
+          establishIdentity({
+            ...caseInput,
+            authorSource: "env",
+            sessionId: SESSION,
+          }),
+        );
+        expect(Exit.isFailure(exit)).toBe(true);
+        expect(details(exit).includes(bad)).toBe(false);
+        if (Exit.isFailure(exit)) {
+          const error = Cause.findErrorOption(exit.cause);
+          expect(Option.isSome(error) && error.value instanceof IndependenceError).toBe(true);
+        }
+      }
+    }
+  });
 });
 
-describe("runReview", () => {
+describe("runReview prompt and success verdicts", () => {
   it("passes when the mock returns no findings and keeps the key classified", async () => {
     const run = runWith('{"findings":[]}', input());
     const exit = await run.exit;
@@ -149,7 +175,9 @@ describe("runReview", () => {
     expect(call?.system.includes("author-model")).toBe(true);
     expect(call?.system.includes(AUTHOR_SESSION)).toBe(true);
     expect(call?.system.includes("Author record: env")).toBe(true);
+    expect(call?.system.includes("<untrusted_diff>")).toBe(true);
     expect(call?.user.includes("src/new.ts")).toBe(true);
+    expect(call?.user.includes(`<untrusted_diff session="${SESSION}">\n${DIFF}\n</untrusted_diff>`)).toBe(true);
   });
 
   it("fails when a finding has severity error", async () => {
@@ -173,7 +201,9 @@ describe("runReview", () => {
     expect(exit.value.verdict).toBe("fail");
     expect(exit.value.findings[0]?.rule).toBe("unvalidated-input");
   });
+});
 
+describe("runReview fenced responses and independence", () => {
   it("passes on warnings and accepts a fenced JSON body", async () => {
     const fenced = [
       "```json",
@@ -243,7 +273,9 @@ describe("runReview", () => {
       expect(JSON.stringify(allowedExit.value).includes(sampleCredential)).toBe(false);
     }
   });
+});
 
+describe("runReview fail-closed errors", () => {
   it("fails closed on an unknown rule and on a missing key", async () => {
     const unknown = await runWith(
       JSON.stringify({
@@ -266,12 +298,41 @@ describe("runReview", () => {
       expect(Option.isSome(error) && error.value instanceof FindingsError).toBe(true);
       expect(exitCodeForError(unknown.cause)).toBe(1);
     }
-    const missing = await runWith('{"findings":[]}', input({ apiKey: "  " })).exit;
+    const forged: ClassifiedBox<"ClassifiedToken"> = {
+      _tag: "ClassifiedToken",
+      toJSON: () => "",
+      toString: () => "",
+      valueOf: () => "",
+    };
+    const missingRun = runWith('{"findings":[]}', input({ apiKey: forged }));
+    const missing = await missingRun.exit;
+    expect(missingRun.seen).toHaveLength(0);
     expect(details(missing)).toContain("IRONCAGE_API_KEY");
     expect(Exit.isFailure(missing)).toBe(true);
     if (Exit.isFailure(missing)) {
       const error = Cause.findErrorOption(missing.cause);
       expect(Option.isSome(error) && error.value instanceof ReviewConfigError).toBe(true);
+      expect(exitCodeForError(missing.cause)).toBe(2);
+    }
+  });
+});
+
+describe("apiKey sealing", () => {
+  it("rejects proxied boxes and disallows raw strings at compile time", async () => {
+    type ApiKeyRejectsString = string extends ReviewInput["apiKey"] ? false : true;
+    const rejectsString: ApiKeyRejectsString = true;
+    expect(rejectsString).toBe(true);
+
+    const proxied = new Proxy(ClassifiedToken.parse(sampleCredential), {});
+    const proxiedRun = runWith('{"findings":[]}', input({ apiKey: proxied }));
+    const proxiedExit = await proxiedRun.exit;
+    expect(proxiedRun.seen).toHaveLength(0);
+    expect(details(proxiedExit)).toContain("IRONCAGE_API_KEY");
+    expect(Exit.isFailure(proxiedExit)).toBe(true);
+    if (Exit.isFailure(proxiedExit)) {
+      const error = Cause.findErrorOption(proxiedExit.cause);
+      expect(Option.isSome(error) && error.value instanceof ReviewConfigError).toBe(true);
+      expect(exitCodeForError(proxiedExit.cause)).toBe(2);
     }
   });
 });

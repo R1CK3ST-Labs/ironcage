@@ -1,27 +1,40 @@
-import { Effect, type Schema } from "effect";
+import { Effect } from "effect";
 import { ReviewConfigError, ReviewProviderError } from "./errors.js";
 import type { ReviewPrompt } from "./prompt.js";
+import type { HttpCall, HttpResponse } from "../capabilities/llm-http.js";
+
+export type { HttpCall, HttpResponse };
+export { readProviderText } from "./llm-response.js";
 
 export const OPENAI_DEFAULT_URL = "https://api.openai.com/v1";
 
 export const ANTHROPIC_DEFAULT_URL = "https://api.anthropic.com/v1";
 
-export type ProviderKind = "openai" | "anthropic";
+export const GEMINI_DEFAULT_URL = "https://generativelanguage.googleapis.com/v1beta";
+
+export type ProviderKind = "openai" | "anthropic" | "gemini";
 
 export interface LlmEndpoint {
   readonly kind: ProviderKind;
   readonly url: string;
 }
 
-import type { HttpCall, HttpResponse } from "../capabilities/llm-http.js";
-export type { HttpCall, HttpResponse };
-
 const OPENAI_SUFFIX = "/chat/completions";
 const ANTHROPIC_SUFFIX = "/messages";
 const ANTHROPIC_VERSION = "2023-06-01";
 
 const isProviderKind = (value: string): value is ProviderKind =>
-  value === "openai" || value === "anthropic";
+  value === "openai" || value === "anthropic" || value === "gemini";
+
+const defaultUrlForKind = (kind: ProviderKind): string => {
+  if (kind === "anthropic") {
+    return ANTHROPIC_DEFAULT_URL;
+  }
+  if (kind === "gemini") {
+    return GEMINI_DEFAULT_URL;
+  }
+  return OPENAI_DEFAULT_URL;
+};
 
 const assertHttpsUrl = (raw: string): Effect.Effect<void, ReviewConfigError> =>
   Effect.try({
@@ -61,17 +74,12 @@ export const resolveEndpoint = (
     if (!isProviderKind(kind)) {
       return yield* Effect.fail(
         new ReviewConfigError({
-          details: "IRONCAGE_REVIEW_PROVIDER must be openai or anthropic",
+          details: "IRONCAGE_REVIEW_PROVIDER must be openai, anthropic, or gemini",
         }),
       );
     }
     const trimmed = baseUrlRaw.trim();
-    const url =
-      trimmed.length > 0
-        ? trimmed
-        : kind === "openai"
-          ? OPENAI_DEFAULT_URL
-          : ANTHROPIC_DEFAULT_URL;
+    const url = trimmed.length > 0 ? trimmed : defaultUrlForKind(kind);
     yield* assertHttpsUrl(url);
     const endpoint: LlmEndpoint = { kind, url: url.endsWith("/") ? url.slice(0, -1) : url };
     return endpoint;
@@ -93,12 +101,59 @@ export const endpointHost = (url: string): Effect.Effect<string, ReviewConfigErr
     }),
   );
 
-const joinEndpoint = (endpoint: LlmEndpoint): string => {
+const hasControlOrWhitespace = (value: string): boolean => {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const isSafeGeminiModel = (model: string): boolean => {
+  if (model.length === 0 || hasControlOrWhitespace(model)) {
+    return false;
+  }
+  if (model === "." || model.includes("..")) {
+    return false;
+  }
+  if (
+    model.includes("/") ||
+    model.includes("\\") ||
+    model.includes("?") ||
+    model.includes("#") ||
+    model.includes("%")
+  ) {
+    return false;
+  }
+  return true;
+};
+
+const joinEndpoint = (
+  endpoint: LlmEndpoint,
+  model: string,
+): Effect.Effect<string, ReviewProviderError> => {
+  if (endpoint.kind === "gemini") {
+    if (!isSafeGeminiModel(model)) {
+      return Effect.fail(
+        new ReviewProviderError({ details: "gemini model identifier is invalid" }),
+      );
+    }
+    if (endpoint.url.endsWith(":generateContent")) {
+      return Effect.succeed(endpoint.url);
+    }
+    const encoded = encodeURIComponent(model);
+    if (endpoint.url.endsWith("/models")) {
+      return Effect.succeed(`${endpoint.url}/${encoded}:generateContent`);
+    }
+    return Effect.succeed(`${endpoint.url}/models/${encoded}:generateContent`);
+  }
   const suffix = endpoint.kind === "openai" ? OPENAI_SUFFIX : ANTHROPIC_SUFFIX;
   if (endpoint.url.endsWith(suffix)) {
-    return endpoint.url;
+    return Effect.succeed(endpoint.url);
   }
-  return `${endpoint.url}${suffix}`;
+  return Effect.succeed(`${endpoint.url}${suffix}`);
 };
 
 const openAiBody = (prompt: ReviewPrompt): string =>
@@ -121,84 +176,73 @@ const anthropicBody = (prompt: ReviewPrompt): string =>
     messages: [{ role: "user", content: prompt.user }],
   });
 
-const isJsonRecord = (value: Schema.MutableJson): value is Schema.MutableJsonObject =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+const geminiBody = (prompt: ReviewPrompt): string =>
+  JSON.stringify({
+    system_instruction: { parts: [{ text: prompt.system }] },
+    contents: [{ role: "user", parts: [{ text: prompt.user }] }],
+    generationConfig: {
+      temperature: 0,
+      responseMimeType: "application/json",
+    },
+  });
 
-const readOpenAiText = (
-  json: Schema.MutableJsonObject,
-): Effect.Effect<string, ReviewProviderError> => {
-  const choices = json["choices"];
-  if (!Array.isArray(choices) || choices.length === 0) {
-    return Effect.fail(
-      new ReviewProviderError({ details: "openai response did not include choices" }),
-    );
-  }
-  const first = choices[0];
-  if (first === undefined || !isJsonRecord(first)) {
-    return Effect.fail(
-      new ReviewProviderError({ details: "openai response did not include a message" }),
-    );
-  }
-  const message = first["message"];
-  if (message === undefined || !isJsonRecord(message)) {
-    return Effect.fail(
-      new ReviewProviderError({ details: "openai response did not include a message" }),
-    );
-  }
-  const content = message["content"];
-  if (typeof content !== "string" || content.trim().length === 0) {
-    return Effect.fail(
-      new ReviewProviderError({ details: "openai response did not include text" }),
-    );
-  }
-  return Effect.succeed(content);
-};
-
-const readAnthropicText = (
-  json: Schema.MutableJsonObject,
-): Effect.Effect<string, ReviewProviderError> => {
-  const content = json["content"];
-  if (!Array.isArray(content)) {
-    return Effect.fail(
-      new ReviewProviderError({ details: "anthropic response did not include content" }),
-    );
-  }
-  const parts: string[] = [];
-  for (const part of content) {
-    if (!isJsonRecord(part) || part["type"] !== "text") {
-      continue;
-    }
-    const text = part["text"];
-    if (typeof text !== "string") {
-      return Effect.fail(
-        new ReviewProviderError({ details: "anthropic response text was not a string" }),
-      );
-    }
-    parts.push(text);
-  }
-  if (parts.length === 0) {
-    return Effect.fail(
-      new ReviewProviderError({ details: "anthropic response did not include text" }),
-    );
-  }
-  return Effect.succeed(parts.join(""));
-};
-
-/** Pull the model text out of a provider JSON envelope. */
-export const readProviderText = (
-  kind: ProviderKind,
-  json: Schema.MutableJson,
-): Effect.Effect<string, ReviewProviderError> => {
-  if (!isJsonRecord(json)) {
-    return Effect.fail(
-      new ReviewProviderError({ details: "provider response was not an object" }),
-    );
-  }
+const bodyForEndpoint = (kind: ProviderKind, prompt: ReviewPrompt): string => {
   if (kind === "anthropic") {
-    return readAnthropicText(json);
+    return anthropicBody(prompt);
   }
-  return readOpenAiText(json);
+  if (kind === "gemini") {
+    return geminiBody(prompt);
+  }
+  return openAiBody(prompt);
 };
+
+const authHeaders = (
+  kind: ProviderKind,
+  sessionHeader: Readonly<Record<string, string>>,
+  secret: string,
+): Readonly<Record<string, string>> => {
+  if (kind === "anthropic") {
+    return {
+      ...sessionHeader,
+      "x-api-key": secret,
+      "anthropic-version": ANTHROPIC_VERSION,
+    };
+  }
+  if (kind === "gemini") {
+    return {
+      ...sessionHeader,
+      "x-goog-api-key": secret,
+    };
+  }
+  return {
+    ...sessionHeader,
+    authorization: `Bearer ${secret}`,
+  };
+};
+
+/**
+ * Validate endpoint and prompt, returning a deferred call builder that injects
+ * `secret` only on an authentication header.
+ */
+export const prepareHttpCall = (
+  endpoint: LlmEndpoint,
+  prompt: ReviewPrompt,
+): Effect.Effect<(secret: string) => HttpCall, ReviewProviderError> =>
+  joinEndpoint(endpoint, prompt.model).pipe(
+    Effect.map((url) => {
+      const body = bodyForEndpoint(endpoint.kind, prompt);
+      const sessionHeader = {
+        "content-type": "application/json",
+        "x-ironcage-review-session": prompt.sessionId,
+      };
+      return (secret: string): HttpCall => ({
+        url,
+        method: "POST",
+        headers: authHeaders(endpoint.kind, sessionHeader, secret),
+        body,
+      });
+    }),
+  );
 
 /**
  * Build the outbound call.
@@ -210,30 +254,5 @@ export const buildHttpCall = (
   endpoint: LlmEndpoint,
   prompt: ReviewPrompt,
   secret: string,
-): HttpCall => {
-  const sessionHeader = {
-    "content-type": "application/json",
-    "x-ironcage-review-session": prompt.sessionId,
-  };
-  if (endpoint.kind === "anthropic") {
-    return {
-      url: joinEndpoint(endpoint),
-      method: "POST",
-      headers: {
-        ...sessionHeader,
-        "x-api-key": secret,
-        "anthropic-version": ANTHROPIC_VERSION,
-      },
-      body: anthropicBody(prompt),
-    };
-  }
-  return {
-    url: joinEndpoint(endpoint),
-    method: "POST",
-    headers: {
-      ...sessionHeader,
-      authorization: `Bearer ${secret}`,
-    },
-    body: openAiBody(prompt),
-  };
-};
+): Effect.Effect<HttpCall, ReviewProviderError> =>
+  prepareHttpCall(endpoint, prompt).pipe(Effect.map((attach) => attach(secret)));

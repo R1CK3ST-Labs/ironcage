@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ESLint } from "eslint";
@@ -87,15 +87,12 @@ export const lockProblems = () => {
 };
 
 let eslintInstance;
+let snippetEslintInstance;
 
-const makeEslint = () => {
-  eslintInstance ??= new ESLint({
-    cwd: root,
-    overrideConfigFile: path.join(root, "eslint.config.mjs"),
-    errorOnUnmatchedPattern: true,
-  });
-  return eslintInstance;
-};
+const newEslint = () =>
+  new ESLint({ cwd: root, overrideConfigFile: path.join(root, "eslint.config.mjs"), errorOnUnmatchedPattern: true });
+const makeEslint = () => (eslintInstance ??= newEslint());
+const makeSnippetEslint = () => (snippetEslintInstance ??= newEslint());
 
 const configCache = new Map();
 
@@ -171,7 +168,7 @@ const requireConfig = async (relativePath) => {
   return config;
 };
 
-const lintOnDisk = async (filename, code) => {
+const lintOnDisk = async (filename, code, eslint = makeEslint()) => {
   const absolute = path.resolve(root, filename);
   const relative = path.relative(root, absolute);
   if (relative.startsWith("..") || path.isAbsolute(relative)) {
@@ -179,14 +176,48 @@ const lintOnDisk = async (filename, code) => {
   }
   writeFileSync(absolute, code);
   try {
-    const results = await makeEslint().lintFiles([absolute]);
+    const results = await eslint.lintFiles([absolute]);
     return results.flatMap((result) => toHits(result.messages));
   } finally {
     unlinkSync(absolute);
   }
 };
 
-export const lintSnippet = lintOnDisk;
+const findDirTsTarget = (dir, normalized) => {
+  if (!existsSync(dir)) return undefined;
+  const skipLogger = normalized.startsWith("src/capabilities/");
+  const match = readdirSync(dir, { withFileTypes: true })
+    .filter((d) => d.isFile() && d.name.endsWith(".ts") && !d.name.endsWith(".d.ts") && !(skipLogger && d.name === "logger.ts"))
+    .map((d) => d.name)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))[0];
+  return match === undefined ? undefined : path.join(dir, match);
+};
+
+const resolveLintTextTarget = (absolute, normalized) => {
+  if (existsSync(absolute)) return absolute;
+  if (!normalized.endsWith(".ts")) return absolute;
+  if (!normalized.startsWith("src/") && !normalized.startsWith("tests/")) return absolute;
+  const sibling = findDirTsTarget(path.dirname(absolute), normalized);
+  if (sibling !== undefined) return sibling;
+  if (normalized.startsWith("src/capabilities/")) return path.resolve(root, "src/capabilities/reachability.ts");
+  if (normalized.startsWith("tests/")) return path.resolve(root, "tests/fence/rules.test.ts");
+  return path.resolve(root, "src/example.ts");
+};
+
+export const lintSnippet = async (filename, code) => {
+  const absolute = path.resolve(root, filename);
+  const relative = path.relative(root, absolute);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    return [{ ruleId: null, message: `probe path escapes the repository: ${filename}` }];
+  }
+  const normalized = relative.replaceAll("\\", "/");
+  if (!existsSync(absolute) && normalized.startsWith("src/") && normalized.endsWith(".tsx")) {
+    return lintOnDisk(filename, code, makeSnippetEslint());
+  }
+  const targetPath = resolveLintTextTarget(absolute, normalized);
+  const results = await makeSnippetEslint().lintText(code, { filePath: targetPath });
+  return results.flatMap((result) => toHits(result.messages));
+};
 
 export const lintTemporarySource = lintOnDisk;
 

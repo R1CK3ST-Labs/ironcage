@@ -11,6 +11,7 @@ import {
 } from "./credentials.js";
 import { ReviewConfigError } from "./errors.js";
 import { reachabilityUrl, type KeyFormatReason } from "./key-format.js";
+import { REACHABILITY_TIMEOUT_MS } from "./limits.js";
 import { endpointHost, type LlmEndpoint, type ProviderKind } from "./llm-request.js";
 import { redactSecret } from "../security/redact.js";
 
@@ -103,7 +104,9 @@ export const runDoctor = (
       };
     } else {
       const probe = yield* Reachability;
-      const observation = yield* probe.probe(reachabilityUrl(input.endpoint));
+      const observation = yield* probe.probe(reachabilityUrl(input.endpoint), {
+        timeoutMs: REACHABILITY_TIMEOUT_MS,
+      });
       provider = {
         kind: input.endpoint.kind,
         host,

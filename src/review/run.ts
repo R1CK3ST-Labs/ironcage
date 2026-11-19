@@ -7,12 +7,12 @@ import { parseFindings, verdictFor, type ReviewReport } from "./findings.js";
 import { establishIdentity } from "./identity.js";
 import { buildPrompt } from "./prompt.js";
 import { ReviewProvider } from "./provider.js";
-import { ClassifiedToken, type ClassifiedBox } from "../security/pii.js";
+import { isSealedClassifiedBox, type ClassifiedBox } from "../security/pii.js";
 
 export interface ReviewInput {
   readonly diffText: string;
   readonly checklistFiles: readonly ChecklistFile[];
-  readonly apiKey: ClassifiedBox<"ClassifiedToken"> | string;
+  readonly apiKey: ClassifiedBox<"ClassifiedToken">;
   readonly reviewerModel: string;
   readonly author: AuthorRecord;
   readonly sessionId: string;
@@ -38,18 +38,16 @@ export const runReview = (
       authorSource: input.author.source,
       sessionId: input.sessionId,
     });
-    const sealed =
-      typeof input.apiKey === "string"
-        ? ClassifiedToken.safeParse(input.apiKey.trim())
-        : { success: true, data: input.apiKey };
-    if (!sealed.success) {
+    if (!isSealedClassifiedBox(input.apiKey, "ClassifiedToken")) {
       return yield* Effect.fail(
-        new ReviewConfigError({ details: "IRONCAGE_API_KEY is missing or empty" }),
+        new ReviewConfigError({
+          details: "IRONCAGE_API_KEY is missing or not a sealed ClassifiedToken",
+        }),
       );
     }
     const prompt = yield* buildPrompt(checklist, diff, identity);
     const provider = yield* ReviewProvider;
-    const raw = yield* provider.complete(prompt, sealed.data);
+    const raw = yield* provider.complete(prompt, input.apiKey);
     const findings = yield* parseFindings(raw, checklist);
     const report: ReviewReport = {
       verdict: verdictFor(findings),

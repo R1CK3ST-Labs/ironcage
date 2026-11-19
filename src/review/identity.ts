@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import type { AuthorSource } from "./author-manifest.js";
+import { isValidAuthorField, type AuthorSource } from "./author-manifest.js";
 import { IndependenceError } from "./errors.js";
 
 export interface ReviewerIdentity {
@@ -64,6 +64,13 @@ export const establishIdentity = (
       new IndependenceError({ details: "IRONCAGE_REVIEW_MODEL is not set" }),
     );
   }
+  if (!isValidAuthorField(model)) {
+    return Effect.fail(
+      new IndependenceError({
+        details: "IRONCAGE_REVIEW_MODEL must be a valid identifier",
+      }),
+    );
+  }
   if (!UUID_V4.test(input.sessionId)) {
     return Effect.fail(
       new IndependenceError({
@@ -72,6 +79,13 @@ export const establishIdentity = (
     );
   }
   const authorModel = input.authorModel.trim();
+  if (authorModel.length > 0 && !isValidAuthorField(authorModel)) {
+    return Effect.fail(
+      new IndependenceError({
+        details: `${modelSourceLabel(input.authorSource)} must be a valid identifier`,
+      }),
+    );
+  }
   if (authorModel.length > 0 && authorModel.toLowerCase() === model.toLowerCase()) {
     return Effect.fail(
       new IndependenceError({
@@ -80,6 +94,13 @@ export const establishIdentity = (
     );
   }
   const authorSession = input.authorSessionId.trim();
+  if (authorSession.length > 0 && !isValidAuthorField(authorSession)) {
+    return Effect.fail(
+      new IndependenceError({
+        details: `${sessionSourceLabel(input.authorSource)} must be a valid identifier`,
+      }),
+    );
+  }
   if (authorSession.length > 0 && authorSession.toLowerCase() === input.sessionId.toLowerCase()) {
     return Effect.fail(
       new IndependenceError({

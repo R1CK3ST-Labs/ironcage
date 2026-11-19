@@ -8,15 +8,16 @@ Author identity is a record, not a second required environment variable. The CLI
 
 | Piece | Where | What it may do |
 | --- | --- | --- |
-| `runReview` | `src/review/run.ts` | Parse the checklist and the diff, check independence, seal the key, call `ReviewProvider` |
+| `runReview` | `src/review/run.ts` | Parse the checklist and the diff, check independence, verify a sealed `ClassifiedToken`, call `ReviewProvider` |
 | `runDoctor` | `src/review/doctor.ts` | Report credential presence and format, and probe reachability |
 | `ReviewProvider` | `src/review/provider.ts` | Provider-agnostic completion. Tests substitute a mock layer |
-| `llm-http` | `src/capabilities/llm-http.ts` | Declassify the key for one header, HTTPS POST, redact the key from errors and the model text |
+| `llm-provider` | `src/review/llm-provider.ts` | Build provider requests (`completeReview`, `makeReviewLayer`) and delegate HTTP + declassification to `llm-http` |
+| `llm-http` | `src/capabilities/llm-http.ts` | `executeAuthorizedHttp`: declassify the key for one header, HTTPS POST, redact the key from errors and response text |
 | `SecretExec` | `src/capabilities/secret-exec.ts` | Run a keychain command or credential helper with `shell: false` |
 | `Reachability` | `src/capabilities/reachability.ts` | HTTPS GET with no credential |
 | CLI | `scripts/ironcage.mjs` | The only file that reads `process.env` |
 
-`src/` cannot read `process`, so the key cannot be loaded inside the review module. The CLI passes the string in, `ClassifiedToken` seals it, and only `completeReview` declassifies it (`purpose: "auth-handshake"`, `actor: "capabilities.llm-http"`). The audit entry has no value field. The JSON report does not contain the key.
+`src/` cannot read `process`, so the key cannot be loaded inside the review module. `resolveCredentialForCli` seals the credential with `ClassifiedToken` before passing it into `runReview`, `completeReview` in `src/review/llm-provider.ts` delegates to `executeAuthorizedHttp` in `src/capabilities/llm-http.ts`, and only `executeAuthorizedHttp` declassifies it (`purpose: "auth-handshake"`, `actor: "capabilities.llm-http"`). The audit entry has no value field. The JSON report does not contain the key.
 
 The provider call is one system message and one user message. There is no prior turn. If the recorded author model equals `IRONCAGE_REVIEW_MODEL`, or the recorded author session equals the new session id, the run fails before the provider is called.
 
@@ -35,7 +36,7 @@ Credential sources, in `auto` order: OS keychain, `IRONCAGE_CREDENTIAL_HELPER`, 
 
 `doctor` prints `set` or `missing`. Its reachability probe does not send the key. `--offline` skips that probe.
 
-`IRONCAGE_REVIEW_PROVIDER` is `openai` (default) or `anthropic`. `IRONCAGE_REVIEW_BASE_URL` overrides the provider origin and must be `https` with no userinfo. OpenAI calls `{base}/chat/completions`. Anthropic calls `{base}/messages`. Doctor calls `{base}/models` with no authentication header.
+`IRONCAGE_REVIEW_PROVIDER` is `openai` (default), `anthropic`, or `gemini`. `IRONCAGE_REVIEW_BASE_URL` overrides the provider origin and must be `https` with no userinfo. OpenAI calls `{base}/chat/completions`. Anthropic calls `{base}/messages`. Gemini calls `{base}/models/{model}:generateContent` with `x-goog-api-key`. Doctor calls `{base}/models` with no authentication header.
 
 Review exit codes: 0 pass, 1 findings with severity `error` or a provider failure, 2 local configuration. Doctor exit 0 means the credential is present and well formed and the provider answered or the probe was skipped. Doctor exit 2 means setup is not ready.
 
@@ -47,7 +48,7 @@ Review exit codes: 0 pass, 1 findings with severity `error` or a provider failur
 
 `tests/review/author.test.ts` covers the manifest, pull-request lines, and source priority. Parse errors do not echo file text.
 
-`tests/capabilities/llm-http.test.ts` uses a fake transport. The key appears on `authorization` or `x-api-key` and nowhere in the body, the URL, the audit log, or the error text.
+`tests/capabilities/llm-http.test.ts` uses a fake transport. The key appears on `authorization`, `x-api-key`, or `x-goog-api-key` and nowhere in the body, the URL, the audit log, or the error text. `tests/review/llm-provider.test.ts` covers request formatting and response parsing for OpenAI, Anthropic, and Gemini.
 
 ## GitHub Actions
 

@@ -32,9 +32,63 @@ export const parsePlatform = (value: string): KeychainPlatform => {
   return "other";
 };
 
+const WIN32_KEYCHAIN_SCRIPT = `$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class IroncageCred {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  private struct CREDENTIAL {
+    public uint Flags;
+    public uint Type;
+    public string TargetName;
+    public string Comment;
+    public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
+    public uint CredentialBlobSize;
+    public IntPtr CredentialBlob;
+    public uint Persist;
+    public uint AttributeCount;
+    public IntPtr Attributes;
+    public string TargetAlias;
+    public string UserName;
+  }
+  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  private static extern bool CredRead(string target, uint type, uint flags, out IntPtr credPtr);
+  [DllImport("advapi32.dll")]
+  private static extern void CredFree(IntPtr credPtr);
+  public static string Read(string target, string expectedUser) {
+    IntPtr ptr;
+    if (!CredRead(target, 1, 0, out ptr)) return null;
+    try {
+      CREDENTIAL c = (CREDENTIAL)Marshal.PtrToStructure(ptr, typeof(CREDENTIAL));
+      if (!string.IsNullOrEmpty(expectedUser) && !string.Equals(c.UserName, expectedUser, StringComparison.OrdinalIgnoreCase)) return null;
+      if (c.CredentialBlob == IntPtr.Zero || c.CredentialBlobSize == 0) return "";
+      byte[] bytes = new byte[c.CredentialBlobSize];
+      try {
+        Marshal.Copy(c.CredentialBlob, bytes, 0, bytes.Length);
+        string decoded = (bytes.Length % 2 == 0 && Array.IndexOf(bytes, (byte)0) >= 0)
+          ? Encoding.Unicode.GetString(bytes)
+          : Encoding.UTF8.GetString(bytes);
+        return decoded.TrimEnd('\\0');
+      } finally {
+        Array.Clear(bytes, 0, bytes.Length);
+      }
+    } finally {
+      CredFree(ptr);
+    }
+  }
+}
+"@
+$s = [IroncageCred]::Read('${KEYCHAIN_SERVICE}:${KEYCHAIN_ACCOUNT}', '')
+if ($null -eq $s) { $s = [IroncageCred]::Read('${KEYCHAIN_SERVICE}', '${KEYCHAIN_ACCOUNT}') }
+if ($null -eq $s) { exit 1 }
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::Out.Write($s)`;
+
 /**
  * OS keychain read. The command array is fixed; nothing from the secret is
- * placed in argv. Windows has no built-in reader and uses the helper instead.
+ * placed in argv.
  */
 export const planKeychainRead = (platform: KeychainPlatform): KeychainPlan => {
   if (platform === "darwin") {
@@ -58,6 +112,15 @@ export const planKeychainRead = (platform: KeychainPlatform): KeychainPlan => {
       supported: true,
       command: "secret-tool",
       args: ["lookup", "service", KEYCHAIN_SERVICE, "account", KEYCHAIN_ACCOUNT],
+      stdin: "",
+      timeoutMs: CREDENTIAL_COMMAND_TIMEOUT_MS,
+    };
+  }
+  if (platform === "win32") {
+    return {
+      supported: true,
+      command: "powershell.exe",
+      args: ["-NoProfile", "-NonInteractive", "-Command", WIN32_KEYCHAIN_SCRIPT],
       stdin: "",
       timeoutMs: CREDENTIAL_COMMAND_TIMEOUT_MS,
     };

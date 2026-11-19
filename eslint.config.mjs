@@ -204,6 +204,7 @@ export default tseslint.config(
       "no-new-func": "error",
       "no-implied-eval": "error",
       "no-console": "error",
+      "no-unused-vars": "error",
       "no-restricted-syntax": [
         "error",
         {

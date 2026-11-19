@@ -21,7 +21,7 @@ authoring session
     |  writes a diff and, optionally, ironcage.author.json or PR trailers
     v
 scripts/ironcage.mjs          reads process.env, files, and argv
-    |  passes strings into Effect
+    |  passes strings and sealed ClassifiedToken into Effect
     v
 src/review                    pure checks: format, independence, checklist, findings
     |
@@ -43,9 +43,9 @@ Resolution stops at the first source that returns a value. Later sources are `sk
 
 Format checks return a reason code. The code is one of `ok`, `empty`, `too-short`, `too-long`, `whitespace`, `unsupported-character`, and `unexpected-prefix`. The value, its prefix, and its length are not part of the message.
 
-`ClassifiedToken` stores the plaintext in a module-private `WeakMap`. `toJSON`, `toString`, `valueOf`, and Node inspect return `[REDACTED_ClassifiedToken]`. `declassify` writes an audit entry with `actor`, `purpose`, and `at`. The entry has no value field, and the call fails if a recorded field would contain the value. The only declassification of the review credential is in `completeReview`, with purpose `auth-handshake` and actor `capabilities.llm-http`.
+`ClassifiedToken` stores the plaintext in a module-private `WeakMap`. `toJSON`, `toString`, `valueOf`, and Node inspect return `[REDACTED_ClassifiedToken]`. `declassify` writes an audit entry with `actor`, `purpose`, and `at`. The entry has no value field, and the call fails if a recorded field would contain the value. The only declassification of the review credential is in `executeAuthorizedHttp` in `src/capabilities/llm-http.ts` (called by `completeReview` in `src/review/llm-provider.ts`), with purpose `auth-handshake` and actor `capabilities.llm-http`.
 
-The live HTTP call places the credential on `authorization` (OpenAI) or `x-api-key` (Anthropic). It is not written into the URL or the JSON body. Provider errors and the model text are passed through `redactSecret` before they are returned. The CLI redacts again before writing stdout and stderr.
+The live HTTP call places the credential on `authorization` (OpenAI), `x-api-key` (Anthropic), or `x-goog-api-key` (Gemini). It is not written into the URL or the JSON body. Provider errors and the model text are passed through `redactSecret` before they are returned. The CLI redacts again before writing stdout and stderr.
 
 `SecretExec` discards stderr and discards stdout unless the process exits 0. Output larger than 4096 bytes is dropped. The error channel carries `spawn-failed`, `timeout`, or `too-large`. A helper that prints the credential twice (`secret=` twice) is treated as unavailable, and the value is not kept.
 
@@ -55,7 +55,7 @@ The live HTTP call places the credential on `authorization` (OpenAI) or `x-api-k
 
 A reachable doctor result means the host answered. It does not mean the credential was accepted. Sending the credential to prove acceptance would hand it to whatever host `IRONCAGE_REVIEW_BASE_URL` names. That probe is intentionally absent.
 
-`review` does send the credential, after independence and format checks, to the configured https endpoint. A hostile or mistyped base URL receives the credential on that path. Set the base URL only for a provider you trust. The default hosts are `api.openai.com` and `api.anthropic.com`.
+`review` does send the credential, after independence and format checks, to the configured https endpoint. A hostile or mistyped base URL receives the credential on that path. Set the base URL only for a provider you trust. The default hosts are `api.openai.com`, `api.anthropic.com`, and `generativelanguage.googleapis.com`.
 
 ## Reviewer session
 

@@ -35,18 +35,25 @@ export type ParsedArgs =
       readonly sessionId: string;
       readonly outPath: string;
     }
+  | {
+      readonly _tag: "init";
+      readonly dir: string;
+      readonly force: boolean;
+    }
   | { readonly _tag: "invalid"; readonly details: string };
 
 export const helpText = [
   "ironcage review [--diff <file>] [--checklist <dir>]",
   "ironcage doctor [--offline] [--key-source auto|env|keychain|helper]",
   "ironcage author --model <name> --session <id> [--out <file>]",
+  "ironcage init [--dir <target>] [--force]",
   "",
   "review    Read a unified diff and review it against checklist YAML.",
   "          The diff is read from stdin when --diff is omitted.",
   "doctor    Check credential presence, format, and provider reachability.",
   "          Prints set or missing. The credential value is never printed.",
   "author    Write an author manifest so review independence has a record.",
+  "init      Copy checklist/, AGENTS.md, and agent pointer files into a target directory.",
   "",
   "A new reviewer session is created for every review and is not read from the environment.",
   "Author identity is read from ironcage.author.json, then pull-request metadata, then the environment.",
@@ -58,13 +65,14 @@ export const helpText = [
   `${AUTHOR_MODEL_ENV}     author model fallback when no manifest or PR metadata is present`,
   `${AUTHOR_SESSION_ENV}   author session fallback`,
   `${PR_BODY_ENV}       pull-request body, used when --pr-metadata is omitted`,
-  `${REVIEW_PROVIDER_ENV}  openai or anthropic (default openai)`,
+  `${REVIEW_PROVIDER_ENV}  openai, anthropic, or gemini (default openai)`,
   `${REVIEW_BASE_URL_ENV}  https base URL (default is the provider API)`,
   "",
   "The API key is never accepted as an argument and is never written to a report.",
   "review exit 0 is a pass, 1 is a failed review or provider error, 2 is local configuration.",
   "doctor exit 0 means the credential is present and well formed and the provider answered.",
   "doctor exit 2 means the credential is missing or invalid, or the provider did not answer.",
+  "init skips existing files by default; pass --force to overwrite existing files.",
   "",
 ].join("\n");
 
@@ -80,6 +88,8 @@ interface FlagState {
   model: string | null;
   sessionId: string | null;
   outPath: string | null;
+  dir: string;
+  force: boolean;
 }
 
 const emptyState = (): FlagState => ({
@@ -92,6 +102,8 @@ const emptyState = (): FlagState => ({
   model: null,
   sessionId: null,
   outPath: null,
+  dir: ".",
+  force: false,
 });
 
 const takeValue = (
@@ -106,7 +118,7 @@ const takeValue = (
   return { value };
 };
 
-const flagsFor = (command: "review" | "doctor" | "author"): ReadonlySet<string> => {
+const flagsFor = (command: "review" | "doctor" | "author" | "init"): ReadonlySet<string> => {
   if (command === "review") {
     return new Set([
       "--diff",
@@ -119,6 +131,9 @@ const flagsFor = (command: "review" | "doctor" | "author"): ReadonlySet<string> 
   if (command === "doctor") {
     return new Set(["--offline", "--author-manifest", "--pr-metadata", "--key-source"]);
   }
+  if (command === "init") {
+    return new Set(["--dir", "--force"]);
+  }
   return new Set(["--model", "--session", "--out"]);
 };
 
@@ -130,6 +145,10 @@ const applyFlag = (
 ): { readonly next: number } | { readonly details: string } => {
   if (flag === "--offline") {
     state.offline = true;
+    return { next: index + 1 };
+  }
+  if (flag === "--force") {
+    state.force = true;
     return { next: index + 1 };
   }
   const taken = takeValue(argv, index, flag);
@@ -150,6 +169,11 @@ const applyFlag = (
     state.model = taken.value;
   } else if (flag === "--session") {
     state.sessionId = taken.value;
+  } else if (flag === "--dir") {
+    if (taken.value.trim().length === 0) {
+      return { details: "--dir requires a non-empty value" };
+    }
+    state.dir = taken.value;
   } else if (flag === "--key-source") {
     if (!isSourceMode(taken.value)) {
       return { details: "key source must be auto, env, keychain, or helper" };
@@ -161,6 +185,50 @@ const applyFlag = (
   return { next: index + 2 };
 };
 
+const buildParsedArgs = (
+  command: "review" | "doctor" | "author" | "init",
+  state: FlagState,
+): ParsedArgs => {
+  if (command === "review") {
+    return {
+      _tag: "review",
+      diffPath: state.diffPath,
+      checklistDir: state.checklistDir,
+      authorManifestPath: state.authorManifestPath,
+      prMetadataPath: state.prMetadataPath,
+      keySource: state.keySource,
+    };
+  }
+  if (command === "doctor") {
+    return {
+      _tag: "doctor",
+      authorManifestPath: state.authorManifestPath,
+      prMetadataPath: state.prMetadataPath,
+      keySource: state.keySource,
+      offline: state.offline,
+    };
+  }
+  if (command === "init") {
+    return {
+      _tag: "init",
+      dir: state.dir,
+      force: state.force,
+    };
+  }
+  if (state.model === null || state.sessionId === null) {
+    return {
+      _tag: "invalid",
+      details: "author requires --model and --session",
+    };
+  }
+  return {
+    _tag: "author",
+    model: state.model,
+    sessionId: state.sessionId,
+    outPath: state.outPath ?? AUTHOR_MANIFEST_FILENAME,
+  };
+};
+
 /** Parse argv after the node binary and script path. Values that are not flags are not echoed. */
 export const parseArgs = (argv: readonly string[]): ParsedArgs => {
   if (argv.includes("--help") || argv.includes("-h")) {
@@ -169,11 +237,16 @@ export const parseArgs = (argv: readonly string[]): ParsedArgs => {
   if (argv.length === 0) {
     return {
       _tag: "invalid",
-      details: "usage: ironcage review | doctor | author",
+      details: "usage: ironcage review | doctor | author | init",
     };
   }
   const command = argv[0];
-  if (command !== "review" && command !== "doctor" && command !== "author") {
+  if (
+    command !== "review" &&
+    command !== "doctor" &&
+    command !== "author" &&
+    command !== "init"
+  ) {
     return { _tag: "invalid", details: "unknown command (value omitted)" };
   }
   const allowed = flagsFor(command);
@@ -199,35 +272,5 @@ export const parseArgs = (argv: readonly string[]): ParsedArgs => {
     }
     index = applied.next;
   }
-  if (command === "review") {
-    return {
-      _tag: "review",
-      diffPath: state.diffPath,
-      checklistDir: state.checklistDir,
-      authorManifestPath: state.authorManifestPath,
-      prMetadataPath: state.prMetadataPath,
-      keySource: state.keySource,
-    };
-  }
-  if (command === "doctor") {
-    return {
-      _tag: "doctor",
-      authorManifestPath: state.authorManifestPath,
-      prMetadataPath: state.prMetadataPath,
-      keySource: state.keySource,
-      offline: state.offline,
-    };
-  }
-  if (state.model === null || state.sessionId === null) {
-    return {
-      _tag: "invalid",
-      details: "author requires --model and --session",
-    };
-  }
-  return {
-    _tag: "author",
-    model: state.model,
-    sessionId: state.sessionId,
-    outPath: state.outPath ?? AUTHOR_MANIFEST_FILENAME,
-  };
+  return buildParsedArgs(command, state);
 };
