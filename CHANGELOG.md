@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `SecretExec` ignores `EPIPE` on a credential command's stdin. A helper that exits without reading no longer crashes the process. The command's exit status is unchanged, and stdin and stdout are not logged.
+- A non-EPIPE stdin error stops that command and still reports `spawn-failed`.
 
 ## [0.1.0] - 2026-10-25
 

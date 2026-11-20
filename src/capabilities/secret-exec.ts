@@ -10,7 +10,8 @@ export const DEFAULT_MAX_SECRET_BYTES = 4_096;
  * helper that echoes the secret cannot leave it in an error string. The error
  * channel carries a code and never the command output. EPIPE on stdin means
  * the command exited without reading; it is ignored so it cannot crash the
- * process. Any other stdin error fails closed. Stdin and stdout are not logged.
+ * process. Any other stdin error kills the command and fails closed.
+ * Stdin and stdout are not logged.
  */
 export class SecretExecError extends Data.TaggedError("SecretExecError")<{
   readonly code: "spawn-failed" | "timeout" | "too-large";
@@ -50,9 +51,67 @@ const isEpipe = (error: unknown): boolean => {
   return error.code === "EPIPE";
 };
 
-const spawnSecretProcess = (
+/** The child-process surface the capture loop reads and stops. */
+export interface SecretProcessHandles {
+  readonly kill: () => boolean;
+  readonly stdin: {
+    readonly on: (event: "error", listener: (error: unknown) => void) => void;
+    readonly end: (chunk: string) => void;
+  };
+  readonly stdout: {
+    readonly on: (
+      event: "data",
+      listener: (chunk: Buffer | string) => void,
+    ) => void;
+  };
+  readonly stderr: {
+    readonly resume: () => void;
+  };
+  readonly onError: (listener: (error: unknown) => void) => void;
+  readonly onClose: (listener: (code: number | null) => void) => void;
+}
+
+const startLiveProcess = (request: SecretExecRequest): SecretProcessHandles => {
+  const child = spawn(request.command, request.args, {
+    shell: false,
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  return {
+    kill: () => child.kill(),
+    stdin: {
+      on: (event, listener) => {
+        child.stdin.on(event, listener);
+      },
+      end: (chunk) => {
+        child.stdin.end(chunk);
+      },
+    },
+    stdout: {
+      on: (event, listener) => {
+        child.stdout.on(event, listener);
+      },
+    },
+    stderr: {
+      resume: () => {
+        child.stderr.resume();
+      },
+    },
+    onError: (listener) => {
+      child.on("error", listener);
+    },
+    onClose: (listener) => {
+      child.on("close", (code) => {
+        listener(code);
+      });
+    },
+  };
+};
+
+const captureSecretProcess = (
   request: SecretExecRequest,
   maxBytes: number,
+  child: SecretProcessHandles,
 ): Promise<SecretExecResult> =>
   new Promise<SecretExecResult>((resolve, reject) => {
     let settled = false;
@@ -82,11 +141,6 @@ const spawnSecretProcess = (
       clear();
       resolve(value);
     };
-    const child = spawn(request.command, request.args, {
-      shell: false,
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
     timer = setTimeout(() => {
       child.kill();
       fail(new SecretExecError({ code: "timeout" }));
@@ -103,10 +157,10 @@ const spawnSecretProcess = (
       }
       chunks.push(bytes);
     });
-    child.on("error", () => {
+    child.onError(() => {
       fail(new SecretExecError({ code: "spawn-failed" }));
     });
-    child.on("close", (code: number | null) => {
+    child.onClose((code: number | null) => {
       if (code !== 0) {
         chunks.length = 0;
         succeed({ exitCode: code ?? 1, stdout: "" });
@@ -121,14 +175,13 @@ const spawnSecretProcess = (
       if (isEpipe(error)) {
         return;
       }
+      child.kill();
       fail(new SecretExecError({ code: "spawn-failed" }));
     });
     child.stdin.end(request.stdin);
   });
 
-export const executeSecretCommand = (
-  request: SecretExecRequest,
-): Effect.Effect<SecretExecResult, SecretExecError> => {
+const commandLimits = (request: SecretExecRequest): number | null => {
   const maxBytes = request.maxBytes ?? DEFAULT_MAX_SECRET_BYTES;
   if (
     request.command.length === 0 ||
@@ -137,16 +190,39 @@ export const executeSecretCommand = (
     !Number.isFinite(maxBytes) ||
     maxBytes <= 0
   ) {
+    return null;
+  }
+  return maxBytes;
+};
+
+const runCaptured = (
+  request: SecretExecRequest,
+  open: () => SecretProcessHandles,
+): Effect.Effect<SecretExecResult, SecretExecError> => {
+  const maxBytes = commandLimits(request);
+  if (maxBytes === null) {
     return Effect.fail(new SecretExecError({ code: "spawn-failed" }));
   }
   return Effect.tryPromise({
-    try: () => spawnSecretProcess(request, maxBytes),
+    try: () => captureSecretProcess(request, maxBytes, open()),
     catch: (error: unknown) =>
       error instanceof SecretExecError
         ? error
         : new SecretExecError({ code: "spawn-failed" }),
   });
 };
+
+export const executeSecretCommand = (
+  request: SecretExecRequest,
+): Effect.Effect<SecretExecResult, SecretExecError> =>
+  runCaptured(request, () => startLiveProcess(request));
+
+/** Capture loop for a process the caller already started. */
+export const runSecretProcess = (
+  request: SecretExecRequest,
+  child: SecretProcessHandles,
+): Effect.Effect<SecretExecResult, SecretExecError> =>
+  runCaptured(request, () => child);
 
 export const SecretExecLive = Layer.succeed(SecretExec, {
   run: (request) => executeSecretCommand(request),

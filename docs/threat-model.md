@@ -47,7 +47,7 @@ Format checks return a reason code. The code is one of `ok`, `empty`, `too-short
 
 The live HTTP call places the credential on `authorization` (OpenAI), `x-api-key` (Anthropic), or `x-goog-api-key` (Gemini). It is not written into the URL or the JSON body. Provider errors and the model text are passed through `redactSecret` before they are returned. The CLI redacts again before writing stdout and stderr.
 
-`SecretExec` discards stderr and discards stdout unless the process exits 0. Output larger than 4096 bytes is dropped. The error channel carries `spawn-failed`, `timeout`, or `too-large`. A helper that prints the credential twice (`secret=` twice) is treated as unavailable, and the value is not kept. A command that closes stdin without reading can raise `EPIPE` on the write. That error is ignored so it cannot crash the process; the command's exit status is still the result. Any other stdin error is `spawn-failed`. Stdin and stdout are not logged.
+`SecretExec` discards stderr and discards stdout unless the process exits 0. Output larger than 4096 bytes is dropped. The error channel carries `spawn-failed`, `timeout`, or `too-large`. A helper that prints the credential twice (`secret=` twice) is treated as unavailable, and the value is not kept. A command that closes stdin without reading can raise `EPIPE` on the write. That error is ignored so it cannot crash the process; the command's exit status is still the result. Any other stdin error kills the command and is `spawn-failed`. Stdin and stdout are not logged.
 
 ### Doctor does not transmit the credential
 
