@@ -48,7 +48,7 @@ Review exit codes: 0 pass, 1 findings with severity `error` or a provider failur
 
 `tests/review/author.test.ts` covers the manifest, pull-request lines, and source priority. Parse errors do not echo file text.
 
-`tests/capabilities/llm-http.test.ts` uses a fake transport. The key appears on `authorization`, `x-api-key`, or `x-goog-api-key` and nowhere in the body, the URL, the audit log, or the error text. `tests/review/llm-provider.test.ts` covers request formatting and response parsing for OpenAI, Anthropic, and Gemini.
+`tests/capabilities/llm-http.test.ts` uses a fake transport. The key appears on `authorization`, `x-api-key`, or `x-goog-api-key` and nowhere in the body, the URL, the audit log, or the error text. `tests/review/llm-provider.test.ts` covers request formatting and response parsing for OpenAI, Anthropic, and Gemini. `tests/capabilities/secret-exec.test.ts` runs a command that exits without reading stdin, including a write large enough to raise `EPIPE`, and checks that the exit status still comes back.
 
 ## GitHub Actions
 

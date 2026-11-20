@@ -8,7 +8,9 @@ export const DEFAULT_MAX_SECRET_BYTES = 4_096;
  *
  * stdout is returned only when the process exits 0. stderr is discarded so a
  * helper that echoes the secret cannot leave it in an error string. The error
- * channel carries a code and never the command output.
+ * channel carries a code and never the command output. EPIPE on stdin means
+ * the command exited without reading; it is ignored so it cannot crash the
+ * process. Any other stdin error fails closed. Stdin and stdout are not logged.
  */
 export class SecretExecError extends Data.TaggedError("SecretExecError")<{
   readonly code: "spawn-failed" | "timeout" | "too-large";
@@ -39,6 +41,14 @@ export class SecretExec extends Context.Service<SecretExec, SecretExecService>()
 
 const bytesOf = (chunk: Buffer | string): Buffer =>
   typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+
+/** Broken pipe from a write after the command closed stdin. The code is enough. */
+const isEpipe = (error: unknown): boolean => {
+  if (typeof error !== "object" || error === null || !("code" in error)) {
+    return false;
+  }
+  return error.code === "EPIPE";
+};
 
 const spawnSecretProcess = (
   request: SecretExecRequest,
@@ -106,6 +116,12 @@ const spawnSecretProcess = (
         exitCode: 0,
         stdout: Buffer.concat(chunks).toString("utf8"),
       });
+    });
+    child.stdin.on("error", (error: unknown) => {
+      if (isEpipe(error)) {
+        return;
+      }
+      fail(new SecretExecError({ code: "spawn-failed" }));
     });
     child.stdin.end(request.stdin);
   });
