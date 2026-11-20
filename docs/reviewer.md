@@ -48,7 +48,7 @@ Review exit codes: 0 pass, 1 findings with severity `error` or a provider failur
 
 `tests/review/author.test.ts` covers the manifest, pull-request lines, and source priority. Parse errors do not echo file text.
 
-`tests/capabilities/llm-http.test.ts` uses a fake transport. The key appears on `authorization`, `x-api-key`, or `x-goog-api-key` and nowhere in the body, the URL, the audit log, or the error text. `tests/review/llm-provider.test.ts` covers request formatting and response parsing for OpenAI, Anthropic, and Gemini. `tests/capabilities/secret-exec.test.ts` runs a command that exits without reading a 256 KiB stdin and asserts that the write emits no unhandled `error`. A non-EPIPE stdin error kills the child and is `spawn-failed`.
+`tests/capabilities/llm-http.test.ts` uses a fake transport. The key appears on `authorization`, `x-api-key`, or `x-goog-api-key` and nowhere in the body, the URL, the audit log, or the error text. `tests/review/llm-provider.test.ts` covers request formatting and response parsing for OpenAI, Anthropic, and Gemini. `tests/capabilities/secret-exec.test.ts` runs a command that exits without reading a 256 KiB stdin and asserts that the write emits no unhandled `error`. Early stdin closes (`EOF`, `ECONNRESET`, `ERR_STREAM_DESTROYED`) keep the exit status. A real stdin error, a timeout, and an oversize stdout stop the child with `SIGTERM` and then `SIGKILL` if it is still running. Stdout and stderr `error` events are consumed.
 
 ## GitHub Actions
 

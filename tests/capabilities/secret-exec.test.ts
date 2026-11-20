@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   executeSecretCommand,
   runSecretProcess,
+  SECRET_KILL_GRACE_MS,
   SecretExecError,
   type SecretExecRequest,
   type SecretExecResult,
@@ -75,7 +76,13 @@ const runWatchingUnhandledErrors = (
   ): boolean {
     if (event === "error" && this.listenerCount("error") === 0) {
       unhandledErrors += 1;
-      if (errnoCode(args[0]) === "EPIPE") {
+      const code = errnoCode(args[0]);
+      if (
+        code === "EPIPE" ||
+        code === "EOF" ||
+        code === "ECONNRESET" ||
+        code === "ERR_STREAM_DESTROYED"
+      ) {
         return true;
       }
     }
@@ -96,22 +103,46 @@ const runWatchingUnhandledErrors = (
   );
 };
 
+type StopSignal = "SIGTERM" | "SIGKILL";
+
+interface ScriptedChild {
+  readonly handles: SecretProcessHandles;
+  readonly signals: readonly StopSignal[];
+  readonly endedLength: () => number;
+  readonly streamErrorsDelivered: () => number;
+  readonly stderrResumed: () => boolean;
+}
+
 /**
- * Emits a non-EPIPE stdin error when `end` is called, then reports close 0
- * after `kill`, the same order a signaled process uses.
+ * `closeOn` is the signal or the stdin `end` that makes the double exit.
+ * Stream errors are delivered only when a listener was installed.
  */
-const nonEpipeChild = (
-  code: string,
-  onEnded: (length: number) => void,
-): { readonly handles: SecretProcessHandles; readonly killCount: () => number } => {
-  let kills = 0;
+const scriptedChild = (options: {
+  readonly stdinCode: string | null;
+  readonly closeOn: StopSignal | "end";
+  readonly stdoutChunk: string | null;
+  readonly emitStreamErrors: boolean;
+  readonly onEnded: (length: number) => void;
+}): ScriptedChild => {
+  const signals: StopSignal[] = [];
+  let endedLength = 0;
+  let streamErrorsDelivered = 0;
+  let stderrResumed = false;
   let stdinListener: ((error: unknown) => void) | null = null;
   let closeListener: ((exitCode: number | null) => void) | null = null;
+  let stdoutData: ((chunk: Buffer | string) => void) | null = null;
+  let stdoutError: ((error: unknown) => void) | null = null;
+  let stderrError: ((error: unknown) => void) | null = null;
+  const close = (code: number): void => {
+    const listener = closeListener;
+    if (listener !== null) {
+      listener(code);
+    }
+  };
   const handles: SecretProcessHandles = {
-    kill: () => {
-      kills += 1;
-      const close = closeListener;
-      if (close !== null) {
+    kill: (signal) => {
+      signals.push(signal);
+      if (options.closeOn === signal) {
         queueMicrotask(() => {
           close(0);
         });
@@ -123,21 +154,44 @@ const nonEpipeChild = (
         stdinListener = listener;
       },
       end: (chunk) => {
-        onEnded(chunk.length);
+        endedLength = chunk.length;
+        options.onEnded(chunk.length);
+        const outError = stdoutError;
+        const errError = stderrError;
+        if (options.emitStreamErrors && outError !== null && errError !== null) {
+          outError({ code: "EIO" });
+          errError({ code: "EIO" });
+          streamErrorsDelivered += 2;
+        }
+        const data = stdoutData;
+        if (data !== null && options.stdoutChunk !== null) {
+          data(options.stdoutChunk);
+        }
         const listener = stdinListener;
-        if (listener !== null) {
-          listener({ code });
+        if (listener !== null && options.stdinCode !== null) {
+          listener({ code: options.stdinCode });
+        }
+        if (options.closeOn === "end") {
+          queueMicrotask(() => {
+            close(0);
+          });
         }
       },
     },
     stdout: {
-      on: (_event, _listener) => {
-        return;
+      onData: (listener) => {
+        stdoutData = listener;
+      },
+      onError: (listener) => {
+        stdoutError = listener;
       },
     },
     stderr: {
+      onError: (listener) => {
+        stderrError = listener;
+      },
       resume: () => {
-        return;
+        stderrResumed = true;
       },
     },
     onError: (_listener) => {
@@ -149,8 +203,36 @@ const nonEpipeChild = (
   };
   return {
     handles,
-    killCount: () => kills,
+    signals,
+    endedLength: () => endedLength,
+    streamErrorsDelivered: () => streamErrorsDelivered,
+    stderrResumed: () => stderrResumed,
   };
+};
+
+const delay = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+const expectFailureCode = (
+  exit: Exit.Exit<SecretExecResult, SecretExecError>,
+  code: SecretExecError["code"],
+  hidden: string,
+): void => {
+  expect(Exit.isFailure(exit)).toBe(true);
+  if (Exit.isFailure(exit)) {
+    const error = Cause.findErrorOption(exit.cause);
+    expect(Option.isSome(error)).toBe(true);
+    if (Option.isSome(error)) {
+      expect(error.value).toBeInstanceOf(SecretExecError);
+      if (error.value instanceof SecretExecError) {
+        expect(error.value.code).toBe(code);
+        const leaked = hidden.length > 0 && String(error.value).includes(hidden);
+        expect(leaked).toBe(false);
+      }
+    }
+  }
 };
 
 describe("secret-exec stdin", () => {
@@ -179,37 +261,151 @@ describe("secret-exec stdin", () => {
     expect(watched.result.stdout).toBe("");
   });
 
-  it("kills the child and fails closed when stdin fails with a non-EPIPE error", async () => {
-    const stdin = "stdin-body-must-stay-out-of-the-error";
-    let endedLength = 0;
-    const child = nonEpipeChild("ERR_STREAM_DESTROYED", (length) => {
-      endedLength = length;
-    });
-    const exit = await Effect.runPromiseExit(
-      runSecretProcess(
-        {
-          command: "helper",
-          args: [],
-          stdin,
-          timeoutMs: 5_000,
+  it("keeps the exit status for an early stdin close", async () => {
+    const stdin = "benign-stdin-body";
+    const runCode = (code: string): Promise<readonly StopSignal[]> => {
+      const child = scriptedChild({
+        stdinCode: code,
+        closeOn: "end",
+        stdoutChunk: null,
+        emitStreamErrors: false,
+        onEnded: () => {
+          return;
         },
+      });
+      return Effect.runPromise(
+        runSecretProcess(
+          { command: "helper", args: [], stdin, timeoutMs: 5_000 },
+          child.handles,
+        ),
+      ).then((result) => {
+        expect(result.exitCode).toBe(0);
+        expect(result.stdout).toBe("");
+        return child.signals;
+      });
+    };
+    const eof = runCode("EOF");
+    const reset = runCode("ECONNRESET");
+    const destroyed = runCode("ERR_STREAM_DESTROYED");
+    const [eofSignals, resetSignals, destroyedSignals] = await Promise.all([
+      eof,
+      reset,
+      destroyed,
+    ]);
+    expect(eofSignals.length).toBe(0);
+    expect(resetSignals.length).toBe(0);
+    expect(destroyedSignals.length).toBe(0);
+    expect(String(eofSignals).includes(stdin)).toBe(false);
+  });
+
+  it("consumes stdout and stderr errors", async () => {
+    const child = scriptedChild({
+      stdinCode: null,
+      closeOn: "end",
+      stdoutChunk: null,
+      emitStreamErrors: true,
+      onEnded: () => {
+        return;
+      },
+    });
+    const result = await Effect.runPromise(
+      runSecretProcess(
+        { command: "helper", args: [], stdin: "", timeoutMs: 5_000 },
         child.handles,
       ),
     );
-    expect(child.killCount()).toBe(1);
+    expect(child.stderrResumed()).toBe(true);
+    expect(child.streamErrorsDelivered()).toBe(2);
+    expect(child.signals.length).toBe(0);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe("");
+  });
+
+  it("stops a real stdin error with SIGTERM and skips SIGKILL after exit", async () => {
+    const stdin = "real-stdin-error-body";
+    let endedLength = 0;
+    const child = scriptedChild({
+      stdinCode: "EIO",
+      closeOn: "SIGTERM",
+      stdoutChunk: null,
+      emitStreamErrors: false,
+      onEnded: (length) => {
+        endedLength = length;
+      },
+    });
+    const exit = await Effect.runPromiseExit(
+      runSecretProcess(
+        { command: "helper", args: [], stdin, timeoutMs: 5_000 },
+        child.handles,
+      ),
+    );
+    await delay(SECRET_KILL_GRACE_MS + 50);
     expect(endedLength).toBe(stdin.length);
-    expect(Exit.isFailure(exit)).toBe(true);
-    if (Exit.isFailure(exit)) {
-      const error = Cause.findErrorOption(exit.cause);
-      expect(Option.isSome(error)).toBe(true);
-      if (Option.isSome(error)) {
-        expect(error.value).toBeInstanceOf(SecretExecError);
-        if (error.value instanceof SecretExecError) {
-          expect(error.value.code).toBe("spawn-failed");
-          expect(String(error.value).includes(stdin)).toBe(false);
-        }
-      }
-    }
+    expect(child.signals).toEqual(["SIGTERM"]);
+    expectFailureCode(exit, "spawn-failed", stdin);
+  });
+
+  it("escalates to SIGKILL when a stopped command ignores SIGTERM", async () => {
+    const child = scriptedChild({
+      stdinCode: "EIO",
+      closeOn: "SIGKILL",
+      stdoutChunk: null,
+      emitStreamErrors: false,
+      onEnded: () => {
+        return;
+      },
+    });
+    const exit = await Effect.runPromiseExit(
+      runSecretProcess(
+        { command: "helper", args: [], stdin: "ignored-sigterm-body", timeoutMs: 5_000 },
+        child.handles,
+      ),
+    );
+    await delay(SECRET_KILL_GRACE_MS + 50);
+    expect(child.signals).toEqual(["SIGTERM", "SIGKILL"]);
+    expectFailureCode(exit, "spawn-failed", "ignored-sigterm-body");
+  });
+
+  it("escalates a timeout to SIGKILL and clears that timer on exit", async () => {
+    const child = scriptedChild({
+      stdinCode: null,
+      closeOn: "SIGKILL",
+      stdoutChunk: null,
+      emitStreamErrors: false,
+      onEnded: () => {
+        return;
+      },
+    });
+    const exit = await Effect.runPromiseExit(
+      runSecretProcess(
+        { command: "helper", args: [], stdin: "", timeoutMs: 30 },
+        child.handles,
+      ),
+    );
+    await delay(SECRET_KILL_GRACE_MS + 50);
+    expect(child.signals).toEqual(["SIGTERM", "SIGKILL"]);
+    expectFailureCode(exit, "timeout", "");
+  });
+
+  it("stops an oversize stdout with SIGTERM and does not escalate after exit", async () => {
+    const child = scriptedChild({
+      stdinCode: null,
+      closeOn: "SIGTERM",
+      stdoutChunk: "y".repeat(32),
+      emitStreamErrors: false,
+      onEnded: () => {
+        return;
+      },
+    });
+    const exit = await Effect.runPromiseExit(
+      runSecretProcess(
+        { command: "helper", args: [], stdin: "", timeoutMs: 5_000, maxBytes: 4 },
+        child.handles,
+      ),
+    );
+    await delay(SECRET_KILL_GRACE_MS + 50);
+    expect(child.signals).toEqual(["SIGTERM"]);
+    expectFailureCode(exit, "too-large", "y");
   });
 
   it("reports spawn-failed when the command cannot start", async () => {
