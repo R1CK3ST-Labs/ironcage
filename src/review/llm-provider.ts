@@ -35,7 +35,9 @@ export const completeReview = (
       const snippet = response.body.slice(0, 300);
       return yield* Effect.fail(
         new ReviewProviderError({
-          details: `review provider returned HTTP ${String(response.status)}: ${snippet}`,
+          details: response.redact(
+            `review provider returned HTTP ${String(response.status)}: ${snippet}`,
+          ),
         }),
       );
     }

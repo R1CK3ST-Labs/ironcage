@@ -1,7 +1,7 @@
 import { Context, Data, Effect, Layer } from "effect";
 import { request } from "node:https";
 import { AuditLog, Clock } from "../security/audit.js";
-import { declassify, type ClassifiedToken } from "../security/pii.js";
+import { declassify, redactSealedText, type ClassifiedToken } from "../security/pii.js";
 import { redactSecret } from "../security/redact.js";
 
 export const LLM_HTTP_ACTOR = "capabilities.llm-http";
@@ -179,7 +179,10 @@ export const executeAuthorizedHttp = (
       purpose: "auth-handshake",
       actor: LLM_HTTP_ACTOR,
     }).pipe(
-      Effect.mapError((error) => new HttpTransportError({ details: error.details })),
+      Effect.mapError(
+        (error) =>
+          new HttpTransportError({ details: redactSealedText(apiKey, error.details) }),
+      ),
     );
     const call = buildCall(secret);
     const transport = yield* HttpTransport;

@@ -149,6 +149,15 @@ describe("review/llm-provider error handling and layers", () => {
     expect(statusDetails.includes(sampleCredential)).toBe(false);
     expect(statusDetails.includes(REDACTED_TOKEN)).toBe(true);
     expect(statusDetails.includes("401")).toBe(true);
+    const hex = Buffer.from(sampleCredential, "utf8").toString("hex");
+    const hexStatus = await runCall(
+      openAiEndpoint,
+      Effect.succeed({ status: 401, body: `denied ${hex}` }),
+    ).exit;
+    const hexDetails = failureDetails(hexStatus);
+    expect(hexDetails.includes(hex)).toBe(false);
+    expect(hexDetails.includes(sampleCredential)).toBe(false);
+    expect(hexDetails.includes(REDACTED_TOKEN)).toBe(true);
 
     const transport = await runCall(
       openAiEndpoint,
@@ -157,6 +166,29 @@ describe("review/llm-provider error handling and layers", () => {
     const transportDetails = failureDetails(transport);
     expect(transportDetails.includes(sampleCredential)).toBe(false);
     expect(transportDetails.includes(REDACTED_TOKEN)).toBe(true);
+  });
+
+  it("redacts hex in a findings explanation before the model text is returned", async () => {
+    const hex = Buffer.from(sampleCredential, "utf8").toString("hex");
+    const findings = JSON.stringify({
+      findings: [
+        {
+          severity: "warning",
+          file: "src/a.ts",
+          line: 1,
+          rule: "demo-rule",
+          explanation: `echo ${hex}`,
+        },
+      ],
+    });
+    const body = JSON.stringify({ choices: [{ message: { content: findings } }] });
+    const exit = await runCall(openAiEndpoint, Effect.succeed({ status: 200, body })).exit;
+    expect(Exit.isSuccess(exit)).toBe(true);
+    if (Exit.isSuccess(exit)) {
+      expect(exit.value.includes(hex)).toBe(false);
+      expect(exit.value.includes(sampleCredential)).toBe(false);
+      expect(exit.value.includes(REDACTED_TOKEN)).toBe(true);
+    }
   });
 
   it("scrubs JSON-escaped secrets decoded during response parsing", async () => {
