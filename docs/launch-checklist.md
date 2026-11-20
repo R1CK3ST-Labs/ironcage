@@ -52,6 +52,11 @@ Command: `trufflehog git file://. --only-verified`
 
 The gitleaks job in `.github/workflows/ci.yml` checks out with `fetch-depth: 0` and installs gitleaks 8.30.1. That depth is the full history. No workflow change was required. With no `--log-opts`, gitleaks uses `git log -p -U0 --full-history --all`.
 
+## Product work before public launch
+
+- [ ] **Provider abstraction for the reviewer.** `ironcage review` must work with any provider the user picks (OpenAI, Gemini, Anthropic, and OpenAI-compatible endpoints), not one provider's request/response shape. Audit what `src/review/provider.ts`, `llm-provider.ts`, `llm-request.ts` and `llm-response.ts` already cover. Define one provider interface with per-provider adapters, select it with config (provider + model + key source), and keep the BYOK key rules and the reviewer-differs-from-author check. Add tests per adapter.
+- [ ] **Pluggable decision model.** Gemini is currently the decision model (`feat/gemini-decision-engine`). Make the decision model a user choice behind the same provider abstraction, so users can plug in other models. Ricky named "Jev" as one candidate; confirm with him which model/provider that is before building an adapter. Gemini stays the default and remains the owner's own choice.
+
 ## Owner steps still open
 
 ### npm
