@@ -115,6 +115,33 @@ describe("capabilities/llm-http transport and audit", () => {
 });
 
 describe("capabilities/llm-http redaction and custom auth", () => {
+  it("redacts URL-encoded and base64 copies echoed by a transport error", async () => {
+    const echoed = "ironcage-plus+slash/pad=end";
+    const encoded = encodeURIComponent(echoed);
+    const encoded64 = Buffer.from(echoed, "utf8").toString("base64");
+    const audit = makeMemoryAuditLog();
+    const failingLayer = Layer.mergeAll(
+      Layer.succeed(HttpTransport, {
+        request: () =>
+          Effect.fail(
+            new HttpTransportError({ details: `socket ${encoded} blob ${encoded64} raw ${echoed}` }),
+          ),
+      }),
+      Layer.succeed(AuditLog, audit),
+      Layer.succeed(Clock, { nowIso: () => fixedTime }),
+    );
+    const transportExit = await Effect.runPromiseExit(
+      executeAuthorizedHttp(ClassifiedToken.parse(echoed), sampleCall).pipe(
+        Effect.provide(failingLayer),
+      ),
+    );
+    const details = failureDetails(transportExit);
+    expect(details.includes(REDACTED_TOKEN)).toBe(true);
+    expect(details.includes(echoed)).toBe(false);
+    expect(details.includes(encoded)).toBe(false);
+    expect(details.includes(encoded64)).toBe(false);
+  });
+
   it("redacts secrets from HttpTransportError and fails closed on forged tokens", async () => {
     const audit = makeMemoryAuditLog();
     const failingLayer = Layer.mergeAll(
