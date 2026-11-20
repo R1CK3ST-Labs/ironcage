@@ -56,14 +56,19 @@ The gitleaks job in `.github/workflows/ci.yml` checks out with `fetch-depth: 0` 
 
 - [ ] **Provider abstraction for the reviewer.** `ironcage review` must work with any provider the user picks (OpenAI, Gemini, Anthropic, and OpenAI-compatible endpoints), not one provider's request/response shape. Audit what `src/review/provider.ts`, `llm-provider.ts`, `llm-request.ts` and `llm-response.ts` already cover. Define one provider interface with per-provider adapters, select it with config (provider + model + key source), and keep the BYOK key rules and the reviewer-differs-from-author check. Add tests per adapter.
 - [ ] **Pluggable decision model.** Gemini is currently the decision model (`feat/gemini-decision-engine`). Make the decision model a user choice behind one decision-model adapter (sharing the provider abstraction above), so users can plug in other models. Adapter targets: Gemini Decision 1 (the default, and the owner's own choice), TypeSafe Jev (System One model; `POST https://api.typesafe.ai/v1/systemone`, question types `noul`, `choice`, `score`, plus `box` in Jev 1.14), and OpenAI's Decisions API. Add tests per adapter.
+- [ ] **`init` installs the fence into user projects.** Today `ironcage init` scaffolds only checklist/, AGENTS.md and the agent pointer files. The locked ESLint fence (config, fence-policy, verify-fence, fence.lock.json) protects only Ironcage's own code. Add an opt-in (or default) path that installs the fence config, the banned-globals/host-module policy and a `verify-fence` script into the target project, with no overwrite unless --force, plus tests.
+- [ ] **Official npm package.** Publish `ironcage` to npm with `npm install -g ironcage` as the documented install, keeping the git clone / GitHub URL install path documented as the fallback until the first publish. Add a GitHub Actions publish workflow that runs on a release tag, uses npm trusted publishing (OIDC) with provenance (no long-lived token), and runs `npm run ci` and `npm pack --dry-run` before publishing. Update the README and walkthrough install sections.
 
 ## Owner steps still open
 
 ### npm
 
+Registering the `ironcage` name, the npm account and two-factor authentication, and the first publish are Ricky-only. Agents must not publish to npm.
+
 - [ ] Re-check the npm name `ironcage` immediately before publish. On 2026-10-24 `ironcage` returned 404 from the registry. The name can be claimed before you publish.
 - [ ] Create or confirm the npm account that will own the package. Turn on two-factor authentication. Prefer a trusted publisher or granular token over a classic automation token stored in a shell.
 - [ ] From a clean tree on the release commit, run `npm pack --dry-run` and read the file list. Then `npm publish` version `0.1.0`. `prepublishOnly` builds first. Do not publish from CI until the account and 2FA choices above are done.
+- [ ] Configure the npm trusted publisher for THE-R1CK3ST-RICK/ironcage and the publish workflow.
 
 ### GitHub
 
