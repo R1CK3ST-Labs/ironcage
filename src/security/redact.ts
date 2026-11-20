@@ -239,34 +239,40 @@ const isC1StringIntroducer = (code: number): boolean =>
 const isEndOfLine = (code: number): boolean =>
   code === 0x0a || code === 0x0d || code === 0x85 || code === 0x2028 || code === 0x2029;
 
+const MAX_CONTROL_STRING = 4096;
+
 /**
- * OSC, DCS, APC, SOS, or PM, in ESC or C1 form, through ST, BEL, or the end
- * of the line. The line break itself is not consumed. One forward scan.
+ * OSC, DCS, APC, SOS, or PM. The whole string is removed only when ST
+ * (`ESC \` or U+009C) or BEL closes it within 4 KB and no line break appears
+ * first. Otherwise only the introducer is dropped, so a lone introducer
+ * cannot hide the text that follows. One forward scan.
  */
 const controlStringLength = (text: string, index: number): number => {
   const first = text.charCodeAt(index);
-  let cursor = 0;
+  let introducer = 0;
   if (first === 0x1b && isStringIntroducer(text.charCodeAt(index + 1))) {
-    cursor = index + 2;
+    introducer = 2;
   } else if (isC1StringIntroducer(first)) {
-    cursor = index + 1;
+    introducer = 1;
   } else {
     return 0;
   }
-  while (cursor < text.length) {
+  const limit = Math.min(text.length, index + MAX_CONTROL_STRING);
+  let cursor = index + introducer;
+  while (cursor < limit) {
     const code = text.charCodeAt(cursor);
     if (isEndOfLine(code)) {
-      return cursor - index;
+      return introducer;
     }
     if (code === 0x07 || code === 0x9c) {
       return cursor - index + 1;
     }
-    if (code === 0x1b && cursor + 1 < text.length && text.charAt(cursor + 1) === "\\") {
+    if (code === 0x1b && cursor + 1 < limit && text.charAt(cursor + 1) === "\\") {
       return cursor - index + 2;
     }
     cursor += 1;
   }
-  return cursor - index;
+  return introducer;
 };
 
 /**
@@ -336,8 +342,8 @@ const c1CsiLength = (text: string, index: number): number => {
 /**
  * Copy used only for matching. Default-ignorable, format, non-line-break
  * control, and non-U+0020 separator characters are removed, along with
- * ordinary spaces, ANSI CSI, C1 CSI, and OSC/DCS/APC/SOS/PM strings through
- * ST, BEL, or the end of the line. A lone ESC is removed when it does not
+ * ordinary spaces, ANSI CSI, C1 CSI, and OSC/DCS/APC/SOS/PM strings closed
+ * by ST or BEL within 4 KB. A lone ESC is removed when it does not
  * start one of those sequences. `peelLetterIntroducer` drops only ESC[ or
  * U+009B directly before a letter. `genericEsc` also drops `ESC` plus
  * intermediate bytes and one final byte. The map points back at the original
@@ -1200,8 +1206,8 @@ const redactNormalized = (text: string, value: string): string => {
  * url-safe form, the three 3-byte alignments, and the Basic-auth prefixes
  * `:` and `user:`. Matching ignores default-ignorable, format, and
  * non-line-break control characters, whitespace, ANSI CSI, C1 CSI, a lone
- * ESC, generic ESC sequences, and OSC/DCS/APC/SOS/PM strings through the
- * end of the line, so a PEM or MIME wrap is removed as one
+ * ESC, generic ESC sequences, and OSC/DCS/APC/SOS/PM strings closed by ST
+ * or BEL within 4 KB, so a PEM or MIME wrap is removed as one
  * span of the original text. Up to four punctuation characters may sit
  * between kept characters. A head or tail of 16 characters, and of half the
  * value when that is longer, is removed when the value is at least 24

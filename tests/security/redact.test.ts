@@ -416,7 +416,7 @@ describe("redactSecret invisible characters and escapes", () => {
     );
   });
 
-  it("strips generic ESC sequences and control strings through the end of the line", () => {
+  it("strips generic ESC sequences and control strings closed by ST or BEL", () => {
     const left = plain.slice(0, 4);
     const right = plain.slice(4);
     expect(redactSecret(`pre ${left}\u001b(B${right} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
@@ -434,9 +434,17 @@ describe("redactSecret invisible characters and escapes", () => {
     expect(redactSecret(`pre ${left}\u001bP${payload}\u009c${right} post`, plain)).toBe(
       `pre ${REDACTED_TOKEN} post`,
     );
-    expect(redactSecret(`pre ${left}\u001b^${payload}\n${right} post`, plain)).toBe(
-      `pre ${REDACTED_TOKEN} post`,
-    );
+  });
+
+  it("redacts a secret after an unterminated introducer and after more than 4 KB", () => {
+    const hidden = insertAt(plain, 4, "\u200b");
+    expect(redactSecret(`pre \u001b]${plain} post`, plain).includes(plain)).toBe(false);
+    expect(redactSecret(`pre \u001b]${hidden} post`, plain)).toBe(`pre \u001b]${REDACTED_TOKEN} post`);
+    const filler = "x".repeat(4096 + 32);
+    expect(filler.length).toBeGreaterThan(4096);
+    expect(redactSecret(`\u001b]${filler}${plain}`, plain).includes(plain)).toBe(false);
+    expect(redactSecret(`\u001b]${filler}${hidden}`, plain).includes(plain.slice(0, 4))).toBe(false);
+    expect(redactSecret(`\u001b]${filler}${hidden}`, plain).includes(plain.slice(5))).toBe(false);
   });
 
   it("strips OSC sequences terminated by BEL or ST and keeps the surrounding text", () => {
