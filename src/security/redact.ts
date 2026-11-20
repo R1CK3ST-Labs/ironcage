@@ -192,27 +192,25 @@ const decodePercent = (text: string): DecodedText => {
   return finishDecode(text, plain, starts, ends);
 };
 
-const isZeroWidth = (code: number): boolean =>
-  (code >= 0x200b && code <= 0x200d) ||
-  code === 0x2060 ||
-  code === 0xfeff ||
-  code === 0x00ad ||
-  code === 0x034f ||
-  (code >= 0xfe00 && code <= 0xfe0f) ||
-  code === 0x200e ||
-  code === 0x200f ||
-  (code >= 0x202a && code <= 0x202e) ||
-  (code >= 0x2066 && code <= 0x2069) ||
-  code === 0x0000 ||
-  code === 0x0008 ||
-  code === 0x0085;
+/**
+ * Format, default-ignorable, and control characters. Line breaks stay out of
+ * this set so they keep the separator path below.
+ */
+const IGNORABLE = /\p{Default_Ignorable_Code_Point}|\p{Cf}|\p{Cc}/u;
 
-const isStripWhitespace = (code: number): boolean =>
+const isLineBreakControl = (code: number): boolean =>
   code === 0x09 ||
   code === 0x0a ||
   code === 0x0b ||
   code === 0x0c ||
   code === 0x0d ||
+  code === 0x85;
+
+const isPropertyStrip = (char: string, code: number): boolean =>
+  !isLineBreakControl(code) && IGNORABLE.test(char);
+
+const isStripWhitespace = (code: number): boolean =>
+  isLineBreakControl(code) ||
   code === 0x20 ||
   code === 0xa0 ||
   code === 0x2028 ||
@@ -245,16 +243,13 @@ const oscLength = (text: string, index: number): number => {
   return 0;
 };
 
-/** CSI color/style sequence length, or 0 when the bytes are not an ANSI code. */
-const ansiLength = (text: string, index: number): number => {
-  if (text.charCodeAt(index) !== 0x1b || text.charAt(index + 1) !== "[") {
-    return 0;
-  }
-  const limit = Math.min(text.length, index + 32);
-  for (let cursor = index + 2; cursor < limit; cursor += 1) {
+/** Parameter and final bytes of a CSI sequence, starting at the first parameter. */
+const csiTailLength = (text: string, start: number, limit: number): number => {
+  const end = Math.min(text.length, limit);
+  for (let cursor = start; cursor < end; cursor += 1) {
     const code = text.charCodeAt(cursor);
     if (code >= 0x40 && code <= 0x7e) {
-      return cursor - index + 1;
+      return cursor - start + 1;
     }
     if (code < 0x20 || code > 0x3f) {
       return 0;
@@ -263,11 +258,30 @@ const ansiLength = (text: string, index: number): number => {
   return 0;
 };
 
+/** ESC [ ... final. 0 when this is not a CSI sequence. */
+const ansiLength = (text: string, index: number): number => {
+  if (text.charCodeAt(index) !== 0x1b || text.charAt(index + 1) !== "[") {
+    return 0;
+  }
+  const tail = csiTailLength(text, index + 2, index + 32);
+  return tail === 0 ? 0 : tail + 2;
+};
+
+/** C1 CSI (U+009B) plus its parameter bytes. 0 when it is a lone control. */
+const c1CsiLength = (text: string, index: number): number => {
+  if (text.charCodeAt(index) !== 0x9b) {
+    return 0;
+  }
+  const tail = csiTailLength(text, index + 1, index + 32);
+  return tail === 0 ? 0 : tail + 1;
+};
+
 /**
- * Copy used only for matching. Invisible characters, whitespace, ANSI CSI,
- * and bounded OSC sequences are removed so a wrapped or split encoding still
- * lines up. The map points back at the original span, including the characters
- * that were skipped between the first and last kept character.
+ * Copy used only for matching. Default-ignorable, format, and non-line-break
+ * control characters are removed, along with whitespace, ANSI CSI, C1 CSI,
+ * and bounded OSC sequences. A lone ESC is removed when it does not start
+ * one of those sequences. The map points back at the original span, including
+ * the characters that were skipped between the first and last kept character.
  */
 const normalizeForMatch = (text: string): DecodedText => {
   const plain: string[] = [];
@@ -284,13 +298,28 @@ const normalizeForMatch = (text: string): DecodedText => {
       index += osc - 1;
       continue;
     }
-    const code = text.charCodeAt(index);
-    if (isZeroWidth(code) || isStripWhitespace(code)) {
+    const c1 = c1CsiLength(text, index);
+    if (c1 > 0) {
+      index += c1 - 1;
       continue;
     }
-    plain.push(text.charAt(index));
-    starts.push(index);
-    ends.push(index + 1);
+    const point = text.codePointAt(index);
+    if (point === undefined) {
+      continue;
+    }
+    const width = point > 0xffff ? 2 : 1;
+    if (isStripWhitespace(point) || isPropertyStrip(text.slice(index, index + width), point)) {
+      index += width - 1;
+      continue;
+    }
+    for (let unit = 0; unit < width; unit += 1) {
+      plain.push(text.charAt(index + unit));
+      starts.push(index + unit);
+      ends.push(index + unit + 1);
+    }
+    if (width === 2) {
+      index += 1;
+    }
   }
   return finishDecode(text, plain, starts, ends);
 };
@@ -1086,8 +1115,9 @@ const redactNormalized = (text: string, value: string): string => {
  * escape pass), HTML numeric and named entities, hex, `\xNN`, octal, `\u{}`,
  * base32, and base64 are removed. Base64 covers the standard alphabet,
  * url-safe form, the three 3-byte alignments, and the Basic-auth prefixes
- * `:` and `user:`. Matching ignores invisible characters, whitespace, ANSI
- * CSI, and bounded OSC sequences, so a PEM or MIME wrap is removed as one
+ * `:` and `user:`. Matching ignores default-ignorable, format, and
+ * non-line-break control characters, whitespace, ANSI CSI, C1 CSI, a lone
+ * ESC, and bounded OSC sequences, so a PEM or MIME wrap is removed as one
  * span of the original text. Up to four punctuation characters may sit
  * between kept characters. A head or tail of 16 characters, and of half the
  * value when that is longer, is removed when the value is at least 24

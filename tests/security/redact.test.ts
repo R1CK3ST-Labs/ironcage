@@ -392,6 +392,17 @@ describe("redactSecret invisible characters and escapes", () => {
     }
   });
 
+  it("strips default-ignorable characters and C1 controls the old list missed", () => {
+    for (const extra of ["\u180e", "\u115f", "\u3164", "\u0080", "\u001b"]) {
+      expect(redactSecret(`pre ${insertAt(plain, 4, extra)} post`, plain)).toBe(
+        `pre ${REDACTED_TOKEN} post`,
+      );
+    }
+    expect(redactSecret(`pre ${insertAt(plain, 4, "\u009b31m")} post`, plain)).toBe(
+      `pre ${REDACTED_TOKEN} post`,
+    );
+  });
+
   it("strips OSC sequences terminated by BEL or ST and keeps the surrounding text", () => {
     const bel = `\u001b]0;title\u0007`;
     const st = `\u001b]0;title\u001b\\`;
