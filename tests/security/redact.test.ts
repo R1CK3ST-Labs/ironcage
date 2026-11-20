@@ -392,6 +392,19 @@ describe("redactSecret invisible characters and escapes", () => {
     }
   });
 
+  it("strips Unicode spaces other than U+0020 and peels a CSI introducer before a letter", () => {
+    for (const extra of ["\u00a0", "\u2002", "\u2003", "\u2028", "\u2029", "\u202f", "\u3000"]) {
+      expect(redactSecret(`pre ${insertAt(plain, 4, extra)} post`, plain)).toBe(
+        `pre ${REDACTED_TOKEN} post`,
+      );
+    }
+    expect(redactSecret(`pre \u001b[${plain} post`, plain)).toBe(`pre \u001b[${REDACTED_TOKEN} post`);
+    expect(redactSecret(`pre \u009b${plain} post`, plain)).toBe(`pre \u009b${REDACTED_TOKEN} post`);
+    expect(redactSecret(`pre ${plain.slice(0, 4)} ${plain.slice(4)} post`, plain)).toBe(
+      `pre ${REDACTED_TOKEN} post`,
+    );
+  });
+
   it("strips default-ignorable characters and C1 controls the old list missed", () => {
     for (const extra of ["\u180e", "\u115f", "\u3164", "\u0080", "\u001b"]) {
       expect(redactSecret(`pre ${insertAt(plain, 4, extra)} post`, plain)).toBe(

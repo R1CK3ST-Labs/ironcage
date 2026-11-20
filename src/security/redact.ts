@@ -193,10 +193,11 @@ const decodePercent = (text: string): DecodedText => {
 };
 
 /**
- * Format, default-ignorable, and control characters. Line breaks stay out of
- * this set so they keep the separator path below.
+ * Format, default-ignorable, control, and separator characters. A plain
+ * U+0020 space and the line breaks stay out of this set so they keep the
+ * separator path below.
  */
-const IGNORABLE = /\p{Default_Ignorable_Code_Point}|\p{Cf}|\p{Cc}/u;
+const IGNORABLE = /\p{Default_Ignorable_Code_Point}|\p{Cf}|\p{Cc}|\p{Z}/u;
 
 const isLineBreakControl = (code: number): boolean =>
   code === 0x09 ||
@@ -207,17 +208,27 @@ const isLineBreakControl = (code: number): boolean =>
   code === 0x85;
 
 const isPropertyStrip = (char: string, code: number): boolean =>
-  !isLineBreakControl(code) && IGNORABLE.test(char);
+  code !== 0x20 && !isLineBreakControl(code) && IGNORABLE.test(char);
 
-const isStripWhitespace = (code: number): boolean =>
-  isLineBreakControl(code) ||
-  code === 0x20 ||
-  code === 0xa0 ||
-  code === 0x2028 ||
-  code === 0x2029 ||
-  code === 0x205f ||
-  code === 0x3000 ||
-  (code >= 0x2000 && code <= 0x200a);
+const isStripWhitespace = (code: number): boolean => isLineBreakControl(code) || code === 0x20;
+
+const isAsciiLetter = (code: number): boolean =>
+  (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
+
+/**
+ * Bytes of a lone ESC[ or U+009B sitting directly before a letter.
+ * Those bytes are a CSI introducer whose final byte would otherwise be the
+ * key's first letter. 0 when this is not that shape.
+ */
+const letterIntroducerLength = (text: string, index: number): number => {
+  if (text.charCodeAt(index) === 0x1b && text.charAt(index + 1) === "[") {
+    return isAsciiLetter(text.charCodeAt(index + 2)) ? 2 : 0;
+  }
+  if (text.charCodeAt(index) === 0x9b) {
+    return isAsciiLetter(text.charCodeAt(index + 1)) ? 1 : 0;
+  }
+  return 0;
+};
 
 const MAX_OSC = 128;
 
@@ -277,17 +288,27 @@ const c1CsiLength = (text: string, index: number): number => {
 };
 
 /**
- * Copy used only for matching. Default-ignorable, format, and non-line-break
- * control characters are removed, along with whitespace, ANSI CSI, C1 CSI,
- * and bounded OSC sequences. A lone ESC is removed when it does not start
- * one of those sequences. The map points back at the original span, including
- * the characters that were skipped between the first and last kept character.
+ * Copy used only for matching. Default-ignorable, format, non-line-break
+ * control, and non-U+0020 separator characters are removed, along with
+ * ordinary spaces, ANSI CSI, C1 CSI, and bounded OSC sequences. A lone ESC
+ * is removed when it does not start one of those sequences. When
+ * `peelLetterIntroducer` is set, ESC[ or U+009B directly before a letter
+ * drops only that introducer so the letter stays in the match text. The map
+ * points back at the original span, including the characters that were
+ * skipped between the first and last kept character.
  */
-const normalizeForMatch = (text: string): DecodedText => {
+const normalizeForMatch = (text: string, peelLetterIntroducer = false): DecodedText => {
   const plain: string[] = [];
   const starts: number[] = [];
   const ends: number[] = [];
   for (let index = 0; index < text.length; index += 1) {
+    if (peelLetterIntroducer) {
+      const peeled = letterIntroducerLength(text, index);
+      if (peeled > 0) {
+        index += peeled - 1;
+        continue;
+      }
+    }
     const ansi = ansiLength(text, index);
     if (ansi > 0) {
       index += ansi - 1;
@@ -1092,11 +1113,13 @@ const matchViews = (normalized: DecodedText): readonly DecodedText[] => {
  */
 const redactNormalized = (text: string, value: string): string => {
   const normalized = normalizeForMatch(text);
+  const peeled = normalizeForMatch(text, true);
   const needles = [...fullNeedles(value), ...partialFragments(value)];
   const spans: Span[] = [];
   const views = matchViews(normalized);
   for (const needle of needles) {
     pushSeparatorSpans(spans, normalized, needle);
+    pushSeparatorSpans(spans, peeled, needle);
     for (const view of views) {
       if (view === normalized) {
         continue;
