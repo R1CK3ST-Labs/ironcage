@@ -241,13 +241,19 @@ const isEndOfLine = (code: number): boolean =>
 
 const MAX_CONTROL_STRING = 4096;
 
+interface ScanBudget {
+  remaining: number;
+}
+
 /**
  * OSC, DCS, APC, SOS, or PM. The whole string is removed only when ST
  * (`ESC \` or U+009C) or BEL closes it within 4 KB and no line break appears
- * first. Otherwise only the introducer is dropped, so a lone introducer
- * cannot hide the text that follows. One forward scan.
+ * first. Another introducer, any other ESC, or a line break ends the attempt
+ * immediately and only the introducer is dropped. `budget` caps how many
+ * payload bytes one normalize pass may inspect, so a run of introducers
+ * stays linear.
  */
-const controlStringLength = (text: string, index: number): number => {
+const controlStringLength = (text: string, index: number, budget: ScanBudget): number => {
   const first = text.charCodeAt(index);
   let introducer = 0;
   if (first === 0x1b && isStringIntroducer(text.charCodeAt(index + 1))) {
@@ -260,15 +266,23 @@ const controlStringLength = (text: string, index: number): number => {
   const limit = Math.min(text.length, index + MAX_CONTROL_STRING);
   let cursor = index + introducer;
   while (cursor < limit) {
+    if (budget.remaining <= 0) {
+      return introducer;
+    }
+    budget.remaining -= 1;
     const code = text.charCodeAt(cursor);
-    if (isEndOfLine(code)) {
+    if (isEndOfLine(code) || isC1StringIntroducer(code)) {
       return introducer;
     }
     if (code === 0x07 || code === 0x9c) {
       return cursor - index + 1;
     }
-    if (code === 0x1b && cursor + 1 < limit && text.charAt(cursor + 1) === "\\") {
-      return cursor - index + 2;
+    if (code === 0x1b) {
+      if (cursor + 1 < limit && text.charAt(cursor + 1) === "\\") {
+        budget.remaining -= 1;
+        return cursor - index + 2;
+      }
+      return introducer;
     }
     cursor += 1;
   }
@@ -358,6 +372,7 @@ const normalizeForMatch = (
   const plain: string[] = [];
   const starts: number[] = [];
   const ends: number[] = [];
+  const budget: ScanBudget = { remaining: text.length };
   for (let index = 0; index < text.length; index += 1) {
     if (peelLetterIntroducer) {
       const peeled = letterIntroducerLength(text, index);
@@ -378,7 +393,7 @@ const normalizeForMatch = (
       index += ansi - 1;
       continue;
     }
-    const controlString = controlStringLength(text, index);
+    const controlString = controlStringLength(text, index, budget);
     if (controlString > 0) {
       index += controlString - 1;
       continue;

@@ -436,6 +436,19 @@ describe("redactSecret invisible characters and escapes", () => {
     );
   });
 
+  it("normalizes a megabyte of repeated introducers quickly", () => {
+    const esc = "\u001b]".repeat(500_000);
+    const c1 = "\u009d".repeat(1_000_000);
+    expect(esc.length).toBe(1_000_000);
+    expect(c1.length).toBe(1_000_000);
+    const escStarted = performance.now();
+    expect(redactSecret(esc + plain, plain).includes(plain)).toBe(false);
+    expect(performance.now() - escStarted).toBeLessThan(200);
+    const c1Started = performance.now();
+    expect(redactSecret(c1 + plain, plain).includes(plain)).toBe(false);
+    expect(performance.now() - c1Started).toBeLessThan(200);
+  });
+
   it("redacts a secret after an unterminated introducer and after more than 4 KB", () => {
     const hidden = insertAt(plain, 4, "\u200b");
     expect(redactSecret(`pre \u001b]${plain} post`, plain).includes(plain)).toBe(false);
