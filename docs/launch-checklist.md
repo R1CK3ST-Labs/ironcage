@@ -55,7 +55,7 @@ The gitleaks job in `.github/workflows/ci.yml` checks out with `fetch-depth: 0` 
 ## Product work before public launch
 
 - [ ] **Provider abstraction for the reviewer.** `ironcage review` must work with any provider the user picks (OpenAI, Gemini, Anthropic, and OpenAI-compatible endpoints), not one provider's request/response shape. Audit what `src/review/provider.ts`, `llm-provider.ts`, `llm-request.ts` and `llm-response.ts` already cover. Define one provider interface with per-provider adapters, select it with config (provider + model + key source), and keep the BYOK key rules and the reviewer-differs-from-author check. Add tests per adapter.
-- [ ] **Pluggable decision model.** Gemini is currently the decision model (`feat/gemini-decision-engine`). Make the decision model a user choice behind the same provider abstraction, so users can plug in other models. Ricky named "Jev" as one candidate; confirm with him which model/provider that is before building an adapter. Gemini stays the default and remains the owner's own choice.
+- [ ] **Pluggable decision model.** Gemini is currently the decision model (`feat/gemini-decision-engine`). Make the decision model a user choice behind one decision-model adapter (sharing the provider abstraction above), so users can plug in other models. Adapter targets: Gemini Decision 1 (the default, and the owner's own choice), TypeSafe Jev (System One model; `POST https://api.typesafe.ai/v1/systemone`, question types `noul`, `choice`, `score`, plus `box` in Jev 1.14), and OpenAI's Decisions API. Add tests per adapter.
 
 ## Owner steps still open
 
