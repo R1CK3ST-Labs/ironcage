@@ -193,7 +193,19 @@ const decodePercent = (text: string): DecodedText => {
 };
 
 const isZeroWidth = (code: number): boolean =>
-  (code >= 0x200b && code <= 0x200d) || code === 0x2060 || code === 0xfeff;
+  (code >= 0x200b && code <= 0x200d) ||
+  code === 0x2060 ||
+  code === 0xfeff ||
+  code === 0x00ad ||
+  code === 0x034f ||
+  (code >= 0xfe00 && code <= 0xfe0f) ||
+  code === 0x200e ||
+  code === 0x200f ||
+  (code >= 0x202a && code <= 0x202e) ||
+  (code >= 0x2066 && code <= 0x2069) ||
+  code === 0x0000 ||
+  code === 0x0008 ||
+  code === 0x0085;
 
 const isStripWhitespace = (code: number): boolean =>
   code === 0x09 ||
@@ -208,6 +220,30 @@ const isStripWhitespace = (code: number): boolean =>
   code === 0x205f ||
   code === 0x3000 ||
   (code >= 0x2000 && code <= 0x200a);
+
+const MAX_OSC = 128;
+
+/**
+ * OSC length (`ESC ] ... BEL` or `ESC ] ... ESC \`), or 0 when the sequence
+ * is not terminated inside the bound. An unterminated sequence is left intact
+ * so the rest of the text is not swallowed.
+ */
+const oscLength = (text: string, index: number): number => {
+  if (text.charCodeAt(index) !== 0x1b || text.charAt(index + 1) !== "]") {
+    return 0;
+  }
+  const limit = Math.min(text.length, index + MAX_OSC);
+  for (let cursor = index + 2; cursor < limit; cursor += 1) {
+    const code = text.charCodeAt(cursor);
+    if (code === 0x07) {
+      return cursor - index + 1;
+    }
+    if (code === 0x1b && cursor + 1 < text.length && text.charAt(cursor + 1) === "\\") {
+      return cursor - index + 2;
+    }
+  }
+  return 0;
+};
 
 /** CSI color/style sequence length, or 0 when the bytes are not an ANSI code. */
 const ansiLength = (text: string, index: number): number => {
@@ -228,10 +264,10 @@ const ansiLength = (text: string, index: number): number => {
 };
 
 /**
- * Copy used only for matching. Zero-width characters, whitespace, and ANSI
- * codes are removed so a wrapped or split encoding still lines up. The map
- * points back at the original span, including the characters that were skipped
- * between the first and last kept character.
+ * Copy used only for matching. Invisible characters, whitespace, ANSI CSI,
+ * and bounded OSC sequences are removed so a wrapped or split encoding still
+ * lines up. The map points back at the original span, including the characters
+ * that were skipped between the first and last kept character.
  */
 const normalizeForMatch = (text: string): DecodedText => {
   const plain: string[] = [];
@@ -241,6 +277,11 @@ const normalizeForMatch = (text: string): DecodedText => {
     const ansi = ansiLength(text, index);
     if (ansi > 0) {
       index += ansi - 1;
+      continue;
+    }
+    const osc = oscLength(text, index);
+    if (osc > 0) {
+      index += osc - 1;
       continue;
     }
     const code = text.charCodeAt(index);
@@ -259,10 +300,61 @@ interface HtmlEntity {
   readonly end: number;
 }
 
-const readHtmlEntity = (text: string, index: number): HtmlEntity | null => {
-  if (text.charAt(index) !== "&" || text.charAt(index + 1) !== "#") {
-    return null;
-  }
+/**
+ * Names that are a single character, including the base64 symbols `+`, `/`,
+ * and `=`. A longer unknown name is not trimmed back to a prefix, so
+ * `&ample` stays text.
+ */
+const NAMED_ENTITIES: Readonly<Record<string, string>> = {
+  amp: "&",
+  AMP: "&",
+  lt: "<",
+  LT: "<",
+  gt: ">",
+  GT: ">",
+  quot: '"',
+  QUOT: '"',
+  apos: "'",
+  nbsp: "\u00a0",
+  plus: "+",
+  sol: "/",
+  equals: "=",
+  colon: ":",
+  semi: ";",
+  num: "#",
+  percnt: "%",
+  comma: ",",
+  period: ".",
+  ast: "*",
+  midast: "*",
+  lowbar: "_",
+  bsol: "\\",
+  vert: "|",
+  verbar: "|",
+  lpar: "(",
+  rpar: ")",
+  lsqb: "[",
+  rsqb: "]",
+  lcub: "{",
+  rcub: "}",
+  excl: "!",
+  quest: "?",
+  commat: "@",
+  dollar: "$",
+  grave: "`",
+  tilde: "~",
+  hat: "^",
+};
+
+const isEntityNameChar = (code: number): boolean =>
+  (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+
+const finishEntity = (char: string, cursor: number, text: string): HtmlEntity =>
+  text.charAt(cursor) === ";"
+    ? { char, end: cursor + 1 }
+    : { char, end: cursor };
+
+const readNumericEntity = (text: string, index: number): HtmlEntity | null => {
   let cursor = index + 2;
   let hex = false;
   const marker = text.charAt(cursor);
@@ -281,7 +373,7 @@ const readHtmlEntity = (text: string, index: number): HtmlEntity | null => {
     }
     cursor += 1;
   }
-  if (cursor === digitsStart || text.charAt(cursor) !== ";") {
+  if (cursor === digitsStart) {
     return null;
   }
   const digits = text.slice(digitsStart, cursor);
@@ -289,12 +381,39 @@ const readHtmlEntity = (text: string, index: number): HtmlEntity | null => {
   if (code === null || !Number.isInteger(code) || code < 0 || code > 0xffff) {
     return null;
   }
-  return { char: String.fromCharCode(code), end: cursor + 1 };
+  return finishEntity(String.fromCharCode(code), cursor, text);
 };
 
-/** Decode `&#NN;` and `&#xNN;`. Other text is left in place. */
+const readNamedEntity = (text: string, index: number): HtmlEntity | null => {
+  let cursor = index + 1;
+  const nameStart = cursor;
+  while (cursor < text.length && cursor - nameStart < 32 && isEntityNameChar(text.charCodeAt(cursor))) {
+    cursor += 1;
+  }
+  if (cursor === nameStart) {
+    return null;
+  }
+  const name = text.slice(nameStart, cursor);
+  const mapped = NAMED_ENTITIES[name];
+  if (mapped === undefined) {
+    return null;
+  }
+  return finishEntity(mapped, cursor, text);
+};
+
+const readHtmlEntity = (text: string, index: number): HtmlEntity | null => {
+  if (text.charAt(index) !== "&") {
+    return null;
+  }
+  if (text.charAt(index + 1) === "#") {
+    return readNumericEntity(text, index);
+  }
+  return readNamedEntity(text, index);
+};
+
+/** Decode numeric and named entities, with or without a trailing semicolon. */
 const decodeHtmlEntities = (text: string): DecodedText => {
-  if (!text.includes("&#")) {
+  if (!text.includes("&")) {
     return identityDecoded(text);
   }
   const plain: string[] = [];
@@ -523,6 +642,60 @@ const addAlignmentForms = (seen: Set<string>, value: string): void => {
   addDerived(seen, stableBase64(value, 2));
 };
 
+const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+const base32Encode = (value: string): string => {
+  const bytes = utf8Bytes(value);
+  let out = "";
+  let acc = 0;
+  let bits = 0;
+  for (const byte of bytes) {
+    acc = acc * 256 + byte;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      const shift = 2 ** bits;
+      out += BASE32_ALPHABET.charAt(Math.floor(acc / shift) % 32);
+      acc %= shift;
+    }
+  }
+  if (bits > 0) {
+    out += BASE32_ALPHABET.charAt((acc * 2 ** (5 - bits)) % 32);
+  }
+  while (out.length % 8 !== 0) {
+    out += "=";
+  }
+  return out;
+};
+
+const addBase32Forms = (seen: Set<string>, value: string): void => {
+  const encoded = base32Encode(value);
+  addDerived(seen, encoded);
+  addDerived(seen, encoded.toLowerCase());
+  addDerived(seen, encoded.replaceAll("=", ""));
+};
+
+const addOctalForms = (seen: Set<string>, value: string): void => {
+  const bytes = utf8Bytes(value);
+  let out = "";
+  for (const byte of bytes) {
+    out += `\\${byte.toString(8).padStart(3, "0")}`;
+  }
+  addDerived(seen, out);
+};
+
+const addBracedUnicode = (seen: Set<string>, value: string): void => {
+  let lower = "";
+  let upper = "";
+  for (let index = 0; index < value.length; index += 1) {
+    const hex = value.charCodeAt(index).toString(16);
+    lower += `\\u{${hex}}`;
+    upper += `\\u{${hex.toUpperCase()}}`;
+  }
+  addDerived(seen, lower);
+  addDerived(seen, upper);
+};
+
 const addHexForms = (seen: Set<string>, value: string): void => {
   const bytes = utf8Bytes(value);
   let lower = "";
@@ -581,6 +754,9 @@ const fullNeedles = (value: string): readonly string[] => {
   addBase64Forms(seen, value);
   addAlignmentForms(seen, value);
   addHexForms(seen, value);
+  addOctalForms(seen, value);
+  addBracedUnicode(seen, value);
+  addBase32Forms(seen, value);
   addHtmlForms(seen, value);
   return [...seen];
 };
@@ -733,6 +909,96 @@ const partialFragments = (value: string): readonly string[] => {
   return fragments;
 };
 
+const MAX_SEPARATOR_RUN = 4;
+
+const isSeparatorChar = (char: string): boolean =>
+  char === "," ||
+  char === "|" ||
+  char === "-" ||
+  char === "." ||
+  char === "'" ||
+  char === '"' ||
+  char === "+";
+
+/** A short run of punctuation, including `"ab"+"cd"` and `'ab''cd'` after spaces are gone. */
+const isSeparatorRun = (run: string): boolean => {
+  if (run.length === 0 || run.length > MAX_SEPARATOR_RUN) {
+    return false;
+  }
+  for (let index = 0; index < run.length; index += 1) {
+    if (!isSeparatorChar(run.charAt(index))) {
+      return false;
+    }
+  }
+  if (run.includes("+") && !run.includes("'") && !run.includes('"')) {
+    return false;
+  }
+  return true;
+};
+
+/**
+ * Find `needle` in `plain`, allowing a bounded punctuation run between characters.
+ * The walk is linear in the text: each start advances, and each gap tries at most
+ * `MAX_SEPARATOR_RUN` lengths.
+ */
+const separatorMatchEnd = (plain: string, start: number, needle: string): number | null => {
+  let cursor = start;
+  for (let index = 0; index < needle.length; index += 1) {
+    const expected = needle.charAt(index);
+    if (cursor < plain.length && plain.charAt(cursor) === expected) {
+      cursor += 1;
+      continue;
+    }
+    if (index === 0) {
+      return null;
+    }
+    let found = false;
+    const runStart = cursor;
+    for (let length = 1; length <= MAX_SEPARATOR_RUN && runStart + length < plain.length; length += 1) {
+      if (!isSeparatorChar(plain.charAt(runStart + length - 1))) {
+        break;
+      }
+      if (!isSeparatorRun(plain.slice(runStart, runStart + length))) {
+        continue;
+      }
+      if (plain.charAt(runStart + length) === expected) {
+        cursor = runStart + length;
+        found = true;
+        break;
+      }
+    }
+    if (!found || plain.charAt(cursor) !== expected) {
+      return null;
+    }
+    cursor += 1;
+  }
+  return cursor;
+};
+
+const pushSeparatorSpans = (spans: Span[], view: DecodedText, needle: string): void => {
+  if (needle.length === 0 || REDACTED_TOKEN.includes(needle)) {
+    return;
+  }
+  let cursor = 0;
+  while (cursor < view.plain.length) {
+    const found = view.plain.indexOf(needle.charAt(0), cursor);
+    if (found < 0) {
+      return;
+    }
+    const end = separatorMatchEnd(view.plain, found, needle);
+    if (end === null) {
+      cursor = found + 1;
+      continue;
+    }
+    const start = view.rawStart(found);
+    const rawEnd = view.rawEnd(end - 1);
+    if (rawEnd > start) {
+      spans.push({ start, end: rawEnd });
+    }
+    cursor = end;
+  }
+};
+
 const pushNeedleSpans = (spans: Span[], view: DecodedText, needle: string): void => {
   if (needle.length === 0 || REDACTED_TOKEN.includes(needle)) {
     return;
@@ -799,8 +1065,13 @@ const redactNormalized = (text: string, value: string): string => {
   const normalized = normalizeForMatch(text);
   const needles = [...fullNeedles(value), ...partialFragments(value)];
   const spans: Span[] = [];
-  for (const view of matchViews(normalized)) {
-    for (const needle of needles) {
+  const views = matchViews(normalized);
+  for (const needle of needles) {
+    pushSeparatorSpans(spans, normalized, needle);
+    for (const view of views) {
+      if (view === normalized) {
+        continue;
+      }
       pushNeedleSpans(spans, view, needle);
     }
   }
@@ -812,15 +1083,16 @@ const redactNormalized = (text: string, value: string): string => {
  *
  * Exact copies are always removed. An empty value is returned unchanged.
  * At 8 characters or more, URL encoding, JSON escapes (including a second
- * escape pass), HTML numeric entities, hex, `\xNN`, and base64 are removed.
- * Base64 covers the standard alphabet, url-safe form, the three 3-byte
- * alignments, and the Basic-auth prefixes `:` and `user:`. Matching ignores
- * zero-width characters, whitespace, and ANSI codes, so a PEM or MIME wrap
- * (64 or 76 columns, LF, CRLF, or lone CR) is removed as one span of the
- * original text. A head or tail of 16 characters, and of half the value when
- * that is longer, is removed when the value is at least 24 characters and the
- * fragment has at least 13 distinct characters. Shorter or low-diversity
- * slices are kept.
+ * escape pass), HTML numeric and named entities, hex, `\xNN`, octal, `\u{}`,
+ * base32, and base64 are removed. Base64 covers the standard alphabet,
+ * url-safe form, the three 3-byte alignments, and the Basic-auth prefixes
+ * `:` and `user:`. Matching ignores invisible characters, whitespace, ANSI
+ * CSI, and bounded OSC sequences, so a PEM or MIME wrap is removed as one
+ * span of the original text. Up to four punctuation characters may sit
+ * between kept characters. A head or tail of 16 characters, and of half the
+ * value when that is longer, is removed when the value is at least 24
+ * characters and the fragment has at least 13 distinct characters. Shorter
+ * or low-diversity slices are kept.
  */
 export const redactSecret = (text: string, value: string): string => {
   if (value.length === 0 || text.length === 0) {

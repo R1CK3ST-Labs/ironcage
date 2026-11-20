@@ -126,8 +126,6 @@ describe("redactSecret splits and partials", () => {
     expect(redactSecret(`pre ${splitAt(plain, 7, "\n")} post`, plain)).toBe(
       `pre ${REDACTED_TOKEN} post`,
     );
-    const comma = splitAt(plain, 10, ",");
-    expect(redactSecret(comma, plain)).toBe(comma);
     const twice = `${plain.slice(0, 7)}\n${plain.slice(7, 14)}\n${plain.slice(14)}`;
     expect(redactSecret(`pre ${twice} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
   });
@@ -340,5 +338,131 @@ describe("redactSecret hex, base64 alignment, and wrapped encodings", () => {
     expect(printed.includes(hex)).toBe(false);
     expect(printed.includes(hexOf(plain, true))).toBe(false);
     expect(printed.includes(plain)).toBe(false);
+  });
+});
+
+const insertAt = (value: string, at: number, extra: string): string =>
+  `${value.slice(0, at)}${extra}${value.slice(at)}`;
+
+const base32Of = (value: string): string => {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const bytes = bytesOf(value);
+  let out = "";
+  let acc = 0;
+  let bits = 0;
+  for (const byte of bytes) {
+    acc = acc * 256 + byte;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      const shift = 2 ** bits;
+      out += alphabet.charAt(Math.floor(acc / shift) % 32);
+      acc %= shift;
+    }
+  }
+  if (bits > 0) {
+    out += alphabet.charAt((acc * 2 ** (5 - bits)) % 32);
+  }
+  while (out.length % 8 !== 0) {
+    out += "=";
+  }
+  return out;
+};
+
+describe("redactSecret invisible characters and escapes", () => {
+  it("strips soft hyphen, joiners, variation selectors, bidi controls, NUL, backspace, and NEL", () => {
+    const extras = [
+      "\u00ad",
+      "\u034f",
+      "\ufe0f",
+      "\u200e",
+      "\u200f",
+      "\u202a",
+      "\u202e",
+      "\u2066",
+      "\u2069",
+      "\u0000",
+      "\u0008",
+      "\u0085",
+    ];
+    for (const extra of extras) {
+      expect(redactSecret(`pre ${insertAt(plain, 4, extra)} post`, plain)).toBe(
+        `pre ${REDACTED_TOKEN} post`,
+      );
+    }
+  });
+
+  it("strips OSC sequences terminated by BEL or ST and keeps the surrounding text", () => {
+    const bel = `\u001b]0;title\u0007`;
+    const st = `\u001b]0;title\u001b\\`;
+    expect(redactSecret(`pre ${insertAt(plain, 4, bel)} post`, plain)).toBe(
+      `pre ${REDACTED_TOKEN} post`,
+    );
+    expect(redactSecret(`pre ${insertAt(plain, 4, st)} post`, plain)).toBe(
+      `pre ${REDACTED_TOKEN} post`,
+    );
+  });
+
+  it("redacts octal escapes, braced unicode escapes, and base32", () => {
+    expect(base32Of("foo")).toBe("MZXW6===");
+    let octal = "";
+    let braced = "";
+    let bracedUpper = "";
+    for (let index = 0; index < plain.length; index += 1) {
+      const code = plain.charCodeAt(index);
+      octal += `\\${code.toString(8).padStart(3, "0")}`;
+      const hex = code.toString(16);
+      braced += `\\u{${hex}}`;
+      bracedUpper += `\\u{${hex.toUpperCase()}}`;
+    }
+    expect(redactSecret(`pre ${octal} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+    expect(redactSecret(`pre ${braced} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+    expect(redactSecret(`pre ${bracedUpper} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+    const encoded = base32Of(plain);
+    expect(redactSecret(`pre ${encoded} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+    expect(redactSecret(`pre ${encoded.toLowerCase()} post`, plain)).toBe(
+      `pre ${REDACTED_TOKEN} post`,
+    );
+  });
+});
+
+describe("redactSecret entities and punctuation", () => {
+  it("redacts named entities and entities that omit the semicolon", () => {
+    const named = special.replaceAll("+", "&plus;").replaceAll("/", "&sol;").replaceAll("=", "&equals;");
+    expect(redactSecret(`pre ${named} post`, special)).toBe(`pre ${REDACTED_TOKEN} post`);
+    const barePlus = "ironcage-plus&plus/end";
+    expect(redactSecret(`pre ${barePlus} post`, "ironcage-plus+/end")).toBe(
+      `pre ${REDACTED_TOKEN} post`,
+    );
+    const bareNumeric = special.replace("+", "&#43");
+    expect(redactSecret(`pre ${bareNumeric} post`, special)).toBe(`pre ${REDACTED_TOKEN} post`);
+    const quotedEntity = quoted.replace('"', "&quot;");
+    expect(redactSecret(`pre ${quotedEntity} post`, quoted)).toBe(`pre ${REDACTED_TOKEN} post`);
+  });
+
+  it("allows a short punctuation run or quote concatenation between characters", () => {
+    const mid = 8;
+    const left = plain.slice(0, mid);
+    const right = plain.slice(mid);
+    expect(redactSecret(`pre ${left},${right} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+    expect(redactSecret(`pre ${left}|${right} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+    expect(redactSecret(`pre ${left}...${right} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+    expect(redactSecret(`pre "${left}"+"${right}" post`, plain)).toBe(`pre "${REDACTED_TOKEN}" post`);
+    expect(redactSecret(`pre '${left}' '${right}' post`, plain)).toBe(`pre '${REDACTED_TOKEN}' post`);
+  });
+
+  it("does not redact across a long punctuation run or an interrupting letter", () => {
+    const mid = 8;
+    const left = plain.slice(0, mid);
+    const right = plain.slice(mid);
+    const tooMany = `${left}${",".repeat(5)}${right}`;
+    expect(redactSecret(tooMany, plain)).toBe(tooMany);
+    const interrupted = `${left}X${right}`;
+    expect(redactSecret(interrupted, plain)).toBe(interrupted);
+    const prose = "see iron, cage, review, test.";
+    expect(redactSecret(prose, plain)).toBe(prose);
+    const noise = "the quick brown fox jumps over the lazy dog 0123456789 ++++ %20";
+    expect(redactSecret(noise, plain)).toBe(noise);
+    expect(redactSecret(noise, special)).toBe(noise);
   });
 });
