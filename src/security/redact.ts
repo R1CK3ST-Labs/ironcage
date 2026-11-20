@@ -241,19 +241,53 @@ const isEndOfLine = (code: number): boolean =>
 
 const MAX_CONTROL_STRING = 4096;
 
-interface ScanBudget {
-  remaining: number;
+interface ControlIndex {
+  readonly nextTerm: Int32Array;
+  readonly nextBreak: Int32Array;
 }
+
+/**
+ * Nearest terminator and line break at or after each index. One backward
+ * pass, so each introducer can decide in constant time.
+ */
+const buildControlIndex = (text: string): ControlIndex => {
+  const length = text.length;
+  const nextTerm = new Int32Array(length + 1);
+  const nextBreak = new Int32Array(length + 1);
+  nextTerm[length] = length;
+  nextBreak[length] = length;
+  for (let index = length - 1; index >= 0; index -= 1) {
+    const termAfter = nextTerm[index + 1];
+    const breakAfter = nextBreak[index + 1];
+    nextTerm[index] = termAfter === undefined ? length : termAfter;
+    nextBreak[index] = breakAfter === undefined ? length : breakAfter;
+    const code = text.charCodeAt(index);
+    if (isEndOfLine(code)) {
+      nextBreak[index] = index;
+    }
+    if (
+      code === 0x07 ||
+      code === 0x9c ||
+      (code === 0x1b && index + 1 < length && text.charAt(index + 1) === "\\")
+    ) {
+      nextTerm[index] = index;
+    }
+  }
+  return { nextTerm, nextBreak };
+};
+
+const indexedAt = (values: Int32Array, index: number, fallback: number): number => {
+  const value = values[index];
+  return value === undefined ? fallback : value;
+};
 
 /**
  * OSC, DCS, APC, SOS, or PM. The whole string is removed only when ST
  * (`ESC \` or U+009C) or BEL closes it within 4 KB and no line break appears
- * first. Another introducer, any other ESC, or a line break ends the attempt
- * immediately and only the introducer is dropped. `budget` caps how many
- * payload bytes one normalize pass may inspect, so a run of introducers
- * stays linear.
+ * first. Inner ESC and introducers do not end the string. Otherwise only
+ * the introducer is dropped.
  */
-const controlStringLength = (text: string, index: number, budget: ScanBudget): number => {
+const controlStringLength = (text: string, index: number, indexMap: ControlIndex): number => {
   const first = text.charCodeAt(index);
   let introducer = 0;
   if (first === 0x1b && isStringIntroducer(text.charCodeAt(index + 1))) {
@@ -263,30 +297,21 @@ const controlStringLength = (text: string, index: number, budget: ScanBudget): n
   } else {
     return 0;
   }
-  const limit = Math.min(text.length, index + MAX_CONTROL_STRING);
-  let cursor = index + introducer;
-  while (cursor < limit) {
-    if (budget.remaining <= 0) {
-      return introducer;
-    }
-    budget.remaining -= 1;
-    const code = text.charCodeAt(cursor);
-    if (isEndOfLine(code) || isC1StringIntroducer(code)) {
-      return introducer;
-    }
-    if (code === 0x07 || code === 0x9c) {
-      return cursor - index + 1;
-    }
-    if (code === 0x1b) {
-      if (cursor + 1 < limit && text.charAt(cursor + 1) === "\\") {
-        budget.remaining -= 1;
-        return cursor - index + 2;
-      }
-      return introducer;
-    }
-    cursor += 1;
+  const payload = index + introducer;
+  const length = text.length;
+  const term = indexedAt(indexMap.nextTerm, payload, length);
+  if (term >= length) {
+    return introducer;
   }
-  return introducer;
+  const termEnd = text.charCodeAt(term) === 0x1b ? term + 2 : term + 1;
+  if (termEnd - index > MAX_CONTROL_STRING) {
+    return introducer;
+  }
+  const lineBreak = indexedAt(indexMap.nextBreak, payload, length);
+  if (lineBreak < termEnd) {
+    return introducer;
+  }
+  return termEnd - index;
 };
 
 /**
@@ -372,7 +397,7 @@ const normalizeForMatch = (
   const plain: string[] = [];
   const starts: number[] = [];
   const ends: number[] = [];
-  const budget: ScanBudget = { remaining: text.length };
+  const controlIndex = buildControlIndex(text);
   for (let index = 0; index < text.length; index += 1) {
     if (peelLetterIntroducer) {
       const peeled = letterIntroducerLength(text, index);
@@ -393,7 +418,7 @@ const normalizeForMatch = (
       index += ansi - 1;
       continue;
     }
-    const controlString = controlStringLength(text, index, budget);
+    const controlString = controlStringLength(text, index, controlIndex);
     if (controlString > 0) {
       index += controlString - 1;
       continue;

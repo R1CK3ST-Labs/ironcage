@@ -436,6 +436,20 @@ describe("redactSecret invisible characters and escapes", () => {
     );
   });
 
+  it("redacts a secret split by OSC sequences that contain an inner CSI", () => {
+    const separator = "\u001b]0;\u001b[0m\u0007";
+    const every = plain.split("").join(separator);
+    expect(redactSecret(`pre ${every} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+    let everyEight = "";
+    for (let index = 0; index < plain.length; index += 8) {
+      if (index > 0) {
+        everyEight += separator;
+      }
+      everyEight += plain.slice(index, index + 8);
+    }
+    expect(redactSecret(`pre ${everyEight} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+  });
+
   it("normalizes a megabyte of repeated introducers quickly", () => {
     const esc = "\u001b]".repeat(500_000);
     const c1 = "\u009d".repeat(1_000_000);
