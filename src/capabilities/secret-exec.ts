@@ -15,8 +15,9 @@ export const SECRET_KILL_GRACE_MS = 200;
  * early close (EPIPE, EOF, ECONNRESET, ERR_STREAM_DESTROYED) are ignored and
  * the exit status is still the result. Any other stdin error stops the
  * command and fails closed. A stop sends SIGTERM, then SIGKILL if the
- * command has not exited. Stdout and stderr errors are discarded. Stdin and
- * stdout are not logged.
+ * command has not exited. The escalation timer does not keep the process
+ * alive, and it is cleared on exit. Stdout and stderr errors are discarded.
+ * Stdin and stdout are not logged.
  */
 export class SecretExecError extends Data.TaggedError("SecretExecError")<{
   readonly code: "spawn-failed" | "timeout" | "too-large";
@@ -173,6 +174,7 @@ const captureSecretProcess = (
           child.kill("SIGKILL");
         }
       }, SECRET_KILL_GRACE_MS);
+      killTimer.unref();
     };
     const fail = (error: SecretExecError): void => {
       if (settled) {
