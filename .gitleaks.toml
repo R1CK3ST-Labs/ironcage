@@ -7,5 +7,5 @@ useDefault = true
 description = "Non-production fixtures. A new secret still fails the scan."
 # ClassifiedBox sample in src/example.ts. The string is a fixture, not a credential.
 regexes = ['''sec_tok_84920491''']
-# 998a1d1 documented fake API keys in agent instructions. Those lines were removed later.
-commits = ["998a1d1395fb142acac1243159101451f25a748d"]
+# c71a17a documented fake API keys in agent instructions. Those lines were removed later.
+commits = ["c71a17aa980304921881548b412ec037504256a1"]
