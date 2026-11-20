@@ -416,6 +416,29 @@ describe("redactSecret invisible characters and escapes", () => {
     );
   });
 
+  it("strips generic ESC sequences and control strings through the end of the line", () => {
+    const left = plain.slice(0, 4);
+    const right = plain.slice(4);
+    expect(redactSecret(`pre ${left}\u001b(B${right} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+    expect(redactSecret(`pre ${left}\u001b)0${right} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+    const payload = "x".repeat(200);
+    expect(payload.length).toBeGreaterThan(128);
+    const introducers = ["\u001b]", "\u001bP", "\u001b_", "\u001bX", "\u001b^", "\u009d", "\u0090", "\u009f", "\u0098", "\u009e"];
+    for (const introducer of introducers) {
+      const wrapped = `pre ${left}${introducer}${payload}\u0007${right} post`;
+      expect(redactSecret(wrapped, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+    }
+    expect(redactSecret(`pre ${left}\u001b]${payload}\u001b\\${right} post`, plain)).toBe(
+      `pre ${REDACTED_TOKEN} post`,
+    );
+    expect(redactSecret(`pre ${left}\u001bP${payload}\u009c${right} post`, plain)).toBe(
+      `pre ${REDACTED_TOKEN} post`,
+    );
+    expect(redactSecret(`pre ${left}\u001b^${payload}\n${right} post`, plain)).toBe(
+      `pre ${REDACTED_TOKEN} post`,
+    );
+  });
+
   it("strips OSC sequences terminated by BEL or ST and keeps the surrounding text", () => {
     const bel = `\u001b]0;title\u0007`;
     const st = `\u001b]0;title\u001b\\`;

@@ -230,26 +230,72 @@ const letterIntroducerLength = (text: string, index: number): number => {
   return 0;
 };
 
-const MAX_OSC = 128;
+const isStringIntroducer = (code: number): boolean =>
+  code === 0x5d || code === 0x50 || code === 0x5f || code === 0x58 || code === 0x5e;
+
+const isC1StringIntroducer = (code: number): boolean =>
+  code === 0x9d || code === 0x90 || code === 0x9f || code === 0x98 || code === 0x9e;
+
+const isEndOfLine = (code: number): boolean =>
+  code === 0x0a || code === 0x0d || code === 0x85 || code === 0x2028 || code === 0x2029;
 
 /**
- * OSC length (`ESC ] ... BEL` or `ESC ] ... ESC \`), or 0 when the sequence
- * is not terminated inside the bound. An unterminated sequence is left intact
- * so the rest of the text is not swallowed.
+ * OSC, DCS, APC, SOS, or PM, in ESC or C1 form, through ST, BEL, or the end
+ * of the line. The line break itself is not consumed. One forward scan.
  */
-const oscLength = (text: string, index: number): number => {
-  if (text.charCodeAt(index) !== 0x1b || text.charAt(index + 1) !== "]") {
+const controlStringLength = (text: string, index: number): number => {
+  const first = text.charCodeAt(index);
+  let cursor = 0;
+  if (first === 0x1b && isStringIntroducer(text.charCodeAt(index + 1))) {
+    cursor = index + 2;
+  } else if (isC1StringIntroducer(first)) {
+    cursor = index + 1;
+  } else {
     return 0;
   }
-  const limit = Math.min(text.length, index + MAX_OSC);
-  for (let cursor = index + 2; cursor < limit; cursor += 1) {
+  while (cursor < text.length) {
     const code = text.charCodeAt(cursor);
-    if (code === 0x07) {
+    if (isEndOfLine(code)) {
+      return cursor - index;
+    }
+    if (code === 0x07 || code === 0x9c) {
       return cursor - index + 1;
     }
     if (code === 0x1b && cursor + 1 < text.length && text.charAt(cursor + 1) === "\\") {
       return cursor - index + 2;
     }
+    cursor += 1;
+  }
+  return cursor - index;
+};
+
+/**
+ * ESC, one or more intermediate bytes 0x20–0x2F, then one final byte 0x30–0x7E.
+ * Covers `ESC ( B` and the other character-set designations. 0 otherwise.
+ */
+const genericEscLength = (text: string, index: number): number => {
+  if (text.charCodeAt(index) !== 0x1b) {
+    return 0;
+  }
+  let cursor = index + 1;
+  if (cursor >= text.length) {
+    return 0;
+  }
+  const firstIntermediate = text.charCodeAt(cursor);
+  if (firstIntermediate < 0x20 || firstIntermediate > 0x2f) {
+    return 0;
+  }
+  cursor += 1;
+  while (cursor < text.length) {
+    const code = text.charCodeAt(cursor);
+    if (code >= 0x20 && code <= 0x2f) {
+      cursor += 1;
+      continue;
+    }
+    if (code >= 0x30 && code <= 0x7e) {
+      return cursor - index + 1;
+    }
+    return 0;
   }
   return 0;
 };
@@ -290,14 +336,19 @@ const c1CsiLength = (text: string, index: number): number => {
 /**
  * Copy used only for matching. Default-ignorable, format, non-line-break
  * control, and non-U+0020 separator characters are removed, along with
- * ordinary spaces, ANSI CSI, C1 CSI, and bounded OSC sequences. A lone ESC
- * is removed when it does not start one of those sequences. When
- * `peelLetterIntroducer` is set, ESC[ or U+009B directly before a letter
- * drops only that introducer so the letter stays in the match text. The map
- * points back at the original span, including the characters that were
- * skipped between the first and last kept character.
+ * ordinary spaces, ANSI CSI, C1 CSI, and OSC/DCS/APC/SOS/PM strings through
+ * ST, BEL, or the end of the line. A lone ESC is removed when it does not
+ * start one of those sequences. `peelLetterIntroducer` drops only ESC[ or
+ * U+009B directly before a letter. `genericEsc` also drops `ESC` plus
+ * intermediate bytes and one final byte. The map points back at the original
+ * span, including the characters skipped between the first and last kept
+ * character.
  */
-const normalizeForMatch = (text: string, peelLetterIntroducer = false): DecodedText => {
+const normalizeForMatch = (
+  text: string,
+  peelLetterIntroducer = false,
+  genericEsc = false,
+): DecodedText => {
   const plain: string[] = [];
   const starts: number[] = [];
   const ends: number[] = [];
@@ -309,14 +360,21 @@ const normalizeForMatch = (text: string, peelLetterIntroducer = false): DecodedT
         continue;
       }
     }
+    if (genericEsc) {
+      const generic = genericEscLength(text, index);
+      if (generic > 0) {
+        index += generic - 1;
+        continue;
+      }
+    }
     const ansi = ansiLength(text, index);
     if (ansi > 0) {
       index += ansi - 1;
       continue;
     }
-    const osc = oscLength(text, index);
-    if (osc > 0) {
-      index += osc - 1;
+    const controlString = controlStringLength(text, index);
+    if (controlString > 0) {
+      index += controlString - 1;
       continue;
     }
     const c1 = c1CsiLength(text, index);
@@ -1114,12 +1172,14 @@ const matchViews = (normalized: DecodedText): readonly DecodedText[] => {
 const redactNormalized = (text: string, value: string): string => {
   const normalized = normalizeForMatch(text);
   const peeled = normalizeForMatch(text, true);
+  const generic = normalizeForMatch(text, false, true);
   const needles = [...fullNeedles(value), ...partialFragments(value)];
   const spans: Span[] = [];
   const views = matchViews(normalized);
   for (const needle of needles) {
     pushSeparatorSpans(spans, normalized, needle);
     pushSeparatorSpans(spans, peeled, needle);
+    pushSeparatorSpans(spans, generic, needle);
     for (const view of views) {
       if (view === normalized) {
         continue;
@@ -1140,7 +1200,8 @@ const redactNormalized = (text: string, value: string): string => {
  * url-safe form, the three 3-byte alignments, and the Basic-auth prefixes
  * `:` and `user:`. Matching ignores default-ignorable, format, and
  * non-line-break control characters, whitespace, ANSI CSI, C1 CSI, a lone
- * ESC, and bounded OSC sequences, so a PEM or MIME wrap is removed as one
+ * ESC, generic ESC sequences, and OSC/DCS/APC/SOS/PM strings through the
+ * end of the line, so a PEM or MIME wrap is removed as one
  * span of the original text. Up to four punctuation characters may sit
  * between kept characters. A head or tail of 16 characters, and of half the
  * value when that is longer, is removed when the value is at least 24
