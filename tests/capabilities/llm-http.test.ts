@@ -21,7 +21,7 @@ import {
   SecretExecError,
 } from "../../src/capabilities/secret-exec.js";
 import { AuditLog, Clock, makeMemoryAuditLog } from "../../src/security/audit.js";
-import { ClassifiedToken } from "../../src/security/pii.js";
+import { ClassifiedToken, redactSealedText } from "../../src/security/pii.js";
 import { REDACTED_TOKEN } from "../../src/security/redact.js";
 
 const sampleCredential = "ironcage-review-test-key";
@@ -140,6 +140,31 @@ describe("capabilities/llm-http redaction and custom auth", () => {
     expect(details.includes(echoed)).toBe(false);
     expect(details.includes(encoded)).toBe(false);
     expect(details.includes(encoded64)).toBe(false);
+  });
+
+  it("redacts a sealed value when declassify fails before the request", async () => {
+    const echoed = "ironcage-plus+slash/pad=end";
+    const sealed = ClassifiedToken.parse(echoed);
+    const hex = Buffer.from(echoed, "utf8").toString("hex");
+    const redacted = redactSealedText(sealed, `see ${echoed} ${hex}`);
+    expect(redacted.includes(echoed)).toBe(false);
+    expect(redacted.includes(hex)).toBe(false);
+
+    const audit = makeMemoryAuditLog();
+    const layer = Layer.mergeAll(
+      Layer.succeed(HttpTransport, {
+        request: () => Effect.succeed({ status: 200, body: "ok" }),
+      }),
+      Layer.succeed(AuditLog, audit),
+      Layer.succeed(Clock, { nowIso: () => echoed }),
+    );
+    const exit = await Effect.runPromiseExit(
+      executeAuthorizedHttp(sealed, sampleCall).pipe(Effect.provide(layer)),
+    );
+    const details = failureDetails(exit);
+    expect(details.includes(echoed)).toBe(false);
+    expect(details.includes("classified value")).toBe(true);
+    expect(await Effect.runPromise(audit.read())).toHaveLength(0);
   });
 
   it("redacts secrets from HttpTransportError and fails closed on forged tokens", async () => {

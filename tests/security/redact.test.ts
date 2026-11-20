@@ -117,16 +117,19 @@ describe("redactSecret encodings", () => {
 });
 
 describe("redactSecret splits and partials", () => {
-  it("redacts one inserted break and keeps a break that is too close to the edge", () => {
-    for (const separator of ["\n", "\r\n", " ", "\t", "...", "\\n"]) {
-      expect(redactSecret(splitAt(plain, 10, separator), plain)).toBe(REDACTED_TOKEN);
+  it("redacts whitespace breaks, including a lone CR and more than one newline", () => {
+    for (const separator of ["\n", "\r\n", "\r", " ", "\t", "...", "\\n"]) {
+      expect(redactSecret(`pre ${splitAt(plain, 10, separator)} post`, plain)).toBe(
+        `pre ${REDACTED_TOKEN} post`,
+      );
     }
-    const edge = splitAt(plain, 7, "\n");
-    expect(redactSecret(edge, plain)).toBe(edge);
+    expect(redactSecret(`pre ${splitAt(plain, 7, "\n")} post`, plain)).toBe(
+      `pre ${REDACTED_TOKEN} post`,
+    );
     const comma = splitAt(plain, 10, ",");
     expect(redactSecret(comma, plain)).toBe(comma);
     const twice = `${plain.slice(0, 7)}\n${plain.slice(7, 14)}\n${plain.slice(14)}`;
-    expect(redactSecret(twice, plain)).toBe(twice);
+    expect(redactSecret(`pre ${twice} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
   });
 
   it("redacts a wrapped URL encoding, JSON escape, and base64 blob", () => {
@@ -172,5 +175,170 @@ describe("redactSecret floors", () => {
     const noise = "the quick brown fox jumps over the lazy dog 0123456789 ++++ %20";
     expect(redactSecret(noise, mixed)).toBe(noise);
     expect(redactSecret(noise, special)).toBe(noise);
+  });
+});
+
+const bytesOf = (value: string): Buffer => Buffer.from(value, "utf8");
+
+const hexOf = (value: string, upper: boolean): string => {
+  const hex = bytesOf(value).toString("hex");
+  return upper ? hex.toUpperCase() : hex;
+};
+
+const slashHex = (value: string, upper: boolean): string => {
+  const bytes = bytesOf(value);
+  let out = "";
+  for (const byte of bytes) {
+    const hex = byte.toString(16).padStart(2, "0");
+    out += `\\x${upper ? hex.toUpperCase() : hex}`;
+  }
+  return out;
+};
+
+const wrapColumns = (encoded: string, columns: number, separator: string): string => {
+  const parts: string[] = [];
+  for (let index = 0; index < encoded.length; index += columns) {
+    parts.push(encoded.slice(index, index + columns));
+  }
+  return parts.join(separator);
+};
+
+const stableWindow = (value: string, offset: number): string => {
+  const prefix = Buffer.alloc(offset);
+  const encoded = Buffer.concat([prefix, bytesOf(value)])
+    .toString("base64")
+    .replace(/=+$/, "");
+  const dropHead = offset === 1 ? 2 : offset === 2 ? 3 : 0;
+  const dropTail = (offset + bytesOf(value).length) % 3 === 0 ? 0 : 1;
+  const body = encoded.slice(dropHead);
+  return dropTail === 0 ? body : body.slice(0, Math.max(0, body.length - dropTail));
+};
+
+const wide = "iron-cage-7f3a9c".repeat(8);
+
+describe("redactSecret hex, base64 alignment, and wrapped encodings", () => {
+  it("redacts hex and \\xNN escapes in both cases", () => {
+    for (const upper of [false, true]) {
+      const hex = hexOf(plain, upper);
+      const escaped = slashHex(plain, upper);
+      expect(redactSecret(`pre ${hex} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+      expect(redactSecret(`pre ${escaped} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+      const splitHex = `${hex.slice(0, 8)}\n${hex.slice(8)}`;
+      expect(redactSecret(splitHex, plain).includes(hex.slice(0, 8))).toBe(false);
+    }
+  });
+
+  it("redacts base64 alignments, Basic-auth prefixes, and base64url", () => {
+    const encoded = bytesOf(plain).toString("base64");
+    const url = encoded.replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+    expect(redactSecret(`pre ${encoded} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+    expect(redactSecret(`pre ${url} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+
+    const colon = Buffer.from(`:${plain}`, "utf8").toString("base64");
+    const user = Buffer.from(`user:${plain}`, "utf8").toString("base64");
+    expect(colon.includes(plain)).toBe(false);
+    expect(redactSecret(`pre ${colon} post`, plain).includes(colon)).toBe(false);
+    expect(redactSecret(`pre ${user} post`, plain).includes(user)).toBe(false);
+    const userUrl = user.replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+    expect(redactSecret(userUrl, plain).includes(userUrl)).toBe(false);
+
+    for (const offset of [0, 1, 2]) {
+      const prefixed = Buffer.concat([Buffer.alloc(offset, 0x61), bytesOf(plain)]).toString("base64");
+      const window = stableWindow(plain, offset);
+      expect(prefixed.includes(window)).toBe(true);
+      expect(redactSecret(prefixed, plain).includes(window)).toBe(false);
+    }
+  });
+
+  it("redacts PEM and MIME wraps, including two or more newlines, CRLF, and lone CR", () => {
+    const encoded = bytesOf(wide).toString("base64");
+    expect(encoded.length).toBeGreaterThan(76 * 2);
+    for (const separator of ["\n", "\r\n", "\r"]) {
+      for (const columns of [64, 76]) {
+        const wrapped = wrapColumns(encoded, columns, separator);
+        expect(wrapped.split(separator).length).toBeGreaterThanOrEqual(3);
+        const redacted = redactSecret(`pre ${wrapped} post`, wide);
+        expect(redacted.includes(encoded.slice(0, 24))).toBe(false);
+        expect(redacted.startsWith("pre ")).toBe(true);
+        expect(redacted.endsWith(" post")).toBe(true);
+      }
+    }
+    const basic = Buffer.from(`user:${wide}`, "utf8").toString("base64");
+    const wrappedBasic = wrapColumns(basic, 76, "\n");
+    expect(wrappedBasic.split("\n").length).toBeGreaterThanOrEqual(3);
+    expect(redactSecret(wrappedBasic, wide).includes(basic.slice(0, 24))).toBe(false);
+  });
+
+  it("redacts a value hidden by zero-width characters or ANSI codes", () => {
+    const hidden = plain.split("").join("\u200b");
+    expect(redactSecret(`pre ${hidden} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+    const ansi = `${plain.slice(0, 4)}\u001b[31m${plain.slice(4)}`;
+    expect(redactSecret(`pre ${ansi} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+    const feff = `\ufeff${plain.slice(0, 6)}\u2060${plain.slice(6)}`;
+    expect(redactSecret(feff, plain).includes(plain)).toBe(false);
+  });
+
+  it("redacts double-escaped JSON and HTML numeric entities", () => {
+    const once = jsonEscape(quoted);
+    const twice = jsonEscape(once);
+    expect(twice.includes("\\\\")).toBe(true);
+    expect(redactSecret(`pre ${twice} post`, quoted)).toBe(`pre ${REDACTED_TOKEN} post`);
+
+    let decimal = "";
+    let hex = "";
+    let hexUpper = "";
+    for (let index = 0; index < plain.length; index += 1) {
+      const code = plain.charCodeAt(index);
+      decimal += `&#${String(code)};`;
+      hex += `&#x${code.toString(16)};`;
+      hexUpper += `&#X${code.toString(16).toUpperCase()};`;
+    }
+    expect(redactSecret(`pre ${decimal} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+    expect(redactSecret(`pre ${hex} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+    expect(redactSecret(`pre ${hexUpper} post`, plain)).toBe(`pre ${REDACTED_TOKEN} post`);
+  });
+
+  it("redacts a 16-character prefix when a longer fragment is also present", () => {
+    const long = `${mixed}Qm7nK2pL9xR4vW8yT3`;
+    const prefix = long.slice(0, 16);
+    const tail = long.slice(long.length - Math.floor(long.length / 2));
+    expect(prefix.length).toBe(16);
+    expect(tail.length).toBeGreaterThan(16);
+    expect(tail.startsWith(prefix)).toBe(false);
+    const redacted = redactSecret(`pre ${prefix} mid ${tail} post`, long);
+    expect(redacted.includes(prefix)).toBe(false);
+    expect(redacted.includes(tail)).toBe(false);
+  });
+
+  it("redacts hex of a value longer than 512 characters", () => {
+    const long = "iron-cage-7f3a9c".repeat(33);
+    expect(long.length).toBeGreaterThan(512);
+    const hex = hexOf(long, false);
+    const upper = hexOf(long, true);
+    expect(redactSecret(`pre ${hex} post`, long).includes(hex)).toBe(false);
+    expect(redactSecret(`pre ${upper} post`, long).includes(upper)).toBe(false);
+  });
+
+  it("redacts hex inside a serialized findings explanation", () => {
+    const hex = hexOf(plain, false);
+    const report = JSON.stringify(
+      {
+        findings: [
+          {
+            severity: "info",
+            file: "src/a.ts",
+            line: 1,
+            rule: "demo-rule",
+            explanation: `echo ${hex} and ${hexOf(plain, true)}`,
+          },
+        ],
+      },
+      null,
+      2,
+    );
+    const printed = redactSecret(report, plain);
+    expect(printed.includes(hex)).toBe(false);
+    expect(printed.includes(hexOf(plain, true))).toBe(false);
+    expect(printed.includes(plain)).toBe(false);
   });
 });

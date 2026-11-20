@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { z } from "zod";
 import { Logger } from "../capabilities/logger.js";
+import { redactSecret } from "./redact.js";
 import {
   AuditError,
   AuditLog,
@@ -15,8 +16,10 @@ import {
  * The plaintext lives in a module-private WeakMap. The object itself only
  * exposes redacted `toJSON`, `toString`, `valueOf`, and Node inspect hooks.
  * A non-enumerable `__classifiedValue` getter returns the redacted label so
- * property access cannot reveal the plaintext. `declassify` is the only
- * reader, and it writes an audit entry that does not contain the value.
+ * property access cannot reveal the plaintext. `declassify` returns the
+ * plaintext and writes an audit entry that does not contain the value.
+ * `redactSealedText` is the other reader: it passes the plaintext only to
+ * `redactSecret` and does not return it.
  */
 export interface ClassifiedBox<Tag extends string> {
   readonly _tag: Tag;
@@ -184,6 +187,18 @@ const entryLeaks = (entry: DeclassifyAuditEntry, secret: string): boolean =>
  * The entry records who (`actor`), why (`purpose`), and when (`Clock`).
  * It is refused when any recorded field would contain the value.
  */
+/**
+ * Remove a sealed value from `text` when a failure happens before the
+ * plaintext can be returned. An unsealed box is left unchanged.
+ */
+export const redactSealedText = (box: ClassifiedPII, text: string): string => {
+  const secret = sealedValues.get(box);
+  if (secret === undefined || secret.length === 0) {
+    return text;
+  }
+  return redactSecret(text, secret);
+};
+
 export const declassify = (
   box: ClassifiedPII,
   audit: DeclassifyAudit,

@@ -7,8 +7,11 @@ export const REDACTED_TOKEN = "[REDACTED_ClassifiedToken]";
  */
 const MIN_DERIVED = 8;
 
-/** Matches the credential length cap. Longer values stay on the exact-copy path. */
-const MAX_EXPANDED = 512;
+/**
+ * Derived encodings are still built past the 512-character credential cap.
+ * Above this, only the exact value is removed.
+ */
+const MAX_EXPANDED = 8192;
 
 /** Both sides of an inserted break must be at least this long. */
 const MIN_GAP_PART = 8;
@@ -27,26 +30,47 @@ const MIN_PARTIAL_DISTINCT = 13;
 
 const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/** Breaks a log line or a JSON string is likely to insert once. */
-const GAP_SEPARATORS: readonly string[] = ["...", "\r\n", "\\n", "\n", "\t", " "];
+/** Breaks a log line or a JSON string is likely to insert. Longer breaks are tried first. */
+const GAP_SEPARATORS: readonly string[] = ["...", "\r\n", "\\n", "\n", "\r", "\t", " "];
 
 interface DecodedText {
   readonly plain: string;
+  readonly rawStart: (plainIndex: number) => number;
   readonly rawEnd: (plainIndex: number) => number;
+}
+
+interface Span {
+  readonly start: number;
+  readonly end: number;
 }
 
 const identityDecoded = (text: string): DecodedText => ({
   plain: text,
+  rawStart: (plainIndex: number) => plainIndex,
   rawEnd: (plainIndex: number) => plainIndex + 1,
 });
 
 const finishDecode = (
   text: string,
   plain: readonly string[],
+  starts: readonly number[],
   ends: readonly number[],
 ): DecodedText => ({
   plain: plain.join(""),
+  rawStart: (plainIndex: number) => starts[plainIndex] ?? 0,
   rawEnd: (plainIndex: number) => ends[plainIndex] ?? text.length,
+});
+
+const composeDecoded = (outer: DecodedText, inner: DecodedText): DecodedText => ({
+  plain: inner.plain,
+  rawStart: (plainIndex: number) => outer.rawStart(inner.rawStart(plainIndex)),
+  rawEnd: (plainIndex: number) => {
+    const innerEnd = inner.rawEnd(plainIndex);
+    if (innerEnd <= 0) {
+      return outer.rawStart(0);
+    }
+    return outer.rawEnd(innerEnd - 1);
+  },
 });
 
 const hexDigit = (char: string): number | null => {
@@ -107,11 +131,13 @@ const decodeJsonEscapes = (text: string): DecodedText => {
     return identityDecoded(text);
   }
   const plain: string[] = [];
+  const starts: number[] = [];
   const ends: number[] = [];
   for (let index = 0; index < text.length; index += 1) {
     const current = text.charAt(index);
     if (current !== "\\") {
       plain.push(current);
+      starts.push(index);
       ends.push(index + 1);
       continue;
     }
@@ -119,6 +145,7 @@ const decodeJsonEscapes = (text: string): DecodedText => {
     const hex = next === "u" ? readHex(text, index + 2, 4) : null;
     if (hex !== null) {
       plain.push(String.fromCharCode(hex));
+      starts.push(index);
       ends.push(index + 6);
       index += 5;
       continue;
@@ -126,14 +153,16 @@ const decodeJsonEscapes = (text: string): DecodedText => {
     const short = shortUnescape(next);
     if (short !== null) {
       plain.push(short);
+      starts.push(index);
       ends.push(index + 2);
       index += 1;
       continue;
     }
     plain.push(current);
+    starts.push(index);
     ends.push(index + 1);
   }
-  return finishDecode(text, plain, ends);
+  return finishDecode(text, plain, starts, ends);
 };
 
 /** Decode ASCII `%HH`. Bytes at or above 128 stay so UTF-8 sequences are not split. */
@@ -142,6 +171,7 @@ const decodePercent = (text: string): DecodedText => {
     return identityDecoded(text);
   }
   const plain: string[] = [];
+  const starts: number[] = [];
   const ends: number[] = [];
   for (let index = 0; index < text.length; index += 1) {
     const current = text.charAt(index);
@@ -149,15 +179,141 @@ const decodePercent = (text: string): DecodedText => {
       const byte = readHex(text, index + 1, 2);
       if (byte !== null && byte < 128) {
         plain.push(String.fromCharCode(byte));
+        starts.push(index);
         ends.push(index + 3);
         index += 2;
         continue;
       }
     }
     plain.push(current);
+    starts.push(index);
     ends.push(index + 1);
   }
-  return finishDecode(text, plain, ends);
+  return finishDecode(text, plain, starts, ends);
+};
+
+const isZeroWidth = (code: number): boolean =>
+  (code >= 0x200b && code <= 0x200d) || code === 0x2060 || code === 0xfeff;
+
+const isStripWhitespace = (code: number): boolean =>
+  code === 0x09 ||
+  code === 0x0a ||
+  code === 0x0b ||
+  code === 0x0c ||
+  code === 0x0d ||
+  code === 0x20 ||
+  code === 0xa0 ||
+  code === 0x2028 ||
+  code === 0x2029 ||
+  code === 0x205f ||
+  code === 0x3000 ||
+  (code >= 0x2000 && code <= 0x200a);
+
+/** CSI color/style sequence length, or 0 when the bytes are not an ANSI code. */
+const ansiLength = (text: string, index: number): number => {
+  if (text.charCodeAt(index) !== 0x1b || text.charAt(index + 1) !== "[") {
+    return 0;
+  }
+  const limit = Math.min(text.length, index + 32);
+  for (let cursor = index + 2; cursor < limit; cursor += 1) {
+    const code = text.charCodeAt(cursor);
+    if (code >= 0x40 && code <= 0x7e) {
+      return cursor - index + 1;
+    }
+    if (code < 0x20 || code > 0x3f) {
+      return 0;
+    }
+  }
+  return 0;
+};
+
+/**
+ * Copy used only for matching. Zero-width characters, whitespace, and ANSI
+ * codes are removed so a wrapped or split encoding still lines up. The map
+ * points back at the original span, including the characters that were skipped
+ * between the first and last kept character.
+ */
+const normalizeForMatch = (text: string): DecodedText => {
+  const plain: string[] = [];
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (let index = 0; index < text.length; index += 1) {
+    const ansi = ansiLength(text, index);
+    if (ansi > 0) {
+      index += ansi - 1;
+      continue;
+    }
+    const code = text.charCodeAt(index);
+    if (isZeroWidth(code) || isStripWhitespace(code)) {
+      continue;
+    }
+    plain.push(text.charAt(index));
+    starts.push(index);
+    ends.push(index + 1);
+  }
+  return finishDecode(text, plain, starts, ends);
+};
+
+interface HtmlEntity {
+  readonly char: string;
+  readonly end: number;
+}
+
+const readHtmlEntity = (text: string, index: number): HtmlEntity | null => {
+  if (text.charAt(index) !== "&" || text.charAt(index + 1) !== "#") {
+    return null;
+  }
+  let cursor = index + 2;
+  let hex = false;
+  const marker = text.charAt(cursor);
+  if (marker === "x" || marker === "X") {
+    hex = true;
+    cursor += 1;
+  }
+  const digitsStart = cursor;
+  const maxDigits = hex ? 6 : 7;
+  while (cursor < text.length && cursor - digitsStart < maxDigits) {
+    const digit = hex ? hexDigit(text.charAt(cursor)) : null;
+    const decimal = text.charCodeAt(cursor);
+    const isDecimal = decimal >= 48 && decimal <= 57;
+    if (hex ? digit === null : !isDecimal) {
+      break;
+    }
+    cursor += 1;
+  }
+  if (cursor === digitsStart || text.charAt(cursor) !== ";") {
+    return null;
+  }
+  const digits = text.slice(digitsStart, cursor);
+  const code = hex ? readHex(digits, 0, digits.length) : Number(digits);
+  if (code === null || !Number.isInteger(code) || code < 0 || code > 0xffff) {
+    return null;
+  }
+  return { char: String.fromCharCode(code), end: cursor + 1 };
+};
+
+/** Decode `&#NN;` and `&#xNN;`. Other text is left in place. */
+const decodeHtmlEntities = (text: string): DecodedText => {
+  if (!text.includes("&#")) {
+    return identityDecoded(text);
+  }
+  const plain: string[] = [];
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (let index = 0; index < text.length; index += 1) {
+    const entity = text.charAt(index) === "&" ? readHtmlEntity(text, index) : null;
+    if (entity !== null) {
+      plain.push(entity.char);
+      starts.push(index);
+      ends.push(entity.end);
+      index = entity.end - 1;
+      continue;
+    }
+    plain.push(text.charAt(index));
+    starts.push(index);
+    ends.push(index + 1);
+  }
+  return finishDecode(text, plain, starts, ends);
 };
 
 const isAsciiPrintable = (value: string): boolean => {
@@ -330,8 +486,8 @@ const addJsonForms = (seen: Set<string>, value: string): void => {
   addDerived(seen, encodeURIComponent(json));
 };
 
-const addBase64Forms = (seen: Set<string>, value: string): void => {
-  const encoded = base64Encode(value);
+const addBase64Value = (seen: Set<string>, text: string): void => {
+  const encoded = base64Encode(text);
   addDerived(seen, encoded);
   addDerived(seen, base64Url(encoded));
   addDerived(seen, encoded.replaceAll("=", ""));
@@ -342,6 +498,78 @@ const addBase64Forms = (seen: Set<string>, value: string): void => {
   }
 };
 
+const addBase64Forms = (seen: Set<string>, value: string): void => {
+  addBase64Value(seen, value);
+  addBase64Value(seen, `:${value}`);
+  addBase64Value(seen, `user:${value}`);
+};
+
+const stableBase64 = (value: string, offset: number): string => {
+  const prefix = offset === 1 ? "\u0000" : offset === 2 ? "\u0000\u0000" : "";
+  const encoded = base64Encode(`${prefix}${value}`).replace(/=+$/, "");
+  const dropHead = offset === 1 ? 2 : offset === 2 ? 3 : 0;
+  const total = utf8Bytes(prefix).length + utf8Bytes(value).length;
+  const dropTail = total % 3 === 0 ? 0 : 1;
+  const body = encoded.slice(dropHead);
+  if (dropTail === 0) {
+    return body;
+  }
+  return body.slice(0, Math.max(0, body.length - dropTail));
+};
+
+const addAlignmentForms = (seen: Set<string>, value: string): void => {
+  addDerived(seen, stableBase64(value, 0));
+  addDerived(seen, stableBase64(value, 1));
+  addDerived(seen, stableBase64(value, 2));
+};
+
+const addHexForms = (seen: Set<string>, value: string): void => {
+  const bytes = utf8Bytes(value);
+  let lower = "";
+  let upper = "";
+  let slashLower = "";
+  let slashUpper = "";
+  for (const byte of bytes) {
+    const hex = byte.toString(16).padStart(2, "0");
+    const upperHex = hex.toUpperCase();
+    lower += hex;
+    upper += upperHex;
+    slashLower += `\\x${hex}`;
+    slashUpper += `\\x${upperHex}`;
+  }
+  addDerived(seen, lower);
+  addDerived(seen, upper);
+  addDerived(seen, slashLower);
+  addDerived(seen, slashUpper);
+};
+
+const addHtmlForms = (seen: Set<string>, value: string): void => {
+  let decimal = "";
+  let hexLower = "";
+  let hexUpper = "";
+  let hexLowerMark = "";
+  let hexUpperMark = "";
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    const lower = code.toString(16);
+    const upper = lower.toUpperCase();
+    decimal += `&#${String(code)};`;
+    hexLower += `&#x${lower};`;
+    hexUpper += `&#x${upper};`;
+    hexLowerMark += `&#X${lower};`;
+    hexUpperMark += `&#X${upper};`;
+  }
+  addDerived(seen, decimal);
+  addDerived(seen, hexLower);
+  addDerived(seen, hexUpper);
+  addDerived(seen, hexLowerMark);
+  addDerived(seen, hexUpperMark);
+};
+
+const addDoubleJson = (seen: Set<string>, value: string): void => {
+  addDerived(seen, jsonContent(jsonContent(value)));
+};
+
 const fullNeedles = (value: string): readonly string[] => {
   const seen = new Set<string>([value]);
   if (value.length < MIN_DERIVED || value.length > MAX_EXPANDED) {
@@ -349,7 +577,11 @@ const fullNeedles = (value: string): readonly string[] => {
   }
   addUrlForms(seen, value);
   addJsonForms(seen, value);
+  addDoubleJson(seen, value);
   addBase64Forms(seen, value);
+  addAlignmentForms(seen, value);
+  addHexForms(seen, value);
+  addHtmlForms(seen, value);
   return [...seen];
 };
 
@@ -390,7 +622,7 @@ const redactPlainMatches = (text: string, decoded: DecodedText, needle: string):
     if (found === -1) {
       break;
     }
-    const start = found === 0 ? 0 : decoded.rawEnd(found - 1);
+    const start = decoded.rawStart(found);
     const end = decoded.rawEnd(found + needle.length - 1);
     if (start < rawCursor || end < start) {
       plainCursor = found + 1;
@@ -425,7 +657,7 @@ const redactPlainGaps = (text: string, decoded: DecodedText, value: string): str
       plainCursor = found + 1;
       continue;
     }
-    const start = found === 0 ? 0 : decoded.rawEnd(found - 1);
+    const start = decoded.rawStart(found);
     const end = decoded.rawEnd(plainEnd - 1);
     if (start < rawCursor || end < start) {
       plainCursor = found + 1;
@@ -476,44 +708,119 @@ const partialFragments = (value: string): readonly string[] => {
   if (value.length < MIN_PARTIAL_SECRET || !isAsciiPrintable(value)) {
     return [];
   }
-  const fragmentLength = Math.max(MIN_PARTIAL, Math.floor(value.length / 2));
-  if (fragmentLength >= value.length) {
-    return [];
+  const lengths = [MIN_PARTIAL];
+  const half = Math.floor(value.length / 2);
+  if (half > MIN_PARTIAL && half < value.length) {
+    lengths.push(half);
   }
-  const head = value.slice(0, fragmentLength);
-  const tail = value.slice(value.length - fragmentLength);
+  const seen = new Set<string>();
   const fragments: string[] = [];
-  if (isUsefulFragment(head)) {
-    fragments.push(head);
-  }
-  if (tail !== head && isUsefulFragment(tail)) {
-    fragments.push(tail);
+  for (const fragmentLength of lengths) {
+    if (fragmentLength >= value.length) {
+      continue;
+    }
+    const head = value.slice(0, fragmentLength);
+    const tail = value.slice(value.length - fragmentLength);
+    if (isUsefulFragment(head) && !seen.has(head)) {
+      seen.add(head);
+      fragments.push(head);
+    }
+    if (tail !== head && isUsefulFragment(tail) && !seen.has(tail)) {
+      seen.add(tail);
+      fragments.push(tail);
+    }
   }
   return fragments;
 };
 
-const redactPartials = (text: string, value: string): string => {
-  const fragments = partialFragments(value);
-  let redacted = replaceNeedles(text, fragments);
-  for (const fragment of fragments) {
-    redacted = redactPlainMatches(redacted, decodeJsonEscapes(redacted), fragment);
-    redacted = redactPlainMatches(redacted, decodePercent(redacted), fragment);
+const pushNeedleSpans = (spans: Span[], view: DecodedText, needle: string): void => {
+  if (needle.length === 0 || REDACTED_TOKEN.includes(needle)) {
+    return;
   }
-  return redacted;
+  let cursor = 0;
+  while (cursor < view.plain.length) {
+    const found = view.plain.indexOf(needle, cursor);
+    if (found < 0) {
+      return;
+    }
+    const start = view.rawStart(found);
+    const end = view.rawEnd(found + needle.length - 1);
+    if (end > start) {
+      spans.push({ start, end });
+    }
+    cursor = found + Math.max(1, needle.length);
+  }
+};
+
+const applySpans = (text: string, spans: readonly Span[]): string => {
+  if (spans.length === 0) {
+    return text;
+  }
+  const ordered = [...spans].sort((left, right) => left.start - right.start || right.end - left.end);
+  let out = "";
+  let cursor = 0;
+  for (const span of ordered) {
+    if (span.end <= cursor) {
+      continue;
+    }
+    if (span.start < cursor) {
+      cursor = Math.max(cursor, span.end);
+      continue;
+    }
+    out += text.slice(cursor, span.start);
+    out += REDACTED_TOKEN;
+    cursor = span.end;
+  }
+  return out + text.slice(cursor);
+};
+
+const decodeAndNormalize = (
+  outer: DecodedText,
+  decode: (input: string) => DecodedText,
+): DecodedText => {
+  const decoded = composeDecoded(outer, decode(outer.plain));
+  return composeDecoded(decoded, normalizeForMatch(decoded.plain));
+};
+
+const matchViews = (normalized: DecodedText): readonly DecodedText[] => {
+  const jsonOnce = decodeAndNormalize(normalized, decodeJsonEscapes);
+  const jsonTwice = decodeAndNormalize(jsonOnce, decodeJsonEscapes);
+  const html = decodeAndNormalize(normalized, decodeHtmlEntities);
+  const percent = decodeAndNormalize(normalized, decodePercent);
+  return [normalized, jsonOnce, jsonTwice, html, percent];
+};
+
+/**
+ * Match encodings on a normalized copy, then redact that span in `text`.
+ * Whitespace, zero-width characters, and ANSI codes inside the match are
+ * included in the replacement.
+ */
+const redactNormalized = (text: string, value: string): string => {
+  const normalized = normalizeForMatch(text);
+  const needles = [...fullNeedles(value), ...partialFragments(value)];
+  const spans: Span[] = [];
+  for (const view of matchViews(normalized)) {
+    for (const needle of needles) {
+      pushNeedleSpans(spans, view, needle);
+    }
+  }
+  return applySpans(text, spans);
 };
 
 /**
  * Remove a credential from text that might be printed.
  *
  * Exact copies are always removed. An empty value is returned unchanged.
- * At 8 characters or more, URL encoding (including a second pass, form
- * `+` for spaces, and reserved characters), JSON escapes, and base64
- * (standard and url-safe) are removed too. A JSON or percent encoding that
- * escapes only some characters is decoded and matched. One inserted break
- * (newline, CRLF, tab, space, ellipsis, or a JSON newline) is removed when
- * both sides are at least 8 characters. A head or tail of at least 16
- * characters with at least 13 distinct characters is removed when the value
- * is at least 24 characters. Shorter or low-diversity slices are kept.
+ * At 8 characters or more, URL encoding, JSON escapes (including a second
+ * escape pass), HTML numeric entities, hex, `\xNN`, and base64 are removed.
+ * Base64 covers the standard alphabet, url-safe form, the three 3-byte
+ * alignments, and the Basic-auth prefixes `:` and `user:`. Matching ignores
+ * zero-width characters, whitespace, and ANSI codes, so a PEM or MIME wrap
+ * (64 or 76 columns, LF, CRLF, or lone CR) is removed as one span of the
+ * original text. A head or tail of 16 characters, and of half the value when
+ * that is longer, is removed when the value is at least 24 characters and the
+ * fragment has at least 13 distinct characters. Shorter or low-diversity
+ * slices are kept.
  */
 export const redactSecret = (text: string, value: string): string => {
   if (value.length === 0 || text.length === 0) {
@@ -523,7 +830,8 @@ export const redactSecret = (text: string, value: string): string => {
   if (value.length < MIN_DERIVED) {
     return withNeedles;
   }
-  const withJson = redactPlainMatches(withNeedles, decodeJsonEscapes(withNeedles), value);
+  const withNormalized = redactNormalized(withNeedles, value);
+  const withJson = redactPlainMatches(withNormalized, decodeJsonEscapes(withNormalized), value);
   const withUrl = redactPlainMatches(withJson, decodePercent(withJson), value);
-  return redactPartials(redactGaps(withUrl, value), value);
+  return replaceNeedles(redactGaps(withUrl, value), partialFragments(value));
 };
