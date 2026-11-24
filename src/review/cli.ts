@@ -1,11 +1,13 @@
 import { AUTHOR_MANIFEST_FILENAME } from "./author-manifest.js";
 import {
-  PROVIDER_CREDENTIAL_ENV,
   AUTHOR_MODEL_ENV,
   AUTHOR_SESSION_ENV,
   CREDENTIAL_HELPER_ENV,
+  DECISION_BASE_URL_ENV,
+  DECISION_CREDENTIAL_ENV,
   KEY_SOURCE_ENV,
   PR_BODY_ENV,
+  PROVIDER_CREDENTIAL_ENV,
   REVIEW_BASE_URL_ENV,
   REVIEW_MODEL_ENV,
   REVIEW_PROVIDER_ENV,
@@ -20,6 +22,13 @@ export type ParsedArgs =
       readonly checklistDir: string;
       readonly authorManifestPath: string | null;
       readonly prMetadataPath: string | null;
+      readonly keySource: SourceMode | null;
+      readonly fastGate: boolean;
+    }
+  | {
+      readonly _tag: "gate";
+      readonly policyPath: string;
+      readonly inputPath: string | null;
       readonly keySource: SourceMode | null;
     }
   | {
@@ -43,13 +52,17 @@ export type ParsedArgs =
   | { readonly _tag: "invalid"; readonly details: string };
 
 export const helpText = [
-  "ironcage review [--diff <file>] [--checklist <dir>]",
+  "ironcage review [--diff <file>] [--checklist <dir>] [--fast-gate]",
+  "ironcage gate --policy <file> [--input <file>] [--key-source auto|env|keychain|helper]",
   "ironcage doctor [--offline] [--key-source auto|env|keychain|helper]",
   "ironcage author --model <name> --session <id> [--out <file>]",
   "ironcage init [--dir <target>] [--force]",
   "",
   "review    Read a unified diff and review it against checklist YAML.",
   "          The diff is read from stdin when --diff is omitted.",
+  "          Pass --fast-gate to screen with Gemini Decision 1 before generative review.",
+  "gate      Run a fail-closed Gemini Decision 1 policy gate over text input.",
+  "          Input is read from stdin when --input is omitted.",
   "doctor    Check credential presence, format, and provider reachability.",
   "          Prints set or missing. The credential value is never printed.",
   "author    Write an author manifest so review independence has a record.",
@@ -58,18 +71,21 @@ export const helpText = [
   "A new reviewer session is created for every review and is not read from the environment.",
   "Author identity is read from ironcage.author.json, then pull-request metadata, then the environment.",
   "",
-  `${PROVIDER_CREDENTIAL_ENV}          provider credential`,
-  `${KEY_SOURCE_ENV}       auto (default), env, keychain, or helper`,
-  `${CREDENTIAL_HELPER_ENV}  credential helper executable`,
-  `${REVIEW_MODEL_ENV}     reviewer model, required for review`,
-  `${AUTHOR_MODEL_ENV}     author model fallback when no manifest or PR metadata is present`,
-  `${AUTHOR_SESSION_ENV}   author session fallback`,
-  `${PR_BODY_ENV}       pull-request body, used when --pr-metadata is omitted`,
-  `${REVIEW_PROVIDER_ENV}  openai, anthropic, or gemini (default openai)`,
-  `${REVIEW_BASE_URL_ENV}  https base URL (default is the provider API)`,
+  `${PROVIDER_CREDENTIAL_ENV}           provider credential`,
+  `${DECISION_CREDENTIAL_ENV}  dedicated Gemini Decision 1 credential (falls back to ${PROVIDER_CREDENTIAL_ENV} when provider=gemini)`,
+  `${DECISION_BASE_URL_ENV}  https base URL for Gemini Decision 1`,
+  `${KEY_SOURCE_ENV}        auto (default), env, keychain, or helper`,
+  `${CREDENTIAL_HELPER_ENV}   credential helper executable`,
+  `${REVIEW_MODEL_ENV}      reviewer model, required for review`,
+  `${AUTHOR_MODEL_ENV}      author model fallback when no manifest or PR metadata is present`,
+  `${AUTHOR_SESSION_ENV}    author session fallback`,
+  `${PR_BODY_ENV}        pull-request body, used when --pr-metadata is omitted`,
+  `${REVIEW_PROVIDER_ENV}   openai, anthropic, or gemini (default openai)`,
+  `${REVIEW_BASE_URL_ENV}   https base URL (default is the provider API)`,
   "",
   "The API key is never accepted as an argument and is never written to a report.",
   "review exit 0 is a pass, 1 is a failed review or provider error, 2 is local configuration.",
+  "gate exit 0 is allow, 1 is deny, 2 is local configuration, 3 is escalate.",
   "doctor exit 0 means the credential is present and well formed and the provider answered.",
   "doctor exit 2 means the credential is missing or invalid, or the provider did not answer.",
   "init skips existing files by default; pass --force to overwrite existing files.",
@@ -78,6 +94,8 @@ export const helpText = [
 
 const KEY_FLAGS = ["--api-key", "--key", "-k"];
 
+type CliCommand = "review" | "gate" | "doctor" | "author" | "init";
+
 interface FlagState {
   diffPath: string | null;
   checklistDir: string;
@@ -85,6 +103,9 @@ interface FlagState {
   prMetadataPath: string | null;
   keySource: SourceMode | null;
   offline: boolean;
+  fastGate: boolean;
+  policyPath: string | null;
+  inputPath: string | null;
   model: string | null;
   sessionId: string | null;
   outPath: string | null;
@@ -99,6 +120,9 @@ const emptyState = (): FlagState => ({
   prMetadataPath: null,
   keySource: null,
   offline: false,
+  fastGate: false,
+  policyPath: null,
+  inputPath: null,
   model: null,
   sessionId: null,
   outPath: null,
@@ -118,7 +142,7 @@ const takeValue = (
   return { value };
 };
 
-const flagsFor = (command: "review" | "doctor" | "author" | "init"): ReadonlySet<string> => {
+const flagsFor = (command: CliCommand): ReadonlySet<string> => {
   if (command === "review") {
     return new Set([
       "--diff",
@@ -126,7 +150,11 @@ const flagsFor = (command: "review" | "doctor" | "author" | "init"): ReadonlySet
       "--author-manifest",
       "--pr-metadata",
       "--key-source",
+      "--fast-gate",
     ]);
+  }
+  if (command === "gate") {
+    return new Set(["--policy", "--input", "--key-source"]);
   }
   if (command === "doctor") {
     return new Set(["--offline", "--author-manifest", "--pr-metadata", "--key-source"]);
@@ -151,6 +179,10 @@ const applyFlag = (
     state.force = true;
     return { next: index + 1 };
   }
+  if (flag === "--fast-gate") {
+    state.fastGate = true;
+    return { next: index + 1 };
+  }
   const taken = takeValue(argv, index, flag);
   if ("details" in taken) {
     return taken;
@@ -163,6 +195,10 @@ const applyFlag = (
     state.authorManifestPath = taken.value;
   } else if (flag === "--pr-metadata") {
     state.prMetadataPath = taken.value;
+  } else if (flag === "--policy") {
+    state.policyPath = taken.value;
+  } else if (flag === "--input") {
+    state.inputPath = taken.value;
   } else if (flag === "--out") {
     state.outPath = taken.value;
   } else if (flag === "--model") {
@@ -185,10 +221,7 @@ const applyFlag = (
   return { next: index + 2 };
 };
 
-const buildParsedArgs = (
-  command: "review" | "doctor" | "author" | "init",
-  state: FlagState,
-): ParsedArgs => {
+const buildParsedArgs = (command: CliCommand, state: FlagState): ParsedArgs => {
   if (command === "review") {
     return {
       _tag: "review",
@@ -196,6 +229,18 @@ const buildParsedArgs = (
       checklistDir: state.checklistDir,
       authorManifestPath: state.authorManifestPath,
       prMetadataPath: state.prMetadataPath,
+      keySource: state.keySource,
+      fastGate: state.fastGate,
+    };
+  }
+  if (command === "gate") {
+    if (state.policyPath === null) {
+      return { _tag: "invalid", details: "gate requires --policy <file>" };
+    }
+    return {
+      _tag: "gate",
+      policyPath: state.policyPath,
+      inputPath: state.inputPath,
       keySource: state.keySource,
     };
   }
@@ -209,17 +254,10 @@ const buildParsedArgs = (
     };
   }
   if (command === "init") {
-    return {
-      _tag: "init",
-      dir: state.dir,
-      force: state.force,
-    };
+    return { _tag: "init", dir: state.dir, force: state.force };
   }
   if (state.model === null || state.sessionId === null) {
-    return {
-      _tag: "invalid",
-      details: "author requires --model and --session",
-    };
+    return { _tag: "invalid", details: "author requires --model and --session" };
   }
   return {
     _tag: "author",
@@ -237,12 +275,13 @@ export const parseArgs = (argv: readonly string[]): ParsedArgs => {
   if (argv.length === 0) {
     return {
       _tag: "invalid",
-      details: "usage: ironcage review | doctor | author | init",
+      details: "usage: ironcage review | gate | doctor | author | init",
     };
   }
   const command = argv[0];
   if (
     command !== "review" &&
+    command !== "gate" &&
     command !== "doctor" &&
     command !== "author" &&
     command !== "init"
@@ -258,9 +297,10 @@ export const parseArgs = (argv: readonly string[]): ParsedArgs => {
       break;
     }
     if (KEY_FLAGS.includes(flag)) {
+      const envName = command === "gate" ? DECISION_CREDENTIAL_ENV : PROVIDER_CREDENTIAL_ENV;
       return {
         _tag: "invalid",
-        details: `${PROVIDER_CREDENTIAL_ENV} is read from a credential source and cannot be passed as an argument`,
+        details: `${envName} is read from a credential source and cannot be passed as an argument`,
       };
     }
     if (!flag.startsWith("--") || !allowed.has(flag)) {

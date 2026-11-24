@@ -5,9 +5,11 @@
     ".github/workflows/ci.yml": "a1756106dbc94f245b088467afd19db57da10d3dcf6c993506d4d0be6fa150ad",
     ".github/workflows/review.yml": "4d09f54801252307ca49f0df2cd8a27e65232fca8675506dc774215a88203379",
     "eslint.config.mjs": "a025ec44e976ca4f8f0d1849ff294e35b29b2f3daa2f784319e2576c0ff40492",
-    "scripts/fence-invariants.mjs": "c73ed899a53697e66314187729b1b724ab6202c3284d650863149582324e1607",
+    "scripts/cli-gate.mjs": "6c742e2ec159a71b4684256a362550f615158c90b7f9f3614d8019f6c2a32a68",
+    "scripts/cli-init.mjs": "f1b56c6ba7df03c77a757ed949735a814ede45b68829a2cb5520fa5e13c4d48a",
+    "scripts/fence-invariants.mjs": "876b353eb6e11bc3bd64dd4843cbd3f25dca19d8c8211108f1455179ad5e4b6b",
     "scripts/fence-policy.mjs": "9caeb48a9b5d7a9964feee9760361dde8f75f1b32cbe89a83176e0fd07a295db",
-    "scripts/ironcage.mjs": "be6e5220e87c5e34593b5f1a74d18528b383ab8f53fd70ef7dee58f3af6de1be",
+    "scripts/ironcage.mjs": "50e083474b376272e925ff77aebd0df714c4ccbd21c7013a91b6c3c2ec8364c9",
     "scripts/load-checklist.mjs": "83eac99ac11f43d5673074c81557758352da611bdee8e807fbf055ba65616a86",
     "scripts/verify-fence.mjs": "b1c5e064f6534749186d90302d5e8c2305c451321aebb4434dc57f540f4cb3ed"
   }

@@ -61,12 +61,14 @@ ironcage/
 ├── checklist/                    # versioned review rules, one YAML file each
 ├── src/
 │   ├── capabilities/             # logger, llm-http, secret-exec, reachability
+│   ├── decision/                 # zero-SDK Gemini Decision 1 engine & fail-closed gates
 │   ├── review/                   # checklist, doctor, identity, findings, llm-provider
 │   ├── security/                 # ClassifiedBox, audit, redaction
+│   ├── shared/                   # shared strict JSON, HTTPS/SSRF, and plain-object validators
 │   └── example.ts                # reference workflow
-├── scripts/ironcage.mjs          # review, doctor, author, init; the only process.env reader
-├── tests/                        # fence, ClassifiedBox, reviewer, doctor
-├── docs/                         # walkthrough, threat model, launch checklist
+├── scripts/ironcage.mjs          # review, gate, doctor, author, init; the only process.env reader
+├── tests/                        # fence, ClassifiedBox, decision, reviewer, doctor
+├── docs/                         # walkthrough, decision-gate, threat model, launch checklist
 └── .github/workflows/            # ci.yml and review.yml, Actions pinned to SHAs
 ```
 

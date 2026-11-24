@@ -11,6 +11,8 @@ export interface CliOptions {
 
 export function withTempDir<T>(fn: (dir: string) => T): T;
 
+export function withTempDirAsync<T>(fn: (dir: string) => Promise<T>): Promise<T>;
+
 export function runIroncage(args: readonly string[], options?: CliOptions): CliResult;
 
 export function readRepoText(relPath: string): string;

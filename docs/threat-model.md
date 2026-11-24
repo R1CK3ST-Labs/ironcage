@@ -91,6 +91,10 @@ Actions are pinned to full commit SHAs. Dependabot opens updates. Pinning does n
 
 The diff is sent to the provider as the user message. Anyone who can read the provider account can read that diff. Checklist examples in this repository are placeholders. A new rule must not include a live credential or a working exploit. [incidents/silent-catch.md](incidents/silent-catch.md) is the pattern.
 
+## Decision gate (`ironcage gate` & `ironcage review --fast-gate`)
+
+`ironcage gate` and `ironcage review --fast-gate` call `gemini-decision-1` (`POST /v1beta/decisions`) through `executeAuthorizedHttp` with no external SDK. `scripts/ironcage.mjs` remains the sole `process.env` reader and passes values into `scripts/cli-gate.mjs` (both locked in `fence.lock.json` alongside `scripts/cli-init.mjs`). Decision credentials resolve via OS keychain (`ironcage` / `decision-api-key`), credential helper, or `IRONCAGE_DECISION_API_KEY` (falling back to `IRONCAGE_API_KEY` when `IRONCAGE_REVIEW_PROVIDER=gemini`). Gate evaluation is fail-closed (`deny > escalate > allow`) and never auto-approves on low confidence, borderline scores, provider errors, or parse failures. See [docs/decision-gate.md](decision-gate.md).
+
 ## Residual risk
 
 - A debugger or a memory dump can read the `WeakMap` while the process is alive. `node:inspector` is banned at lint time only.

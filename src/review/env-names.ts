@@ -30,3 +30,9 @@ export const CREDENTIAL_HELPER_ENV = "IRONCAGE_CREDENTIAL_HELPER";
  * This is the raw body, not the author model. Local runs use a file instead.
  */
 export const PR_BODY_ENV = "IRONCAGE_PR_BODY";
+
+/** Dedicated Google AI Studio key for Gemini Decision 1 (`ironcage gate` / `--fast-gate`). */
+export const DECISION_CREDENTIAL_ENV = "IRONCAGE_DECISION_API_KEY";
+
+/** Optional HTTPS base URL override for Gemini Decision 1 (default: Google AI Studio v1beta). */
+export const DECISION_BASE_URL_ENV = "IRONCAGE_DECISION_BASE_URL";

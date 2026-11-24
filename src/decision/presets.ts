@@ -247,7 +247,7 @@ export const buildActionGateRequest = (
   }
   const questions: Record<string, DecisionQuestion> = {};
   for (const check of checks) {
-    if (isForbiddenObjectKey(check.id)) {
+    if (check.id === "toJSON" || isForbiddenObjectKey(check.id)) {
       return Effect.fail(
         new DecisionConfigError({ details: "action gate check id is forbidden" }),
       );

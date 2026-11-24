@@ -7,12 +7,14 @@ import { SecretExec, type SecretExecService } from "../capabilities/secret-exec.
 import { ReviewConfigError } from "./errors.js";
 import {
   helperRequestStdin,
+  KEYCHAIN_ACCOUNT,
   parseHelperStdout,
   parsePlatform,
   planKeychainRead,
   sourceOrder,
   trimCommandNewline,
   type CredentialSourceId,
+  type KeychainAccount,
   type SourceMode,
 } from "./key-sources.js";
 import { CREDENTIAL_COMMAND_TIMEOUT_MS, MAX_CREDENTIAL_BYTES } from "./limits.js";
@@ -60,6 +62,7 @@ export interface CredentialCliInput {
   readonly helperPath: string;
   readonly envSecret: string;
   readonly endpoint?: LlmEndpoint;
+  readonly account?: KeychainAccount;
 }
 
 type ReadAttempt =
@@ -102,8 +105,9 @@ export const envCredentialSource = (envSecret: string): CredentialSource => ({
 export const keychainCredentialSource = (
   platform: string,
   exec: SecretExecService,
+  account: KeychainAccount = KEYCHAIN_ACCOUNT,
 ): CredentialSource => {
-  const plan = planKeychainRead(parsePlatform(platform));
+  const plan = planKeychainRead(parsePlatform(platform), account);
   return {
     id: "keychain",
     read: () => {
@@ -135,6 +139,7 @@ export const keychainCredentialSource = (
 export const helperCredentialSource = (
   helperPath: string,
   exec: SecretExecService,
+  account: KeychainAccount = KEYCHAIN_ACCOUNT,
 ): CredentialSource => ({
   id: "helper",
   read: () => {
@@ -145,7 +150,7 @@ export const helperCredentialSource = (
       .run({
         command: helperPath,
         args: [],
-        stdin: helperRequestStdin(),
+        stdin: helperRequestStdin(account),
         timeoutMs: CREDENTIAL_COMMAND_TIMEOUT_MS,
         maxBytes: MAX_CREDENTIAL_BYTES,
       })
@@ -238,11 +243,12 @@ export const resolveCredentialForCli = (
   Effect.gen(function* () {
     const helperPath = yield* validateHelperPath(input.helperPath);
     const exec = yield* SecretExec;
+    const account = input.account ?? KEYCHAIN_ACCOUNT;
     return yield* resolveCredential(
       input.mode,
       {
-        keychain: keychainCredentialSource(input.platform, exec),
-        helper: helperCredentialSource(helperPath, exec),
+        keychain: keychainCredentialSource(input.platform, exec, account),
+        helper: helperCredentialSource(helperPath, exec, account),
         env: envCredentialSource(input.envSecret),
       },
       input.endpoint,

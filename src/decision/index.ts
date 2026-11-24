@@ -79,3 +79,10 @@ export {
   type DiffGatePolicy,
   type DiffInput,
 } from "./presets.js";
+export {
+  evaluateActionGateResult,
+  gateExitCode,
+  parseGatePolicyFile,
+  type ActionGateSummary,
+  type GatePolicyConfig,
+} from "./policy-file.js";

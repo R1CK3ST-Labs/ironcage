@@ -26,6 +26,15 @@ export const withTempDir = (fn) => {
   }
 };
 
+export const withTempDirAsync = async (fn) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "ironcage-cli-"));
+  try {
+    return await fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
 export const runIroncage = (args, options = {}) => {
   const result = spawnSync(process.execPath, [ironcageScript, ...args], {
     cwd: options.cwd ?? repoRoot,

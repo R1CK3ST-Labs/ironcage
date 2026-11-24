@@ -17,6 +17,8 @@ export const LOCK_FILES = [
   ".github/workflows/ci.yml",
   ".github/workflows/review.yml",
   "eslint.config.mjs",
+  "scripts/cli-gate.mjs",
+  "scripts/cli-init.mjs",
   "scripts/fence-invariants.mjs",
   "scripts/fence-policy.mjs",
   "scripts/ironcage.mjs",

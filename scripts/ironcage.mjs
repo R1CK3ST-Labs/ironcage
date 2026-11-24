@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Effect, Exit, Layer } from "effect";
-import { makeReviewLayer } from "../dist/review/llm-provider.js";
 import { ReachabilityLive } from "../dist/capabilities/reachability.js";
 import { SecretExecLive } from "../dist/capabilities/secret-exec.js";
 import {
@@ -20,30 +19,30 @@ import { helpText, parseArgs } from "../dist/review/cli.js";
 import { resolveCredentialForCli } from "../dist/review/credentials.js";
 import { doctorExitCode, renderDoctorJson, runDoctor } from "../dist/review/doctor.js";
 import {
-  PROVIDER_CREDENTIAL_ENV,
   AUTHOR_MODEL_ENV,
   AUTHOR_SESSION_ENV,
   CREDENTIAL_HELPER_ENV,
+  DECISION_BASE_URL_ENV,
+  DECISION_CREDENTIAL_ENV,
   KEY_SOURCE_ENV,
   PR_BODY_ENV,
+  PROVIDER_CREDENTIAL_ENV,
   REVIEW_BASE_URL_ENV,
   REVIEW_MODEL_ENV,
   REVIEW_PROVIDER_ENV,
 } from "../dist/review/env-names.js";
 import { exitCodeForError, renderFailure } from "../dist/review/errors.js";
+import { establishIdentity } from "../dist/review/identity.js";
 import { isSourceMode } from "../dist/review/key-sources.js";
+import { makeReviewLayer } from "../dist/review/llm-provider.js";
 import { resolveEndpoint } from "../dist/review/llm-request.js";
 import { runReview } from "../dist/review/run.js";
 import { makeMemoryAuditLog } from "../dist/security/audit.js";
+import { runFastGatePreflight, runGateCommand } from "./cli-gate.mjs";
+import { runInitCommand } from "./cli-init.mjs";
 import { readChecklistDir } from "./load-checklist.mjs";
 
 const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
-const INIT_ROOT_FILES = [
-  "AGENTS.md",
-  "CLAUDE.md",
-  ".cursorrules",
-  ".github/copilot-instructions.md",
-];
 
 const writeOut = (text) => {
   process.stdout.write(text);
@@ -157,10 +156,7 @@ const loadAuthorRecord = async (parsed) => {
   if (Exit.isFailure(resolved)) {
     return { ok: false, details: renderFailure(resolved.cause) };
   }
-  return {
-    ok: true,
-    author: resolved.value,
-  };
+  return { ok: true, author: resolved.value };
 };
 
 const credentialRequest = (mode, endpoint) => ({
@@ -180,6 +176,20 @@ const loadCredential = async (mode, endpoint) => {
   }
   return { ok: true, credential: exit.value };
 };
+
+const buildGateContext = (mode) => ({
+  mode,
+  platform: process.platform,
+  helperPath: readEnv(CREDENTIAL_HELPER_ENV),
+  decisionEnvSecret: readEnv(DECISION_CREDENTIAL_ENV),
+  providerEnvSecret: readEnv(PROVIDER_CREDENTIAL_ENV),
+  reviewProvider: readEnv(REVIEW_PROVIDER_ENV),
+  decisionBaseUrl: readEnv(DECISION_BASE_URL_ENV),
+  isStdinTty: process.stdin.isTTY === true,
+  stdinStream: process.stdin,
+  writeOut,
+  writeErr,
+});
 
 const writeAuthor = async (parsed) => {
   const built = await Effect.runPromiseExit(
@@ -252,46 +262,25 @@ const loadChecklistFiles = (requestedDir) => {
   }
 };
 
-const collectInitFiles = () => {
-  const checklistRoot = path.join(PACKAGE_ROOT, "checklist");
-  const yamlNames = readdirSync(checklistRoot, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".yaml"))
-    .map((entry) => entry.name)
-    .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
-  return [...INIT_ROOT_FILES, ...yamlNames.map((name) => path.join("checklist", name))];
-};
-
-const copyInitFile = (targetRoot, relPath, force) => {
-  const srcPath = path.join(PACKAGE_ROOT, relPath);
-  const destPath = path.join(targetRoot, relPath);
-  const label = relPath.replaceAll("\\", "/");
-  const existed = existsSync(destPath);
-  if (existed && !force) {
-    writeOut(`skipped ${label} (already exists; pass --force to overwrite)\n`);
-    return;
+const runFastGateStep = async (diffText, checklistFiles, sessionId, mode) => {
+  const gate = await runFastGatePreflight(
+    diffText,
+    checklistFiles,
+    sessionId,
+    buildGateContext(mode),
+  );
+  if (!gate.ok) {
+    writeErr(`${gate.details}\n`);
+    return { proceed: false, exitCode: 2 };
   }
-  const content = readFileSync(srcPath);
-  mkdirSync(path.dirname(destPath), { recursive: true });
-  writeFileSync(destPath, content);
-  writeOut(`${existed ? "overwrote" : "created"} ${label}\n`);
-};
-
-const runInitCommand = (parsed) => {
-  const targetRoot = path.resolve(parsed.dir);
-  try {
-    if (existsSync(targetRoot) && !statSync(targetRoot).isDirectory()) {
-      writeErr("init target is not a directory\n");
-      return 2;
-    }
-    mkdirSync(targetRoot, { recursive: true });
-    for (const relPath of collectInitFiles()) {
-      copyInitFile(targetRoot, relPath, parsed.force);
-    }
-  } catch (error) {
-    writeErr(`unable to initialize ironcage files (${readErrorCode(error)})\n`);
-    return 2;
+  writeErr(
+    gate.redact(`fast-gate verdict=${gate.decision.verdict} reason=${gate.decision.reason}\n`),
+  );
+  if (gate.decision.verdict === "deny") {
+    writeOut(`${gate.redact(JSON.stringify({ verdict: "fail", fastGate: gate.decision }, null, 2))}\n`);
+    return { proceed: false, exitCode: 1 };
   }
-  return 0;
+  return { proceed: true, exitCode: 0 };
 };
 
 const runReviewCommand = async (parsed) => {
@@ -300,14 +289,11 @@ const runReviewCommand = async (parsed) => {
     writeErr(`${diff.details}\n`);
     return 2;
   }
-
   const checklist = loadChecklistFiles(parsed.checklistDir);
   if (!checklist.ok) {
     writeErr(`${checklist.details}\n`);
     return 2;
   }
-  const checklistFiles = checklist.files;
-
   const endpointExit = await Effect.runPromiseExit(
     resolveEndpoint(readEnv(REVIEW_PROVIDER_ENV), readEnv(REVIEW_BASE_URL_ENV)),
   );
@@ -315,7 +301,6 @@ const runReviewCommand = async (parsed) => {
     writeErr(`${renderFailure(endpointExit.cause)}\n`);
     return exitCodeForError(endpointExit.cause);
   }
-
   const author = await loadAuthorRecord(parsed);
   if (!author.ok) {
     writeErr(`${author.details}\n`);
@@ -325,6 +310,31 @@ const runReviewCommand = async (parsed) => {
   if (!mode.ok) {
     writeErr(`${mode.details}\n`);
     return 2;
+  }
+  const sessionId = randomUUID();
+  const reviewerModel = readEnv(REVIEW_MODEL_ENV);
+  if (parsed.fastGate) {
+    if (reviewerModel.length === 0) {
+      writeErr(`${REVIEW_MODEL_ENV} is not set.\n`);
+      return 2;
+    }
+    const identityExit = await Effect.runPromiseExit(
+      establishIdentity({
+        reviewerModel,
+        authorModel: author.author.model,
+        authorSessionId: author.author.sessionId,
+        authorSource: author.author.source,
+        sessionId,
+      }),
+    );
+    if (Exit.isFailure(identityExit)) {
+      writeErr(`${renderFailure(identityExit.cause)}\n`);
+      return exitCodeForError(identityExit.cause);
+    }
+    const preflight = await runFastGateStep(diff.text, checklist.files, sessionId, mode.mode);
+    if (!preflight.proceed) {
+      return preflight.exitCode;
+    }
   }
   const loaded = await loadCredential(mode.mode, endpointExit.value);
   if (!loaded.ok) {
@@ -339,21 +349,18 @@ const runReviewCommand = async (parsed) => {
     writeErr(`provider credential format is ${loaded.credential.format.formatReason}\n`);
     return 2;
   }
-  const apiKey = loaded.credential.token;
-  const reviewerModel = readEnv(REVIEW_MODEL_ENV);
   if (reviewerModel.length === 0) {
     writeErr(`${REVIEW_MODEL_ENV} is not set.\n`);
     return 2;
   }
-
   const audit = makeMemoryAuditLog();
   const program = runReview({
     diffText: diff.text,
-    checklistFiles,
-    apiKey,
+    checklistFiles: checklist.files,
+    apiKey: loaded.credential.token,
     reviewerModel,
     author: author.author,
-    sessionId: randomUUID(),
+    sessionId,
   }).pipe(Effect.provide(makeReviewLayer(endpointExit.value, audit)));
   const exit = await Effect.runPromiseExit(program);
   const entries = await Effect.runPromise(audit.read());
@@ -387,7 +394,15 @@ const main = async () => {
     return runDoctorCommand(parsed);
   }
   if (parsed._tag === "init") {
-    return runInitCommand(parsed);
+    return runInitCommand(parsed, PACKAGE_ROOT, writeOut, writeErr);
+  }
+  if (parsed._tag === "gate") {
+    const mode = resolveMode(parsed.keySource);
+    if (!mode.ok) {
+      writeErr(`${mode.details}\n`);
+      return 2;
+    }
+    return runGateCommand(parsed, buildGateContext(mode.mode));
   }
   return runReviewCommand(parsed);
 };

@@ -12,6 +12,10 @@ export const KEYCHAIN_SERVICE = "ironcage";
 
 export const KEYCHAIN_ACCOUNT = "api-key";
 
+export const DECISION_KEYCHAIN_ACCOUNT = "decision-api-key";
+
+export type KeychainAccount = typeof KEYCHAIN_ACCOUNT | typeof DECISION_KEYCHAIN_ACCOUNT;
+
 export const HELPER_PROTOCOL = "ironcage.credential/v1";
 
 export interface KeychainPlan {
@@ -32,7 +36,18 @@ export const parsePlatform = (value: string): KeychainPlatform => {
   return "other";
 };
 
-const WIN32_KEYCHAIN_SCRIPT = `$ErrorActionPreference = 'Stop'
+const safeWin32Account = (account: KeychainAccount): string => {
+  switch (account) {
+    case DECISION_KEYCHAIN_ACCOUNT:
+      return DECISION_KEYCHAIN_ACCOUNT;
+    case KEYCHAIN_ACCOUNT:
+      return KEYCHAIN_ACCOUNT;
+  }
+};
+
+const buildWin32KeychainScript = (account: KeychainAccount): string => {
+  const checkedAccount = safeWin32Account(account);
+  return `$ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
@@ -80,17 +95,21 @@ public static class IroncageCred {
   }
 }
 "@
-$s = [IroncageCred]::Read('${KEYCHAIN_SERVICE}:${KEYCHAIN_ACCOUNT}', '')
-if ($null -eq $s) { $s = [IroncageCred]::Read('${KEYCHAIN_SERVICE}', '${KEYCHAIN_ACCOUNT}') }
+$s = [IroncageCred]::Read('${KEYCHAIN_SERVICE}:${checkedAccount}', '')
+if ($null -eq $s) { $s = [IroncageCred]::Read('${KEYCHAIN_SERVICE}', '${checkedAccount}') }
 if ($null -eq $s) { exit 1 }
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::Out.Write($s)`;
+};
 
 /**
  * OS keychain read. The command array is fixed; nothing from the secret is
  * placed in argv.
  */
-export const planKeychainRead = (platform: KeychainPlatform): KeychainPlan => {
+export const planKeychainRead = (
+  platform: KeychainPlatform,
+  account: KeychainAccount = KEYCHAIN_ACCOUNT,
+): KeychainPlan => {
   if (platform === "darwin") {
     return {
       supported: true,
@@ -100,7 +119,7 @@ export const planKeychainRead = (platform: KeychainPlatform): KeychainPlan => {
         "-s",
         KEYCHAIN_SERVICE,
         "-a",
-        KEYCHAIN_ACCOUNT,
+        account,
         "-w",
       ],
       stdin: "",
@@ -111,7 +130,7 @@ export const planKeychainRead = (platform: KeychainPlatform): KeychainPlan => {
     return {
       supported: true,
       command: "secret-tool",
-      args: ["lookup", "service", KEYCHAIN_SERVICE, "account", KEYCHAIN_ACCOUNT],
+      args: ["lookup", "service", KEYCHAIN_SERVICE, "account", account],
       stdin: "",
       timeoutMs: CREDENTIAL_COMMAND_TIMEOUT_MS,
     };
@@ -120,7 +139,7 @@ export const planKeychainRead = (platform: KeychainPlatform): KeychainPlan => {
     return {
       supported: true,
       command: "powershell.exe",
-      args: ["-NoProfile", "-NonInteractive", "-Command", WIN32_KEYCHAIN_SCRIPT],
+      args: ["-NoProfile", "-NonInteractive", "-Command", buildWin32KeychainScript(account)],
       stdin: "",
       timeoutMs: CREDENTIAL_COMMAND_TIMEOUT_MS,
     };
@@ -150,11 +169,13 @@ export const trimCommandNewline = (value: string): string => {
  * stdin for a git-credential style helper.
  * The helper prints `secret=<value>` and must not be given the value on argv.
  */
-export const helperRequestStdin = (): string =>
+export const helperRequestStdin = (
+  account: KeychainAccount = KEYCHAIN_ACCOUNT,
+): string =>
   [
     `protocol=${HELPER_PROTOCOL}`,
     `service=${KEYCHAIN_SERVICE}`,
-    `account=${KEYCHAIN_ACCOUNT}`,
+    `account=${account}`,
     "",
   ].join("\n");
 

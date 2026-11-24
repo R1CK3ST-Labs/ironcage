@@ -14,6 +14,7 @@
     "test": "vitest run",
     "verify-fence": "node scripts/verify-fence.mjs",
     "review": "npm run build && node scripts/ironcage.mjs review",
+    "gate": "npm run build && node scripts/ironcage.mjs gate",
     "doctor": "npm run build && node scripts/ironcage.mjs doctor",
     "prepublishOnly": "npm run build",
     "ci": "npm run lint && npm run check && npm run test && npm run verify-fence"
@@ -43,6 +44,8 @@
   "files": [
     "dist",
     "scripts/ironcage.mjs",
+    "scripts/cli-init.mjs",
+    "scripts/cli-gate.mjs",
     "scripts/load-checklist.mjs",
     "scripts/load-checklist.d.mts",
     "scripts/fence-policy.mjs",
@@ -54,6 +57,7 @@
     ".cursorrules",
     ".github/copilot-instructions.md",
     "docs/checklist.md",
+    "docs/decision-gate.md",
     "docs/examples",
     "docs/fence-lock.md",
     "docs/reviewer.md",
