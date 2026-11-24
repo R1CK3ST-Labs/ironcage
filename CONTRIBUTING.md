@@ -53,6 +53,14 @@ Commit the updated lock with the change. Do not add a switch that skips the chec
 - Describe the user-visible change and how you tested it.
 - `@THE-R1CK3ST-RICK` is the code owner in `.github/CODEOWNERS`. GitHub enforces that only after branch protection requires code-owner review. Until then, request the review anyway.
 
+### Citadel Sentinel Standard v2.0.1 (Pilot)
+
+Internal maintainer pull requests follow **Citadel Sentinel Standard `v2.0.1`** configured in `.citadel/sentinel.yml`:
+
+- **Stage 0 (Pass/Fail, Unscored):** `npm run check`, `npm run lint`, `npm test`, `npm run build`, `npm run verify-fence`, `gitleaks` secret scan + `forbidden_secret_globs`, `placeholder_scan.mjs` (`src tests scripts eslint.config.mjs vitest.config.mjs`), diff-aware `audit_diff.mjs` vs. base, and the `1,500`-line file ceiling.
+- **Risk Tiers (`T0`–`T2`):** Assigned automatically by the highest-risk path touched in `.citadel/sentinel.yml`. Changes to security, fence, compiler, packaging, governance, or CI files are **`T2`** and require cross-model Red-Team review, cross-agent review, and explicit `@THE-R1CK3ST-RICK` sign-off.
+- **Pilot Mode & Rollback:** Until `@THE-R1CK3ST-RICK` sets the formal cutover date from existing CI + `ironcage review` gates to blocking `SRI ≥ 90`, Sentinel `v2.0.1` runs in **advisory pilot mode** alongside `.github/workflows/ci.yml` and `.github/workflows/review.yml`. Rollback is a clean `git revert` of the pilot commit (no runtime or npm-published files depend on `.citadel/sentinel.yml`).
+
 ## Security reports
 
 Use the process in [SECURITY.md](SECURITY.md). Do not open a public issue that contains a credential or a working bypass.
