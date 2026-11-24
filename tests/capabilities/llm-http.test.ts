@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Layer, Option } from "effect";
+import { Cause, Effect, Exit, Fiber, Layer, Option } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_HTTP_TIMEOUT_MS,
@@ -223,6 +223,27 @@ describe("capabilities/llm-http redaction and custom auth", () => {
     expect(seenCalls[0]?.url).not.toContain(sampleCredential);
     expect(seenCalls[0]?.body).not.toContain(sampleCredential);
     expect(response.body).toBe(`echo=${REDACTED_TOKEN}`);
+  });
+
+  it("cancels executeHttps cleanly on Fiber.interrupt without hanging", async () => {
+    const exit = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          executeHttps(
+            {
+              method: "POST",
+              url: "https://192.0.2.1/v1beta/decisions",
+              headers: { "content-type": "application/json" },
+              body: "{}",
+            },
+            { timeoutMs: 5_000, maxResponseBytes: 1024 },
+          ),
+        );
+        yield* Fiber.interrupt(fiber);
+        return yield* Fiber.await(fiber);
+      }),
+    );
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
   });
 });
 

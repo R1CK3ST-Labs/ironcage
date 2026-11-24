@@ -103,7 +103,7 @@ IRONCAGE_API_KEY=... IRONCAGE_KEY_SOURCE=env node scripts/ironcage.mjs doctor --
 - format: `ok` or `invalid`, with a fixed reason code (`empty`, `too-short`, `too-long`, `whitespace`, `unsupported-character`, `unexpected-prefix`)
 - provider reachability: an HTTPS GET to `{base}/models` with no credential and no request body
 
-Default OpenAI keys must start with `sk-`. Default Anthropic keys must start with `sk-ant-`. Default Gemini keys must start with `AIza`. A custom `IRONCAGE_REVIEW_BASE_URL` skips the prefix check and still requires a single-line credential of 20 to 512 printable ASCII characters.
+Default OpenAI keys must start with `sk-`. Default Anthropic keys must start with `sk-ant-`. Default Gemini keys must start with `AIza` or `AQ.`. A custom `IRONCAGE_REVIEW_BASE_URL` skips the prefix check and still requires a single-line credential of 20 to 512 printable ASCII characters.
 
 ```bash
 IRONCAGE_REVIEW_MODEL=reviewer-model node scripts/ironcage.mjs doctor

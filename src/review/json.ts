@@ -1,4 +1,5 @@
-import { Effect, Option, SchemaGetter, type Schema } from "effect";
+import { Effect, type Schema } from "effect";
+import { parseStrictJson } from "../shared/validation.js";
 import { JsonParseError } from "./errors.js";
 
 type MutableJson = Schema.MutableJson;
@@ -11,12 +12,6 @@ type MutableJson = Schema.MutableJson;
  * cannot leak into the error.
  */
 export const parseJsonValue = (text: string): Effect.Effect<MutableJson, JsonParseError> =>
-  SchemaGetter.run(SchemaGetter.parseJson(), Option.some(text), {}).pipe(
-    Effect.mapError(() => new JsonParseError({ details: "text was not valid JSON" })),
-    Effect.flatMap((parsed) => {
-      if (Option.isNone(parsed)) {
-        return Effect.fail(new JsonParseError({ details: "text was not valid JSON" }));
-      }
-      return Effect.succeed(parsed.value);
-    }),
+  parseStrictJson(text, "text was not valid JSON").pipe(
+    Effect.mapError((details) => new JsonParseError({ details })),
   );

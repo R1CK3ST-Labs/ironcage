@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { GEMINI_API_BASE_URL, parseHttpsUrl } from "../shared/validation.js";
 import { ReviewConfigError, ReviewProviderError } from "./errors.js";
 import type { ReviewPrompt } from "./prompt.js";
 import type { HttpCall, HttpResponse } from "../capabilities/llm-http.js";
@@ -10,7 +11,7 @@ export const OPENAI_DEFAULT_URL = "https://api.openai.com/v1";
 
 export const ANTHROPIC_DEFAULT_URL = "https://api.anthropic.com/v1";
 
-export const GEMINI_DEFAULT_URL = "https://generativelanguage.googleapis.com/v1beta";
+export const GEMINI_DEFAULT_URL = GEMINI_API_BASE_URL;
 
 export type ProviderKind = "openai" | "anthropic" | "gemini";
 
@@ -37,30 +38,9 @@ const defaultUrlForKind = (kind: ProviderKind): string => {
 };
 
 const assertHttpsUrl = (raw: string): Effect.Effect<void, ReviewConfigError> =>
-  Effect.try({
-    try: () => new URL(raw),
-    catch: () => new ReviewConfigError({ details: "review base URL is not a valid URL" }),
-  }).pipe(
-    Effect.flatMap((url) => {
-      if (url.protocol !== "https:") {
-        return Effect.fail(
-          new ReviewConfigError({ details: "review base URL must use https" }),
-        );
-      }
-      if (url.username.length > 0 || url.password.length > 0) {
-        return Effect.fail(
-          new ReviewConfigError({
-            details: "review base URL must not contain credentials",
-          }),
-        );
-      }
-      if (url.hostname.length === 0) {
-        return Effect.fail(
-          new ReviewConfigError({ details: "review base URL must include a host" }),
-        );
-      }
-      return Effect.void;
-    }),
+  parseHttpsUrl(raw, "review base URL").pipe(
+    Effect.asVoid,
+    Effect.mapError((details) => new ReviewConfigError({ details })),
   );
 
 /** Resolve the provider kind and https base URL. The API key is not read here. */

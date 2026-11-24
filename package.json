@@ -98,6 +98,10 @@
     "./capabilities/logger": {
       "types": "./dist/capabilities/logger.d.ts",
       "import": "./dist/capabilities/logger.js"
+    },
+    "./decision": {
+      "types": "./dist/decision/index.d.ts",
+      "import": "./dist/decision/index.js"
     }
   },
   "overrides": {

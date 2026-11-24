@@ -12,8 +12,12 @@ const anthropic: LlmEndpoint = { kind: "anthropic", url: ANTHROPIC_DEFAULT_URL }
 const gemini: LlmEndpoint = { kind: "gemini", url: GEMINI_DEFAULT_URL };
 
 describe("key-format", () => {
-  it("validates Gemini default keys with AIza prefix and length bounds", () => {
+  it("validates Gemini default keys with AIza and AQ. prefixes and length bounds", () => {
     expect(inspectKeyFormat("AIza-ironcage-gemini-test", gemini)).toEqual({
+      format: "ok",
+      formatReason: "ok",
+    });
+    expect(inspectKeyFormat("AQ.ironcage-gemini-auth-fixture", gemini)).toEqual({
       format: "ok",
       formatReason: "ok",
     });

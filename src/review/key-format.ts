@@ -57,15 +57,18 @@ const expectsProviderPrefix = (endpoint: LlmEndpoint): boolean => {
   return endpoint.url === GEMINI_DEFAULT_URL;
 };
 
-const prefixFor = (endpoint: LlmEndpoint): string => {
+const prefixesFor = (endpoint: LlmEndpoint): readonly string[] => {
   if (endpoint.kind === "anthropic") {
-    return "sk-ant-";
+    return ["sk-ant-"];
   }
   if (endpoint.kind === "gemini") {
-    return "AIza";
+    return ["AIza", "AQ."];
   }
-  return "sk-";
+  return ["sk-"];
 };
+
+const hasExpectedPrefix = (secret: string, endpoint: LlmEndpoint): boolean =>
+  prefixesFor(endpoint).some((prefix) => secret.startsWith(prefix));
 
 export const inspectKeyFormat = (
   secret: string | null,
@@ -86,7 +89,7 @@ export const inspectKeyFormat = (
   if (secret.length > MAX_API_KEY_LENGTH) {
     return invalid("too-long");
   }
-  if (expectsProviderPrefix(endpoint) && !secret.startsWith(prefixFor(endpoint))) {
+  if (expectsProviderPrefix(endpoint) && !hasExpectedPrefix(secret, endpoint)) {
     return invalid("unexpected-prefix");
   }
   return { format: "ok", formatReason: "ok" };

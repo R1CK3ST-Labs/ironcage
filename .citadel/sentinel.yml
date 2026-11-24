@@ -67,6 +67,7 @@ tiers:
     - "scripts/**"
     - "checklist/**"
     - "src/capabilities/**"
+    - "src/decision/**"
     - "src/security/**"
     - "src/review/**"
     - "**/fence/**"

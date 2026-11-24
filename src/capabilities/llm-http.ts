@@ -1,7 +1,13 @@
 import { Context, Data, Effect, Layer } from "effect";
+import type { IncomingMessage } from "node:http";
 import { request } from "node:https";
 import { AuditLog, Clock } from "../security/audit.js";
-import { declassify, redactSealedText, type ClassifiedToken } from "../security/pii.js";
+import {
+  declassify,
+  isSealedClassifiedBox,
+  redactSealedText,
+  type ClassifiedToken,
+} from "../security/pii.js";
 import { redactSecret } from "../security/redact.js";
 
 export const LLM_HTTP_ACTOR = "capabilities.llm-http";
@@ -49,19 +55,56 @@ export interface AuthorizedHttpResponse {
 const bytesOf = (chunk: Buffer | string): Buffer =>
   typeof chunk === "string" ? Buffer.from(chunk) : chunk;
 
+const collectHttpsResponse = (
+  req: ReturnType<typeof request>,
+  response: IncomingMessage,
+  maxResponseBytes: number,
+  succeed: (value: HttpResponse) => void,
+  fail: (error: Error) => void,
+): void => {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  response.on("data", (chunk: Buffer | string) => {
+    const bytes = bytesOf(chunk);
+    size += bytes.byteLength;
+    if (size > maxResponseBytes) {
+      req.destroy();
+      fail(new Error("https response exceeded the size limit"));
+      return;
+    }
+    chunks.push(bytes);
+  });
+  response.on("end", () => {
+    succeed({
+      status: response.statusCode ?? 0,
+      body: Buffer.concat(chunks).toString("utf8"),
+    });
+  });
+  response.on("error", (error: Error) => {
+    fail(error);
+  });
+};
+
 const performHttpsPost = (
   call: HttpCall,
   timeoutMs: number,
   maxResponseBytes: number,
+  signal?: AbortSignal,
 ): Promise<HttpResponse> =>
   new Promise<HttpResponse>((resolve, reject) => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let reqRef: ReturnType<typeof request> | null = null;
+    const onAbort = (): void => {
+      reqRef?.destroy();
+      fail(new Error("https request aborted"));
+    };
     const clear = (): void => {
       if (timer !== null) {
         clearTimeout(timer);
         timer = null;
       }
+      signal?.removeEventListener("abort", onAbort);
     };
     const fail = (error: Error): void => {
       if (settled) {
@@ -79,6 +122,10 @@ const performHttpsPost = (
       clear();
       resolve(value);
     };
+    if (signal?.aborted) {
+      fail(new Error("https request aborted"));
+      return;
+    }
     const req = request(
       call.url,
       {
@@ -89,29 +136,11 @@ const performHttpsPost = (
         },
       },
       (response) => {
-        const chunks: Buffer[] = [];
-        let size = 0;
-        response.on("data", (chunk: Buffer | string) => {
-          const bytes = bytesOf(chunk);
-          size += bytes.byteLength;
-          if (size > maxResponseBytes) {
-            req.destroy();
-            fail(new Error("https response exceeded the size limit"));
-            return;
-          }
-          chunks.push(bytes);
-        });
-        response.on("end", () => {
-          succeed({
-            status: response.statusCode ?? 0,
-            body: Buffer.concat(chunks).toString("utf8"),
-          });
-        });
-        response.on("error", (error: Error) => {
-          fail(error);
-        });
+        collectHttpsResponse(req, response, maxResponseBytes, succeed, fail);
       },
     );
+    reqRef = req;
+    signal?.addEventListener("abort", onAbort, { once: true });
     req.setTimeout(timeoutMs, () => {
       fail(new Error("https request timed out"));
       req.destroy();
@@ -146,7 +175,7 @@ export const executeHttps = (
     return Effect.fail(new HttpTransportError({ details: "invalid https transport options" }));
   }
   return Effect.tryPromise({
-    try: () => performHttpsPost(call, timeoutMs, maxResponseBytes),
+    try: (signal) => performHttpsPost(call, timeoutMs, maxResponseBytes, signal),
     catch: (error: unknown) =>
       new HttpTransportError({
         details:
@@ -175,6 +204,13 @@ export const executeAuthorizedHttp = (
   HttpTransport | AuditLog | Clock
 > =>
   Effect.gen(function* () {
+    if (!isSealedClassifiedBox(apiKey, "ClassifiedToken")) {
+      return yield* Effect.fail(
+        new HttpTransportError({
+          details: "ClassifiedToken was not issued by a classified schema",
+        }),
+      );
+    }
     const secret = yield* declassify(apiKey, {
       purpose: "auth-handshake",
       actor: LLM_HTTP_ACTOR,

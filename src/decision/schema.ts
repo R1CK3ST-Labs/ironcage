@@ -1,0 +1,392 @@
+import { Effect } from "effect";
+import {
+  GEMINI_API_BASE_URL,
+  hasOwn,
+  hasUnsafeDescriptors,
+  isForbiddenObjectKey,
+  isPlainArray,
+  isSafePlainObject,
+  parsePublicHttpsUrl,
+} from "../shared/validation.js";
+import { DecisionConfigError } from "./errors.js";
+import type {
+  DecisionInput,
+  DecisionInputPart,
+  DecisionMediaKind,
+  DecisionQuestion,
+  DecisionRequest,
+} from "./types.js";
+
+export type * from "./types.js";
+
+export const GEMINI_DECISION_MODEL = "gemini-decision-1";
+export const GEMINI_DECISION_DEFAULT_URL = GEMINI_API_BASE_URL;
+
+export const MAX_DECISION_QUESTIONS = 1_000;
+export const MIN_DECISION_CRITERIA = 2;
+export const MAX_DECISION_CRITERIA = 255;
+export const MAX_DECISION_INPUT_PARTS = 100;
+export const MAX_DECISION_INPUT_CHARS = 500_000;
+export const MAX_DECISION_MEDIA_BYTES = 8_000_000;
+export const MAX_DECISION_INSTRUCTIONS_CHARS = 4_000;
+export const MAX_DECISION_CRITERION_LABEL_CHARS = 120;
+export const MAX_DECISION_CRITERION_DESC_CHARS = 1_000;
+export const MAX_DECISION_BODY_BYTES = 12_000_000;
+export const DECISION_TIMEOUT_MS = 30_000;
+export const MAX_DECISION_RESPONSE_BYTES = 2_000_000;
+
+const VALIDATED_REQUEST_BRAND: unique symbol = Symbol("ironcage.ValidatedDecisionRequest");
+
+export interface ValidatedDecisionRequest {
+  readonly [VALIDATED_REQUEST_BRAND]: true;
+  readonly model: string;
+  readonly input: DecisionInput;
+  readonly questions: Readonly<Record<string, DecisionQuestion>>;
+}
+
+const QUESTION_KEY_PATTERN = /^[A-Za-z0-9_.:-]+$/;
+const MODEL_PATTERN = /^[A-Za-z0-9._-]+$/;
+const SUBTYPE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}$/;
+const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+const MEDIA_KINDS: ReadonlySet<string> = new Set(["image", "audio", "video", "document"]);
+const validatedRequests = new WeakSet<ValidatedDecisionRequest>();
+
+const hasValidMediaMime = (kind: DecisionMediaKind, mime: string): boolean => {
+  if (kind === "document") {
+    return (
+      mime === "application/pdf" ||
+      (mime.startsWith("text/") && SUBTYPE_PATTERN.test(mime.slice("text/".length)))
+    );
+  }
+  const prefix = `${kind}/`;
+  return mime.startsWith(prefix) && SUBTYPE_PATTERN.test(mime.slice(prefix.length));
+};
+
+const validateInputPart = (
+  part: DecisionInputPart,
+): Effect.Effect<
+  { readonly part: DecisionInputPart; readonly chars: number; readonly mediaBytes: number },
+  DecisionConfigError
+> => {
+  if (!isSafePlainObject(part)) {
+    return Effect.fail(
+      new DecisionConfigError({ details: "decision input part must be a plain data object" }),
+    );
+  }
+  if (part.type === "text") {
+    const text = part.text;
+    if (typeof text !== "string" || text.trim().length === 0) {
+      return Effect.fail(
+        new DecisionConfigError({ details: "decision text part must not be empty" }),
+      );
+    }
+    return Effect.succeed({
+      part: Object.freeze({ type: "text", text }),
+      chars: text.length,
+      mediaBytes: 0,
+    });
+  }
+  const kind = part.type;
+  const mime = part.mime_type;
+  if (!MEDIA_KINDS.has(kind) || typeof mime !== "string" || !hasValidMediaMime(kind, mime)) {
+    return Effect.fail(
+      new DecisionConfigError({ details: "decision media mime_type is not supported" }),
+    );
+  }
+  const hasUri = hasOwn(part, "uri");
+  const hasData = hasOwn(part, "data");
+  if (hasUri === hasData) {
+    return Effect.fail(
+      new DecisionConfigError({
+        details: "decision media part must provide exactly one of uri or data",
+      }),
+    );
+  }
+  if (hasUri && "uri" in part) {
+    const rawUri = part.uri;
+    if (typeof rawUri !== "string") {
+      return Effect.fail(
+        new DecisionConfigError({ details: "decision media uri must be a string" }),
+      );
+    }
+    return parsePublicHttpsUrl(rawUri, "decision media uri").pipe(
+      Effect.mapError((details) => new DecisionConfigError({ details })),
+      Effect.map((url) => {
+        const normalizedUri = url.toString();
+        return {
+          part: Object.freeze({ type: kind, uri: normalizedUri, mime_type: mime }),
+          chars: normalizedUri.length,
+          mediaBytes: 0,
+        };
+      }),
+    );
+  }
+  const rawData = "data" in part ? part.data : undefined;
+  if (
+    typeof rawData !== "string" ||
+    rawData.length === 0 ||
+    rawData.length % 4 !== 0 ||
+    !BASE64_PATTERN.test(rawData)
+  ) {
+    return Effect.fail(
+      new DecisionConfigError({ details: "decision inline media data must be valid base64" }),
+    );
+  }
+  const estimatedBytes = Math.ceil((rawData.length * 3) / 4);
+  return Effect.succeed({
+    part: Object.freeze({ type: kind, data: rawData, mime_type: mime }),
+    chars: 0,
+    mediaBytes: estimatedBytes,
+  });
+};
+
+const validateInput = (
+  input: DecisionInput,
+): Effect.Effect<DecisionInput, DecisionConfigError> =>
+  Effect.gen(function* () {
+    if (typeof input === "string") {
+      if (input.trim().length === 0) {
+        return yield* Effect.fail(
+          new DecisionConfigError({ details: "decision input must not be empty" }),
+        );
+      }
+      if (input.length > MAX_DECISION_INPUT_CHARS) {
+        return yield* Effect.fail(
+          new DecisionConfigError({
+            details: `decision input exceeds ${String(MAX_DECISION_INPUT_CHARS)} characters`,
+          }),
+        );
+      }
+      return input;
+    }
+    if (!isPlainArray(input) || hasUnsafeDescriptors(input)) {
+      return yield* Effect.fail(
+        new DecisionConfigError({ details: "decision input must be a string or plain array" }),
+      );
+    }
+    if (input.length === 0 || input.length > MAX_DECISION_INPUT_PARTS) {
+      return yield* Effect.fail(
+        new DecisionConfigError({
+          details: `decision input parts must include 1 to ${String(MAX_DECISION_INPUT_PARTS)} items`,
+        }),
+      );
+    }
+    let totalChars = 0;
+    let totalMediaBytes = 0;
+    const clonedParts: DecisionInputPart[] = [];
+    for (let i = 0; i < input.length; i += 1) {
+      const part = input[i];
+      if (part === undefined) {
+        return yield* Effect.fail(
+          new DecisionConfigError({ details: "decision input parts must not contain holes" }),
+        );
+      }
+      const checked = yield* validateInputPart(part);
+      clonedParts.push(checked.part);
+      totalChars += checked.chars;
+      totalMediaBytes += checked.mediaBytes;
+    }
+    if (totalChars > MAX_DECISION_INPUT_CHARS) {
+      return yield* Effect.fail(
+        new DecisionConfigError({
+          details: `decision text input exceeds ${String(MAX_DECISION_INPUT_CHARS)} characters`,
+        }),
+      );
+    }
+    if (totalMediaBytes > MAX_DECISION_MEDIA_BYTES) {
+      return yield* Effect.fail(
+        new DecisionConfigError({
+          details: `decision inline media exceeds ${String(MAX_DECISION_MEDIA_BYTES)} bytes`,
+        }),
+      );
+    }
+    return Object.freeze(clonedParts);
+  });
+
+const cloneChoiceCriteria = (
+  key: string,
+  criteria: Readonly<Record<string, string>>,
+): Effect.Effect<Readonly<Record<string, string>>, DecisionConfigError> => {
+  if (!isSafePlainObject(criteria)) {
+    return Effect.fail(
+      new DecisionConfigError({ details: `question ${key} criteria must be a plain object` }),
+    );
+  }
+  const entries = Object.entries(criteria);
+  if (entries.length < MIN_DECISION_CRITERIA || entries.length > MAX_DECISION_CRITERIA) {
+    return Effect.fail(
+      new DecisionConfigError({
+        details: `question ${key} must define between ${String(MIN_DECISION_CRITERIA)} and ${String(MAX_DECISION_CRITERIA)} criteria`,
+      }),
+    );
+  }
+  const cloned: Record<string, string> = {};
+  for (const [label, description] of entries) {
+    if (
+      isForbiddenObjectKey(label) ||
+      label.trim().length === 0 ||
+      label.length > MAX_DECISION_CRITERION_LABEL_CHARS ||
+      typeof description !== "string" ||
+      description.trim().length === 0 ||
+      description.length > MAX_DECISION_CRITERION_DESC_CHARS
+    ) {
+      return Effect.fail(
+        new DecisionConfigError({
+          details: `question ${key} criteria labels and descriptions must be safe bounded text`,
+        }),
+      );
+    }
+    cloned[label] = description;
+  }
+  return Effect.succeed(Object.freeze(cloned));
+};
+
+const cloneScoreCriteria = (
+  key: string,
+  criteria: readonly string[],
+): Effect.Effect<readonly string[], DecisionConfigError> => {
+  if (
+    !isPlainArray(criteria) ||
+    hasUnsafeDescriptors(criteria) ||
+    criteria.length < MIN_DECISION_CRITERIA ||
+    criteria.length > MAX_DECISION_CRITERIA
+  ) {
+    return Effect.fail(
+      new DecisionConfigError({
+        details: `question ${key} must define between ${String(MIN_DECISION_CRITERIA)} and ${String(MAX_DECISION_CRITERIA)} ordered score criteria`,
+      }),
+    );
+  }
+  const cloned: string[] = [];
+  for (let i = 0; i < criteria.length; i += 1) {
+    const level = criteria[i];
+    if (
+      typeof level !== "string" ||
+      level.trim().length === 0 ||
+      level.length > MAX_DECISION_CRITERION_DESC_CHARS
+    ) {
+      return Effect.fail(
+        new DecisionConfigError({
+          details: `question ${key} score criteria entries must be non-empty bounded text`,
+        }),
+      );
+    }
+    cloned.push(level);
+  }
+  return Effect.succeed(Object.freeze(cloned));
+};
+
+const cloneValidatedQuestion = (
+  key: string,
+  question: DecisionQuestion,
+): Effect.Effect<DecisionQuestion, DecisionConfigError> => {
+  if (!isSafePlainObject(question)) {
+    return Effect.fail(
+      new DecisionConfigError({ details: `question ${key} must be a plain data object` }),
+    );
+  }
+  if (isForbiddenObjectKey(key) || !QUESTION_KEY_PATTERN.test(key)) {
+    return Effect.fail(
+      new DecisionConfigError({ details: "decision question key must be a safe identifier" }),
+    );
+  }
+  const instructions = question.instructions;
+  if (
+    typeof instructions !== "string" ||
+    instructions.trim().length === 0 ||
+    instructions.length > MAX_DECISION_INSTRUCTIONS_CHARS
+  ) {
+    return Effect.fail(
+      new DecisionConfigError({
+        details: `question ${key} instructions must be 1 to ${String(MAX_DECISION_INSTRUCTIONS_CHARS)} characters`,
+      }),
+    );
+  }
+  if (question.type === "choice") {
+    return cloneChoiceCriteria(key, question.criteria).pipe(
+      Effect.map((criteria) => Object.freeze({ type: "choice", instructions, criteria })),
+    );
+  }
+  if (question.type === "score") {
+    return cloneScoreCriteria(key, question.criteria).pipe(
+      Effect.map((criteria) => Object.freeze({ type: "score", instructions, criteria })),
+    );
+  }
+  const questionType: string = question.type;
+  if (questionType === "noul") {
+    return Effect.succeed(Object.freeze({ type: "noul", instructions }));
+  }
+  return Effect.fail(
+    new DecisionConfigError({ details: `question ${key} has an unsupported type` }),
+  );
+};
+
+/**
+ * Validate and deep-freeze a Gemini Decision 1 request before credential
+ * declassification. Returns a WeakSet-tracked `ValidatedDecisionRequest`.
+ */
+export const validateDecisionRequest = (
+  request: DecisionRequest,
+): Effect.Effect<ValidatedDecisionRequest, DecisionConfigError> =>
+  Effect.gen(function* () {
+    if (!isSafePlainObject(request)) {
+      return yield* Effect.fail(
+        new DecisionConfigError({ details: "decision request must be plain data objects" }),
+      );
+    }
+    const rawQuestions = request.questions;
+    if (!isSafePlainObject(rawQuestions)) {
+      return yield* Effect.fail(
+        new DecisionConfigError({ details: "decision request must be plain data objects" }),
+      );
+    }
+    const rawModel = request.model ?? GEMINI_DECISION_MODEL;
+    if (typeof rawModel !== "string") {
+      return yield* Effect.fail(
+        new DecisionConfigError({ details: "decision model identifier is invalid" }),
+      );
+    }
+    const model = rawModel.trim();
+    if (model.length === 0 || !MODEL_PATTERN.test(model)) {
+      return yield* Effect.fail(
+        new DecisionConfigError({ details: "decision model identifier is invalid" }),
+      );
+    }
+    const normalizedInput = yield* validateInput(request.input);
+    const entries = Object.entries(rawQuestions);
+    if (entries.length === 0 || entries.length > MAX_DECISION_QUESTIONS) {
+      return yield* Effect.fail(
+        new DecisionConfigError({
+          details: `decision request must include 1 to ${String(MAX_DECISION_QUESTIONS)} questions`,
+        }),
+      );
+    }
+    const clonedQuestions: Record<string, DecisionQuestion> = {};
+    for (const [key, question] of entries) {
+      clonedQuestions[key] = yield* cloneValidatedQuestion(key, question);
+    }
+    const validated: ValidatedDecisionRequest = Object.freeze<ValidatedDecisionRequest>({
+      [VALIDATED_REQUEST_BRAND]: true,
+      model,
+      input: normalizedInput,
+      questions: Object.freeze(clonedQuestions),
+    });
+    validatedRequests.add(validated);
+    return validated;
+  });
+
+/** Verify WeakSet provenance or re-validate an unverified request object. */
+export const ensureValidatedDecisionRequest = (
+  request: DecisionRequest | ValidatedDecisionRequest,
+): Effect.Effect<ValidatedDecisionRequest, DecisionConfigError> => {
+  const candidate: unknown = request;
+  if (
+    typeof candidate === "object" &&
+    candidate !== null &&
+    VALIDATED_REQUEST_BRAND in request &&
+    validatedRequests.has(request)
+  ) {
+    return Effect.succeed(request);
+  }
+  return validateDecisionRequest(request);
+};
