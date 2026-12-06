@@ -24,6 +24,7 @@ export function inspectIntrinsicFreezeStatus(): {
   readonly prepareStackTraceWritable: boolean;
   readonly prepareStackTraceConfigurable: boolean;
   readonly regexpLegacyStaticsRemoved: boolean;
+  readonly regexpCompileRemoved: boolean;
   readonly globalBindingsLocked: boolean;
   readonly frozenStatus: Readonly<Record<string, boolean>>;
 };
@@ -37,7 +38,11 @@ export function hardenEffectPrimitives(): SubHardenReport;
 
 export function inspectEffectFreezeStatus(): Readonly<Record<string, boolean>>;
 
-export function hardenZodGlobals(): SubHardenReport;
+export interface ZodHardenReport extends SubHardenReport {
+  readonly sealedRegexes: readonly string[];
+}
+
+export function hardenZodGlobals(): ZodHardenReport;
 
 export function inspectZodFreezeStatus(): Readonly<Record<string, boolean>>;
 

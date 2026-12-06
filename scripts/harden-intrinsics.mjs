@@ -412,6 +412,21 @@ export const hardenIntrinsics = (options = {}) => {
     }
   }
 
+  try {
+    delete RegExp.prototype.compile;
+    if ("compile" in RegExp.prototype || Object.hasOwn(RegExp.prototype, "compile")) {
+      failed.push({
+        label: "RegExp.prototype.compile",
+        error: "Failed to delete RegExp.prototype.compile",
+      });
+    }
+  } catch (error) {
+    failed.push({
+      label: "RegExp.prototype.compile",
+      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    });
+  }
+
   for (const name of collectGlobalIntrinsicNames()) {
     const value = globalThis[name];
     if (
@@ -514,19 +529,36 @@ export const inspectIntrinsicFreezeStatus = () => {
     (prop) => !(prop in RegExp) && !Object.hasOwn(RegExp, prop),
   );
   frozenStatus["RegExp.legacyStaticsRemoved"] = regexpLegacyStaticsRemoved;
+  const regexpCompileRemoved =
+    !("compile" in RegExp.prototype) && !Object.hasOwn(RegExp.prototype, "compile");
+  frozenStatus["RegExp.prototype.compileRemoved"] = regexpCompileRemoved;
   const stackDesc = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
   return {
     weakMapProtoFrozen: Object.isFrozen(WeakMap.prototype),
     prepareStackTraceWritable: stackDesc?.writable ?? true,
     prepareStackTraceConfigurable: stackDesc?.configurable ?? true,
     regexpLegacyStaticsRemoved,
+    regexpCompileRemoved,
     globalBindingsLocked,
     frozenStatus,
   };
 };
 
+const NEUTERED_REGISTRY_MUTATORS = Object.freeze({
+  add: Object.freeze(function disabledGlobalRegistryAdd() {
+    throw new TypeError("z.globalRegistry.add() is disabled after runtime hardening");
+  }),
+  remove: Object.freeze(function disabledGlobalRegistryRemove() {
+    throw new TypeError("z.globalRegistry.remove() is disabled after runtime hardening");
+  }),
+  clear: Object.freeze(function disabledGlobalRegistryClear() {
+    throw new TypeError("z.globalRegistry.clear() is disabled after runtime hardening");
+  }),
+});
+
 export const hardenZodGlobals = () => {
   const frozen = [];
+  const sealedRegexes = [];
   const failed = [];
   try {
     z.object({ _: z.string() }).safeParse({});
@@ -560,23 +592,68 @@ export const hardenZodGlobals = () => {
       });
     }
   }
-  freezeIfPresent("zod.globalRegistry", z.globalRegistry, frozen, failed);
+  if (z.globalRegistry !== null && z.globalRegistry !== undefined && typeof z.globalRegistry === "object") {
+    for (const method of ["add", "remove", "clear"]) {
+      try {
+        Object.defineProperty(z.globalRegistry, method, {
+          value: NEUTERED_REGISTRY_MUTATORS[method],
+          writable: false,
+          configurable: false,
+          enumerable: false,
+        });
+      } catch (error) {
+        failed.push({
+          label: `zod.globalRegistry.${method}`,
+          error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+        });
+      }
+    }
+    freezeIfPresent("zod.globalRegistry", z.globalRegistry, frozen, failed);
+    const regProto = Object.getPrototypeOf(z.globalRegistry);
+    if (regProto !== null && regProto !== Object.prototype) {
+      freezeIfPresent("zod.globalRegistry.prototype", regProto, frozen, failed);
+    }
+  }
   if (z.regexes !== null && z.regexes !== undefined && typeof z.regexes === "object") {
+    if (z.regexes[Symbol.toStringTag] === "Module") {
+      // ES Module Namespace objects are non-extensible and reject all property writes with
+      // TypeError, but Object.freeze throws because module bindings report writable: true.
+      if (!Object.isExtensible(z.regexes)) {
+        frozen.push("zod.regexes");
+      } else {
+        failed.push({
+          label: "zod.regexes",
+          error: "Expected module namespace zod.regexes to be non-extensible",
+        });
+      }
+    } else {
+      freezeIfPresent("zod.regexes", z.regexes, frozen, failed);
+    }
     for (const [key, value] of Object.entries(z.regexes)) {
-      if (value !== null && typeof value === "object") {
+      if (typeof value === "function") {
+        freezeIfPresent(`zod.regexes.${key}`, value, frozen, failed);
+      } else if (value instanceof RegExp) {
+        // Zod 4 (node_modules/zod/v4/core/checks.js:344,363) unconditionally writes
+        // `def.pattern.lastIndex = 0` in strict mode before `.test()`, so freezing
+        // `z.regexes.*` RegExp instances crashes `z.email().safeParse(...)`.
+        // `Object.preventExtensions(value)` plus deleting `RegExp.prototype.compile`
+        // and freezing `RegExp.prototype` keeps pattern/flags immutable without
+        // breaking Zod's `lastIndex = 0` reset.
         try {
           Object.preventExtensions(value);
-          frozen.push(`zod.regexes.${key}`);
+          sealedRegexes.push(`zod.regexes.${key}`);
         } catch (error) {
           failed.push({
             label: `zod.regexes.${key}`,
             error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
           });
         }
+      } else if (value !== null && typeof value === "object") {
+        freezeIfPresent(`zod.regexes.${key}`, value, frozen, failed);
       }
     }
   }
-  return { frozen, failed };
+  return { frozen, sealedRegexes, failed };
 };
 
 class __HardenTaggedErrorProbe extends Data.TaggedError("__HardenTaggedErrorProbe") {}
@@ -652,11 +729,38 @@ export const inspectZodFreezeStatus = () => {
   const cfgDesc = Object.getOwnPropertyDescriptor(globalThis, "__zod_globalConfig");
   frozenStatus["globalThis.__zod_globalConfig"] =
     cfgDesc !== undefined && cfgDesc.writable === false && cfgDesc.configurable === false;
-  frozenStatus["zod.globalRegistry"] = Object.isFrozen(z.globalRegistry);
+  const regProto =
+    z.globalRegistry !== null && z.globalRegistry !== undefined
+      ? Object.getPrototypeOf(z.globalRegistry)
+      : null;
+  frozenStatus["zod.globalRegistry.shallowFrozen"] =
+    Object.isFrozen(z.globalRegistry) &&
+    (regProto === null || regProto === Object.prototype || Object.isFrozen(regProto));
+  frozenStatus["zod.globalRegistry.mutatorsNeutered"] = ["add", "remove", "clear"].every(
+    (method) => {
+      const desc = Object.getOwnPropertyDescriptor(z.globalRegistry, method);
+      return (
+        desc !== undefined &&
+        desc.value === NEUTERED_REGISTRY_MUTATORS[method] &&
+        desc.writable === false &&
+        desc.configurable === false
+      );
+    },
+  );
   if (z.regexes !== null && z.regexes !== undefined && typeof z.regexes === "object") {
+    frozenStatus["zod.regexes"] =
+      z.regexes[Symbol.toStringTag] === "Module"
+        ? !Object.isExtensible(z.regexes)
+        : Object.isFrozen(z.regexes);
+    const compileRemoved = !("compile" in RegExp.prototype);
     for (const [key, value] of Object.entries(z.regexes)) {
-      if (value !== null && typeof value === "object") {
-        frozenStatus[`zod.regexes.${key}`] = !Object.isExtensible(value);
+      if (typeof value === "function") {
+        frozenStatus[`zod.regexes.${key}`] = Object.isFrozen(value);
+      } else if (value instanceof RegExp) {
+        frozenStatus[`zod.regexes.${key}.nonExtensible`] =
+          !Object.isExtensible(value) && compileRemoved;
+      } else if (value !== null && typeof value === "object") {
+        frozenStatus[`zod.regexes.${key}`] = Object.isFrozen(value);
       }
     }
   }

@@ -114,6 +114,10 @@ export function probeNonEntryHostImportIroncageBin(): {
   }[];
 };
 
+export function probeRegExpCompileAndZodRegistryHardened(): CliResult;
+
+export function probeClassifiedEmailIndependentOfZodRegexes(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

@@ -115,13 +115,13 @@ export const makeClassifiedSchema = <Tag extends string>(
   });
 };
 
-const EMAIL_PATTERN =
-  /^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$/;
-Object.preventExtensions(EMAIL_PATTERN);
+const EMAIL_PATTERN = Object.freeze(
+  /^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$/,
+);
 
 export const ClassifiedEmail: ClassifiedSchema<"ClassifiedEmail"> = makeClassifiedSchema(
   "ClassifiedEmail",
-  z.email({ pattern: EMAIL_PATTERN }),
+  z.string().refine((val) => EMAIL_PATTERN.test(val), { message: "Invalid email address" }),
 );
 export type ClassifiedEmail = ClassifiedBox<"ClassifiedEmail">;
 

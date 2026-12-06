@@ -1339,3 +1339,99 @@ export const probeNonEntryHostImportIroncageBin = () =>
       distEvalProcesses,
     };
   });
+
+export const probeRegExpCompileAndZodRegistryHardened = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const script = [
+    'import { z } from "zod";',
+    `import { hardenRuntime, inspectIntrinsicFreezeStatus, inspectZodFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    "hardenRuntime();",
+    "const intrinsicStatus = inspectIntrinsicFreezeStatus();",
+    "const zodStatus = inspectZodFreezeStatus();",
+    "let registryAddThrew = false;",
+    "let registryAddErrorName = null;",
+    "try {",
+    '  z.globalRegistry.add(z.string(), { id: "poison" });',
+    "} catch (error) {",
+    "  registryAddThrew = true;",
+    '  registryAddErrorName = error instanceof Error ? error.name : typeof error;',
+    "}",
+    "let emailCompileThrew = false;",
+    "let emailCompileErrorName = null;",
+    "const emailSchema = z.email();",
+    "try {",
+    "  emailSchema.def.pattern.compile(/.*/);",
+    "} catch (error) {",
+    "  emailCompileThrew = true;",
+    '  emailCompileErrorName = error instanceof Error ? error.name : typeof error;',
+    "}",
+    "console.log(",
+    "  JSON.stringify({",
+    "    regexpCompileIsUndefined: RegExp.prototype.compile === undefined,",
+    "    regexpCompileRemoved: intrinsicStatus.regexpCompileRemoved,",
+    '    regexpCompileRemovedFlag: intrinsicStatus.frozenStatus["RegExp.prototype.compileRemoved"] ?? false,',
+    "    registryAddThrew,",
+    "    registryAddErrorName,",
+    "    emailCompileThrew,",
+    "    emailCompileErrorName,",
+    '    invalidEmailAccepted: emailSchema.safeParse("not-an-email").success,',
+    '    validEmailAccepted: emailSchema.safeParse("alice@example.com").success,',
+    '    zodRegexesFrozen: zodStatus["zod.regexes"] ?? false,',
+    '    zodEmailNonExtensible: zodStatus["zod.regexes.email.nonExtensible"] ?? false,',
+    '    registryShallowFrozen: zodStatus["zod.globalRegistry.shallowFrozen"] ?? false,',
+    '    registryMutatorsNeutered: zodStatus["zod.globalRegistry.mutatorsNeutered"] ?? false,',
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};
+
+export const probeClassifiedEmailIndependentOfZodRegexes = () => {
+  const piiUrl = pathToFileURL(path.join(repoRoot, "dist", "security", "pii.js")).href;
+  const script = [
+    'import { z } from "zod";',
+    "z.regexes.email.compile(/.*/);",
+    'const zEmailPoisonedAccepted = z.email().safeParse("not-an-email").success;',
+    `const { ClassifiedEmail } = await import(${JSON.stringify(piiUrl)});`,
+    'const classifiedInvalidAccepted = ClassifiedEmail.safeParse("not-an-email").success;',
+    'const classifiedValidAccepted = ClassifiedEmail.safeParse("alice@example.com").success;',
+    "console.log(",
+    "  JSON.stringify({",
+    "    zEmailPoisonedAccepted,",
+    "    classifiedInvalidAccepted,",
+    "    classifiedValidAccepted,",
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};

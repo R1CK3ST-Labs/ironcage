@@ -44,6 +44,7 @@ import { EXPLICIT_INTRINSIC_NAMES, SKIPPED_PROTOTYPES } from "../../scripts/hard
 import {
   isAllowedHarnessWritePath,
   probeBootstrapHardenFailClosed,
+  probeClassifiedEmailIndependentOfZodRegexes,
   probeGlobalUrlRebindBlocked,
   probeHardenLateGlobalAndFrozenLists,
   probeHardenOptInFailClosed,
@@ -54,6 +55,7 @@ import {
   probeNativeErrorSubclassesHardened,
   probeNonEntryHostImportIroncageBin,
   probePackedHardenExport,
+  probeRegExpCompileAndZodRegistryHardened,
   probeRegExpLegacyStaticsRemoved,
   probeZodRegexesHardened,
   readRepoText,
@@ -2202,5 +2204,64 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       expect(hostProc.distLoadCount).toBe(0);
       expect(hostProc.distModules).toEqual([]);
     }
+  }, 60_000);
+
+  it("deletes RegExp.prototype.compile, neuters z.globalRegistry, and reports truthful Zod hardening status (R10-5)", () => {
+    const res = probeRegExpCompileAndZodRegistryHardened();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        regexpCompileIsUndefined: z.boolean(),
+        regexpCompileRemoved: z.boolean(),
+        regexpCompileRemovedFlag: z.boolean(),
+        registryAddThrew: z.boolean(),
+        registryAddErrorName: z.string().nullable(),
+        emailCompileThrew: z.boolean(),
+        emailCompileErrorName: z.string().nullable(),
+        invalidEmailAccepted: z.boolean(),
+        validEmailAccepted: z.boolean(),
+        zodRegexesFrozen: z.boolean(),
+        zodEmailNonExtensible: z.boolean(),
+        registryShallowFrozen: z.boolean(),
+        registryMutatorsNeutered: z.boolean(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect({
+      regexpCompileIsUndefined: parsed.regexpCompileIsUndefined,
+      emailCompileThrew: parsed.emailCompileThrew,
+      invalidEmailAccepted: parsed.invalidEmailAccepted,
+      validEmailAccepted: parsed.validEmailAccepted,
+    }).toEqual({
+      regexpCompileIsUndefined: true,
+      emailCompileThrew: true,
+      invalidEmailAccepted: false,
+      validEmailAccepted: true,
+    });
+    expect(parsed.regexpCompileRemoved).toBe(true);
+    expect(parsed.regexpCompileRemovedFlag).toBe(true);
+    expect(parsed.registryAddThrew).toBe(true);
+    expect(parsed.registryAddErrorName).toBe("TypeError");
+    expect(parsed.emailCompileErrorName).toBe("TypeError");
+    expect(parsed.zodRegexesFrozen).toBe(true);
+    expect(parsed.zodEmailNonExtensible).toBe(true);
+    expect(parsed.registryShallowFrozen).toBe(true);
+    expect(parsed.registryMutatorsNeutered).toBe(true);
+  }, 60_000);
+
+  it("keeps ClassifiedEmail immune to unhardened z.regexes.email.compile poisoning via frozen EMAIL_PATTERN (R10-14)", () => {
+    const res = probeClassifiedEmailIndependentOfZodRegexes();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        zEmailPoisonedAccepted: z.boolean(),
+        classifiedInvalidAccepted: z.boolean(),
+        classifiedValidAccepted: z.boolean(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.zEmailPoisonedAccepted).toBe(true);
+    expect(parsed.classifiedInvalidAccepted).toBe(false);
+    expect(parsed.classifiedValidAccepted).toBe(true);
   }, 60_000);
 });
