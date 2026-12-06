@@ -528,10 +528,14 @@ export const hardenIntrinsics = (options = {}) => {
   const failed = [];
 
   if (requireCodegenFlag && !isEvalBlockedByBehavior()) {
-    failed.push({
+    const codegenFailure = {
       label: "process.codegenFlag",
       error: "--disallow-code-generation-from-strings is not active (EvalError guard inactive)",
-    });
+    };
+    if (throwOnFailure) {
+      throw formatHardenFailureError(codegenFailure);
+    }
+    failed.push(codegenFailure);
   }
 
   if (lockPrepareStackTrace) {
@@ -1150,6 +1154,12 @@ export const inspectZodFreezeStatus = () => {
 export const hardenRuntime = (options = {}) => {
   const throwOnFailure = options?.throwOnFailure ?? true;
   const requireCodegenFlag = options?.requireCodegenFlag ?? true;
+  if (throwOnFailure && requireCodegenFlag && !isEvalBlockedByBehavior()) {
+    throw formatHardenFailureError({
+      label: "process.codegenFlag",
+      error: "--disallow-code-generation-from-strings is not active (EvalError guard inactive)",
+    });
+  }
   const intrinsicReport = hardenIntrinsics({
     ...options,
     throwOnFailure: false,

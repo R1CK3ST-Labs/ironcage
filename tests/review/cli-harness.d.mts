@@ -144,6 +144,11 @@ export function probeHardenRuntimeSealedRegexesReport(): {
   readonly bootstrap: CliResult;
 };
 
+export function probeHardenFailFastBeforeFreezeOnMissingCodegen(): {
+  readonly runtime: CliResult;
+  readonly intrinsics: CliResult;
+};
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

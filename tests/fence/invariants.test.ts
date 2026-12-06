@@ -54,6 +54,7 @@ import {
   probeConsumerGlobalStaysMutableAfterHardenRuntime,
   probeEffectAndZodInstancePrototypesHardened,
   probeGlobalUrlRebindBlocked,
+  probeHardenFailFastBeforeFreezeOnMissingCodegen,
   probeHardenLateGlobalAndFrozenLists,
   probeHardenOptInFailClosed,
   probeHardenRequireCodegenFlag,
@@ -2636,5 +2637,31 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(bootstrapParsed.bootstrapFailedCount).toBe(0);
     expect(bootstrapParsed.bootstrapSealedRegexes).toContain("zod.regexes.email");
     expect(bootstrapParsed.bootstrapSealedRegexes).toContain("zod.regexes.uuid4");
+  }, 60_000);
+
+  it("fails fast on missing requireCodegenFlag before freezing Object.prototype when throwOnFailure is true (R11-10)", () => {
+    const res = probeHardenFailFastBeforeFreezeOnMissingCodegen();
+    const FailFastSchema = z.object({
+      threw: z.boolean(),
+      errorMessage: z.string().nullable(),
+      objectProtoExtensible: z.boolean(),
+      objectProtoFrozen: z.boolean(),
+    });
+
+    expect(res.runtime.status, res.runtime.stderr).toBe(0);
+    const runtimeParsed = FailFastSchema.parse(JSON.parse(res.runtime.stdout.trim()));
+    expect(runtimeParsed.threw).toBe(true);
+    expect(runtimeParsed.errorMessage).toContain("ironcage/harden check failed (process.codegenFlag)");
+    expect(runtimeParsed.objectProtoExtensible).toBe(true);
+    expect(runtimeParsed.objectProtoFrozen).toBe(false);
+
+    expect(res.intrinsics.status, res.intrinsics.stderr).toBe(0);
+    const intrinsicsParsed = FailFastSchema.parse(JSON.parse(res.intrinsics.stdout.trim()));
+    expect(intrinsicsParsed.threw).toBe(true);
+    expect(intrinsicsParsed.errorMessage).toContain(
+      "ironcage/harden check failed (process.codegenFlag)",
+    );
+    expect(intrinsicsParsed.objectProtoExtensible).toBe(true);
+    expect(intrinsicsParsed.objectProtoFrozen).toBe(false);
   }, 60_000);
 });

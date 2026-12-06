@@ -2045,3 +2045,79 @@ export const probeHardenRuntimeSealedRegexesReport = () => {
     },
   };
 };
+
+export const probeHardenFailFastBeforeFreezeOnMissingCodegen = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const runtimeScript = [
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    "let threw = false;",
+    "let errorMessage = null;",
+    "try {",
+    "  hardenRuntime();",
+    "} catch (error) {",
+    "  threw = true;",
+    '  errorMessage = error instanceof Error ? error.message : String(error);',
+    "}",
+    "console.log(",
+    "  JSON.stringify({",
+    "    threw,",
+    "    errorMessage,",
+    "    objectProtoExtensible: Object.isExtensible(Object.prototype),",
+    "    objectProtoFrozen: Object.isFrozen(Object.prototype),",
+    "  }),",
+    ");",
+  ].join("\n");
+  const intrinsicsScript = [
+    `import { hardenIntrinsics } from ${JSON.stringify(hardenUrl)};`,
+    "let threw = false;",
+    "let errorMessage = null;",
+    "try {",
+    "  hardenIntrinsics({ requireCodegenFlag: true });",
+    "} catch (error) {",
+    "  threw = true;",
+    '  errorMessage = error instanceof Error ? error.message : String(error);',
+    "}",
+    "console.log(",
+    "  JSON.stringify({",
+    "    threw,",
+    "    errorMessage,",
+    "    objectProtoExtensible: Object.isExtensible(Object.prototype),",
+    "    objectProtoFrozen: Object.isFrozen(Object.prototype),",
+    "  }),",
+    ");",
+  ].join("\n");
+  const runtimeRes = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", runtimeScript],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  const intrinsicsRes = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", intrinsicsScript],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    runtime: {
+      status: runtimeRes.status ?? 1,
+      stdout: runtimeRes.stdout ?? "",
+      stderr: runtimeRes.stderr ?? "",
+    },
+    intrinsics: {
+      status: intrinsicsRes.status ?? 1,
+      stdout: intrinsicsRes.stdout ?? "",
+      stderr: intrinsicsRes.stderr ?? "",
+    },
+  };
+};

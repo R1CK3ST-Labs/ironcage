@@ -21,6 +21,9 @@ export interface HardenOptions {
   /**
    * Verify `--disallow-code-generation-from-strings` is active via a behavioral `EvalError`
    * probe and record a `process.codegenFlag` failure when inactive.
+   * When `throwOnFailure` is `true` (the default), fails fast before freezing or mutating any
+   * prototype or global; if a later target freeze fails (`extraTargets`, etc.), prior freezes
+   * are not rolled back and any throw must be treated as fatal.
    * Defaults to `true` in {@link hardenRuntime} and `false` in {@link hardenIntrinsics}.
    */
   readonly requireCodegenFlag?: boolean;
@@ -32,6 +35,9 @@ export type HardenIntrinsicsOptions = HardenOptions;
 /**
  * Freeze built-in JavaScript intrinsics, prototypes, and `globalThis` intrinsic/host bindings.
  * Defaults to `{ throwOnFailure: true, lockPrepareStackTrace: true, requireCodegenFlag: false }`.
+ * When `throwOnFailure` and `requireCodegenFlag` are both `true`, fails fast before freezing any
+ * prototype or global. If a later target freeze fails (`extraTargets`, etc.), prior freezes are
+ * not rolled back, so any throw must be treated as fatal.
  */
 export function hardenIntrinsics(options?: HardenOptions): HardenReport;
 
@@ -66,6 +72,9 @@ export function inspectZodFreezeStatus(): Readonly<Record<string, boolean>>;
  * Full fail-closed runtime hardening for library consumers importing `dist/`: freezes built-in
  * intrinsics and `globalThis` bindings, Effect primitives/error bases, and Zod globals.
  * Defaults to `{ throwOnFailure: true, lockPrepareStackTrace: true, requireCodegenFlag: true }`
- * (throws fail-closed when Node was not started with `--disallow-code-generation-from-strings`).
+ * (fails fast before freezing any prototype or global when Node was not started with
+ * `--disallow-code-generation-from-strings`). If a later target freeze fails (`extraTargets`,
+ * etc.), prior freezes are not rolled back, so any `hardenRuntime()` throw must be treated as
+ * fatal.
  */
 export function hardenRuntime(options?: HardenOptions): HardenReport;
