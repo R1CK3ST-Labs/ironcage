@@ -743,7 +743,7 @@ describe("runGateCommand and runFastGatePreflight mocked provider paths", () => 
     expect(Effect.runSync(ConfigProvider.ConfigProvider)).toBe(warmedConfig);
   });
 
-  it("clears unseeded default-value cache entries on cold-ref restore after reads inside containment (R10-12)", async () => {
+  it("clears unseeded default-value cache entries on cold-ref restore after reads inside containment (R10-12, R11-5)", async () => {
     const cacheKey = "~effect/Context/defaultValue";
     const originalLoggers = Effect.runSync(Logger.CurrentLoggers);
     const originalConsole = Effect.runSync(Console.Console);
@@ -760,17 +760,30 @@ describe("runGateCommand and runFastGatePreflight mocked provider paths", () => 
     expect(hasRefDefaultCacheEntry(Console.Console, cacheKey)).toBe(false);
     expect(hasRefDefaultCacheEntry(ConfigProvider.ConfigProvider, cacheKey)).toBe(false);
 
+    // Use a non-default override cacheKey so Effect's own reads inside containment
+    // lazily populate "~effect/Context/defaultValue" with the silent defaults while
+    // saveAndOverrideRef's normal cacheKey restore only deletes "x-other".
     const inside = await runContainedPromise(
       Effect.sync(() => ({
         loggerCount: Effect.runSync(Logger.CurrentLoggers).size,
         consoleIsSilent: Effect.runSync(Console.Console) === silentConsole,
         pathIsNone: Option.isNone(Effect.runSync(Config.String("PATH").pipe(Effect.option))),
+        loggersPopulatedDefaultCache: hasRefDefaultCacheEntry(Logger.CurrentLoggers, cacheKey),
+        consolePopulatedDefaultCache: hasRefDefaultCacheEntry(Console.Console, cacheKey),
+        configPopulatedDefaultCache: hasRefDefaultCacheEntry(
+          ConfigProvider.ConfigProvider,
+          cacheKey,
+        ),
       })),
+      { cacheKeys: { loggers: "x-other", console: "x-other", config: "x-other" } },
     );
     expect(inside).toEqual({
       loggerCount: 0,
       consoleIsSilent: true,
       pathIsNone: true,
+      loggersPopulatedDefaultCache: true,
+      consolePopulatedDefaultCache: true,
+      configPopulatedDefaultCache: true,
     });
 
     // After exiting containment, no stale silent cache entries may remain on the cold refs
