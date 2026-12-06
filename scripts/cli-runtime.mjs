@@ -31,42 +31,63 @@ export const CLI_CONTAINMENT_LAYER = Layer.mergeAll(
 );
 
 const DEFAULT_VALUE_CACHE_KEY = "~effect/Context/defaultValue";
+const SELF_CHECK_STDERR_MSG =
+  "ironcage: CLI containment self-check failed; refusing to run uncontained\n";
 
 let containmentDepth = 0;
 let restoreRootDefaults = null;
 
-const saveAndOverrideRef = (ref, val) => {
-  const hadCached = Object.hasOwn(ref, DEFAULT_VALUE_CACHE_KEY);
-  const cachedValue = hadCached ? ref[DEFAULT_VALUE_CACHE_KEY] : undefined;
+const saveAndOverrideRef = (ref, val, cacheKey = DEFAULT_VALUE_CACHE_KEY) => {
+  const hasKey = typeof cacheKey === "string" && cacheKey.length > 0;
+  const hadCached = hasKey && Object.hasOwn(ref, cacheKey);
+  const cachedValue = hadCached ? ref[cacheKey] : undefined;
   const defaultValue = ref.defaultValue;
   ref.defaultValue = () => val;
-  ref[DEFAULT_VALUE_CACHE_KEY] = val;
+  if (hasKey) {
+    ref[cacheKey] = val;
+  }
   return () => {
     ref.defaultValue = defaultValue;
-    if (hadCached) {
-      ref[DEFAULT_VALUE_CACHE_KEY] = cachedValue;
-    } else {
-      delete ref[DEFAULT_VALUE_CACHE_KEY];
+    if (hasKey) {
+      if (hadCached) {
+        ref[cacheKey] = cachedValue;
+      } else {
+        delete ref[cacheKey];
+      }
     }
   };
 };
 
-const withContainedRootDefaults = (effect) =>
+const withContainedRootDefaults = (effect, deps = {}) =>
   Effect.gen(function* () {
     const loggers = yield* Logger.CurrentLoggers;
     const con = yield* Console.Console;
     const cfg = yield* ConfigProvider.ConfigProvider;
+    const cacheKey =
+      deps.cacheKey !== undefined ? deps.cacheKey : DEFAULT_VALUE_CACHE_KEY;
+    const proc = deps.proc ?? process;
     return yield* Effect.acquireUseRelease(
       Effect.sync(() => {
         if (containmentDepth === 0) {
-          const restoreLoggers = saveAndOverrideRef(Logger.CurrentLoggers, loggers);
-          const restoreConsole = saveAndOverrideRef(Console.Console, con);
-          const restoreConfig = saveAndOverrideRef(ConfigProvider.ConfigProvider, cfg);
-          restoreRootDefaults = () => {
+          const restoreLoggers = saveAndOverrideRef(Logger.CurrentLoggers, loggers, cacheKey);
+          const restoreConsole = saveAndOverrideRef(Console.Console, con, cacheKey);
+          const restoreConfig = saveAndOverrideRef(ConfigProvider.ConfigProvider, cfg, cacheKey);
+          const restoreAll = () => {
             restoreLoggers();
             restoreConsole();
             restoreConfig();
           };
+          const loggersOk =
+            Effect.runSync(Logger.CurrentLoggers) === loggers && loggers.size === 0;
+          const consoleOk = Effect.runSync(Console.Console) === silentConsole;
+          const configOk = Effect.runSync(ConfigProvider.ConfigProvider) === cfg;
+          if (!loggersOk || !consoleOk || !configOk) {
+            restoreAll();
+            proc.stderr.write(SELF_CHECK_STDERR_MSG);
+            proc.exit(1);
+            throw new Error("ironcage: CLI containment self-check failed");
+          }
+          restoreRootDefaults = restoreAll;
         }
         containmentDepth += 1;
       }),
@@ -82,8 +103,8 @@ const withContainedRootDefaults = (effect) =>
     );
   }).pipe(Effect.provide(CLI_CONTAINMENT_LAYER));
 
-export const runContainedPromise = (effect) =>
-  Effect.runPromise(withContainedRootDefaults(effect));
+export const runContainedPromise = (effect, deps) =>
+  Effect.runPromise(withContainedRootDefaults(effect, deps));
 
-export const runContainedPromiseExit = (effect) =>
-  Effect.runPromiseExit(withContainedRootDefaults(effect));
+export const runContainedPromiseExit = (effect, deps) =>
+  Effect.runPromiseExit(withContainedRootDefaults(effect, deps));

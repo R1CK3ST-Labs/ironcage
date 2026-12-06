@@ -1,5 +1,5 @@
 import path from "node:path";
-import { Config, Console, Effect, Layer, Logger, Option } from "effect";
+import { Config, ConfigProvider, Console, Effect, Layer, Logger, Option } from "effect";
 import { describe, expect, it } from "vitest";
 import { runReviewCommand } from "../../scripts/cli-review.mjs";
 import {
@@ -567,5 +567,50 @@ describe("runGateCommand and runFastGatePreflight mocked provider paths", () => 
       Effect.sync(() => Effect.runSync(Config.String("PATH").pipe(Effect.option))),
     );
     expect(Option.isNone(nestedPath)).toBe(true);
+  });
+
+  it("fails closed on behavioral root-containment self-check when cache-key override is ineffective (R9-12)", async () => {
+    // Warm Effect 4 default-value caches so writing .defaultValue alone is ineffective
+    const warmedLoggers = Effect.runSync(Logger.CurrentLoggers);
+    const warmedConsole = Effect.runSync(Console.Console);
+    const warmedConfig = Effect.runSync(ConfigProvider.ConfigProvider);
+    expect(warmedLoggers.size).toBeGreaterThan(0);
+
+    const stderrChunks: string[] = [];
+    let recordedExitCode: number | undefined;
+    let effectExecuted = false;
+
+    await expect(
+      runContainedPromise(
+        Effect.sync(() => {
+          effectExecuted = true;
+          return "should-not-run";
+        }),
+        {
+          cacheKey: null,
+          proc: {
+            stderr: {
+              write: (chunk) => {
+                stderrChunks.push(chunk);
+              },
+            },
+            exit: (code) => {
+              recordedExitCode = code;
+            },
+          },
+        },
+      ),
+    ).rejects.toThrow("ironcage: CLI containment self-check failed");
+
+    expect(effectExecuted).toBe(false);
+    expect(recordedExitCode).toBe(1);
+    expect(stderrChunks.join("")).toBe(
+      "ironcage: CLI containment self-check failed; refusing to run uncontained\n",
+    );
+
+    // Root defaults must have been restored immediately on self-check failure
+    expect(Effect.runSync(Logger.CurrentLoggers)).toBe(warmedLoggers);
+    expect(Effect.runSync(Console.Console)).toBe(warmedConsole);
+    expect(Effect.runSync(ConfigProvider.ConfigProvider)).toBe(warmedConfig);
   });
 });

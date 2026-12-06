@@ -16,7 +16,7 @@
     "scripts/cli-gate.mjs": "e81ed58f7027a27ae81a2f69f617099b6292547221280cf034f1cace592c83d5",
     "scripts/cli-init.mjs": "f1b56c6ba7df03c77a757ed949735a814ede45b68829a2cb5520fa5e13c4d48a",
     "scripts/cli-review.mjs": "c3e9540804063f438b918e415f0eaf26f9751d68da4533f4983330fb0d787539",
-    "scripts/cli-runtime.mjs": "00715c02207cb435a6348ab601efc159cbeb54a2076e678a53ec1bdc0bb61c43",
+    "scripts/cli-runtime.mjs": "88c2ebf2f597de0475ee04c5a7f69c2760bf9f5330e755c164ad3dafde855c23",
     "scripts/eslint-worker.mjs": "3f05ad2ff03236c3d5e5acff80fc6ed7a60566ee2cdac289de2bd2ebf5ddc77d",
     "scripts/fence-invariants.mjs": "54aeff987971c92781442ab18313e04445ae22889cd52b80ec8fd51beaae903e",
     "scripts/fence-policy.mjs": "0716a491853a9eeb80a2621a7e804e81803c594f07b47dcb97f1c339a0be8058",
