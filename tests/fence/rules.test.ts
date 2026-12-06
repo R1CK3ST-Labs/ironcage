@@ -1477,4 +1477,36 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
       ).toEqual([]);
     }
   }, 60_000);
+
+  it("bans .__proto__ member access, destructuring, object-literal keys, and type declarations in src/ (R11-2)", async () => {
+    for (const [label, code] of [
+      [
+        "member p.__proto__",
+        "const p: { readonly a: number } = { a: 1 };\nexport const q: unknown = p.__proto__;\n",
+      ],
+      [
+        "destructuring const { __proto__: q } = p",
+        "const p: { readonly a: number } = { a: 1 };\nconst { __proto__: q } = p;\nexport const out: unknown = q;\n",
+      ],
+      [
+        "object literal { __proto__: null }",
+        "export const lit: object = { __proto__: null };\n",
+      ],
+      [
+        "interface TSPropertySignature __proto__",
+        "export interface P { readonly __proto__?: unknown }\nexport const p: P = {};\n",
+      ],
+    ] as const) {
+      const hits = await lintSnippet("src/review/__probe_r11_2_proto.ts", code);
+      expect(
+        hits.some(
+          (h) =>
+            h.ruleId === "no-restricted-syntax" || h.ruleId === "no-restricted-properties",
+        ),
+        `expected no-restricted-syntax or no-restricted-properties for ${label}, got: ${JSON.stringify(hits)}`,
+      ).toBe(true);
+    }
+
+    expect(await lintExisting("src/shared/type-guards.ts")).toEqual([]);
+  }, 60_000);
 });

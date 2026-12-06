@@ -293,6 +293,12 @@ export const SYNTAX_CONSTRUCTOR_SELECTORS = deepFreeze([
   SYNTAX_CONSTRUCTOR_TEMPLATE,
   SYNTAX_CONSTRUCTOR_DESTRUCTURE,
   SYNTAX_PROTOTYPE_CHAIN_MEMBER,
+  "MemberExpression[computed=false][property.name='__proto__']",
+  "MemberExpression[computed=true][property.value='__proto__']",
+  "MemberExpression[computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked='__proto__']",
+  "ObjectPattern > Property[key.name='__proto__'], ObjectPattern > Property[key.value='__proto__']",
+  "ObjectExpression > Property[key.name='__proto__'], ObjectExpression > Property[key.value='__proto__']",
+  "TSPropertySignature[key.name='__proto__'], TSPropertySignature[key.value='__proto__'], TSMethodSignature[key.name='__proto__'], PropertyDefinition[key.name='__proto__'], MethodDefinition[key.name='__proto__']",
 ]);
 
 export const SYNTAX_CONSTRUCTOR_LITERAL = "Literal[value='constructor']";
@@ -404,6 +410,7 @@ export const REQUIRED_SRC_SYNTAX_SELECTORS = deepFreeze([
 
 export const CLASSIFIED_PROPERTY = "__classifiedValue";
 export const CONSTRUCTOR_PROPERTY = "constructor";
+export const PROTO_PROPERTY = "__proto__";
 
 const EXT_SUFFIX_RE = /\.(?:[cm]?[jt]sx?)$/i;
 const FUNCTION_NODE_TYPES = new Set([

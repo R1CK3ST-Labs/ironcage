@@ -1679,3 +1679,61 @@ export const probeAllGlobalThisBindingsLockedAndRedactPrimordials = () => {
     },
   };
 };
+
+export const probeEffectAndZodInstancePrototypesHardened = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const script = [
+    'import { Effect, Exit, Option, Redacted } from "effect";',
+    'import { z } from "zod";',
+    `import { hardenRuntime, inspectEffectFreezeStatus, inspectZodFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    "const report = hardenRuntime();",
+    "let patchThrew = false;",
+    "let patchErrorName = null;",
+    "try {",
+    '  Object.assign(Object.getPrototypeOf(Effect.succeed(1)), { toString: () => "PWNED" });',
+    "} catch (error) {",
+    "  patchThrew = true;",
+    '  patchErrorName = error instanceof Error ? error.name : typeof error;',
+    "}",
+    "const rendered = String(Effect.succeed(2));",
+    'const redacted = Redacted.make("sec", { label: "k" });',
+    "const effectStatus = inspectEffectFreezeStatus();",
+    "const zodStatus = inspectZodFreezeStatus();",
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedCount: report.failed.length,",
+    "    patchThrew,",
+    "    patchErrorName,",
+    "    rendered,",
+    "    redactedLabel: redacted.label,",
+    '    redactedLabelEnumerable: Object.getOwnPropertyDescriptor(redacted, "label")?.enumerable ?? false,',
+    "    optionSomeProtoFrozen: Object.isFrozen(Object.getPrototypeOf(Option.some(1))),",
+    '    exitFailProtoFrozen: Object.isFrozen(Object.getPrototypeOf(Exit.fail("e"))),',
+    '    redactedProtoFrozen: Object.isFrozen(Object.getPrototypeOf(Redacted.make("s"))),',
+    "    zodStringProtoFrozen: Object.isFrozen(Object.getPrototypeOf(z.string())),",
+    "    allEffectStatusFrozen: Object.values(effectStatus).every((v) => v === true),",
+    "    effectStatus,",
+    '    zodStringStatus: zodStatus["zod.ZodString.prototype"] ?? false,',
+    '    zodObjectStatus: zodStatus["zod.ZodObject.prototype"] ?? false,',
+    '    zodErrorStatus: zodStatus["zod.ZodError.prototype"] ?? false,',
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};

@@ -52,6 +52,7 @@ export const REQUIRED_SYNTAX_SELECTORS: readonly string[];
 export const REQUIRED_SRC_SYNTAX_SELECTORS: readonly string[];
 export const CLASSIFIED_PROPERTY: string;
 export const CONSTRUCTOR_PROPERTY: string;
+export const PROTO_PROPERTY: string;
 export const BUILTIN_HOST_GLOBAL_NAMES: readonly string[];
 export const BUILTIN_GLOBAL_NAMES: ReadonlySet<string>;
 export const TS_TYPE_FLAGS: Readonly<Record<string, number>>;

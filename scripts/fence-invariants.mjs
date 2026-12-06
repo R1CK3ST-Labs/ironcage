@@ -36,6 +36,7 @@ import {
   hostImportGroups,
   isAllowedSrcPackageSpecifier,
   NODE_BUILTIN_DEFAULT_DENY,
+  PROTO_PROPERTY,
   REQUIRED_SRC_SYNTAX_SELECTORS,
   REQUIRED_SYNTAX_SELECTORS,
   SECRET_EXEC_ONLY_HOST_MODULES,
@@ -733,7 +734,11 @@ const checkTsAgentRules = (label, config, { allowPredicate = false, allowHttpLiv
     : REQUIRED_SRC_SYNTAX_SELECTORS;
   pushMissing(problems, `${label} syntax selectors`, namedOptions(rules["no-restricted-syntax"], "selector"), expectedSelectors);
   const props = namedOptions(rules["no-restricted-properties"], "property");
-  pushMissing(problems, `${label} restricted properties`, props, [CLASSIFIED_PROPERTY, CONSTRUCTOR_PROPERTY]);
+  pushMissing(problems, `${label} restricted properties`, props, [
+    CLASSIFIED_PROPERTY,
+    CONSTRUCTOR_PROPERTY,
+    PROTO_PROPERTY,
+  ]);
   if (severityOf(rules["fence/no-dynamic-computed-key"]) !== "error") {
     problems.push(`${label} must error on fence/no-dynamic-computed-key`);
   }
@@ -800,7 +805,12 @@ const checkCapabilityConfig = (cap, problems) => {
 const checkPiiConfig = (pii, problems) => {
   const rules = pii.rules ?? {};
   if (severityOf(rules["no-restricted-properties"]) !== "error") problems.push("pii.ts must enforce no-restricted-properties");
-  pushMissing(problems, "pii.ts restricted properties", namedOptions(rules["no-restricted-properties"], "property"), [CLASSIFIED_PROPERTY, CONSTRUCTOR_PROPERTY]);
+  pushMissing(
+    problems,
+    "pii.ts restricted properties",
+    namedOptions(rules["no-restricted-properties"], "property"),
+    [CLASSIFIED_PROPERTY, CONSTRUCTOR_PROPERTY, PROTO_PROPERTY],
+  );
   if (severityOf(rules["fence/no-dynamic-computed-key"]) !== "error") {
     problems.push("pii.ts must error on fence/no-dynamic-computed-key");
   }
@@ -842,7 +852,12 @@ const checkSrcJsConfig = (srcJs, problems) => {
     namedOptions(rules["no-restricted-syntax"], "selector"),
     [SYNTAX_SRC_JAVASCRIPT, ...REQUIRED_SRC_SYNTAX_SELECTORS.filter((s) => s !== SYNTAX_TYPE_PREDICATE)],
   );
-  pushMissing(problems, "src/__fence_probe__.mjs properties", namedOptions(rules["no-restricted-properties"], "property"), [CLASSIFIED_PROPERTY, CONSTRUCTOR_PROPERTY]);
+  pushMissing(
+    problems,
+    "src/__fence_probe__.mjs properties",
+    namedOptions(rules["no-restricted-properties"], "property"),
+    [CLASSIFIED_PROPERTY, CONSTRUCTOR_PROPERTY, PROTO_PROPERTY],
+  );
   if (severityOf(rules["fence/no-dynamic-computed-key"]) !== "error") {
     problems.push("src/__fence_probe__.mjs must error on fence/no-dynamic-computed-key");
   }
@@ -867,7 +882,12 @@ const checkTestProbeConfig = (label, cfg, problems) => {
     if (severityOf(rules[id]) !== "error") problems.push(`${label} must error on ${id}`);
   }
   pushMissing(problems, `${label} syntax selectors`, namedOptions(rules["no-restricted-syntax"], "selector"), REQUIRED_SYNTAX_SELECTORS);
-  pushMissing(problems, `${label} properties`, namedOptions(rules["no-restricted-properties"], "property"), [CLASSIFIED_PROPERTY, CONSTRUCTOR_PROPERTY]);
+  pushMissing(
+    problems,
+    `${label} properties`,
+    namedOptions(rules["no-restricted-properties"], "property"),
+    [CLASSIFIED_PROPERTY, CONSTRUCTOR_PROPERTY, PROTO_PROPERTY],
+  );
   const groups = new Set(
     ruleOptions(rules["no-restricted-imports"]).flatMap((opt) =>
       (Array.isArray(opt?.patterns) ? opt.patterns : []).flatMap((p) => (Array.isArray(p?.group) ? p.group : [])),

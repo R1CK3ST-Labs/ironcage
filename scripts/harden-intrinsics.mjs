@@ -1,4 +1,15 @@
-import { Context, Data, Effect, Layer } from "effect";
+import {
+  Cause,
+  Context,
+  Data,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Redacted,
+  Schema,
+  SchemaGetter,
+} from "effect";
 import { z } from "zod";
 import { isEvalBlockedByBehavior } from "./bootstrap-codegen.mjs";
 
@@ -118,13 +129,6 @@ export const LOCKED_HOST_GLOBAL_NAMES = Object.freeze([
 export const SKIPPED_PROTOTYPES = Object.freeze([]);
 
 const ERROR_PROTOTYPE_TAMED_KEYS = ["name", "message", "toString", "constructor"];
-const EFFECT_ERROR_PROTOTYPE_TAMED_KEYS = [
-  "name",
-  "message",
-  "toString",
-  "toJSON",
-  "constructor",
-];
 
 const NATIVE_ERROR_PROTOTYPES = [
   ["Error.prototype", Error.prototype],
@@ -137,16 +141,27 @@ const NATIVE_ERROR_PROTOTYPES = [
   ["AggregateError.prototype", AggregateError.prototype],
 ];
 
-const tameErrorPrototype = (proto, label, keys = ERROR_PROTOTYPE_TAMED_KEYS) => {
+const tameErrorPrototype = (
+  proto,
+  label,
+  keys = proto !== null && proto !== undefined ? Object.getOwnPropertyNames(proto) : [],
+) => {
   if (proto === null || proto === undefined || (typeof proto !== "object" && typeof proto !== "function")) {
     return;
   }
   for (const key of keys) {
     const desc = Object.getOwnPropertyDescriptor(proto, key);
-    if (desc === undefined || !("value" in desc) || desc.configurable === false) {
+    if (desc === undefined) {
+      continue;
+    }
+    if ("get" in desc && typeof desc.set === "function") {
+      continue;
+    }
+    if (!("value" in desc) || desc.configurable === false) {
       continue;
     }
     const initialValue = desc.value;
+    const instanceEnumerable = !ERROR_PROTOTYPE_TAMED_KEYS.includes(key);
     Object.defineProperty(proto, key, {
       enumerable: desc.enumerable,
       configurable: true,
@@ -163,7 +178,7 @@ const tameErrorPrototype = (proto, label, keys = ERROR_PROTOTYPE_TAMED_KEYS) => 
         Object.defineProperty(this, key, {
           value,
           writable: true,
-          enumerable: false,
+          enumerable: instanceEnumerable,
           configurable: true,
         });
       },
@@ -505,7 +520,7 @@ export const hardenIntrinsics = (options = {}) => {
 
   for (const [label, proto] of NATIVE_ERROR_PROTOTYPES) {
     try {
-      tameErrorPrototype(proto, label);
+      tameErrorPrototype(proto, label, ERROR_PROTOTYPE_TAMED_KEYS);
     } catch (error) {
       failed.push({
         label,
@@ -680,6 +695,94 @@ const NEUTERED_REGISTRY_MUTATORS = Object.freeze({
   }),
 });
 
+const warmAndCollectZodPrototypes = () => {
+  const samples = [
+    z.string(),
+    z.number(),
+    z.boolean(),
+    z.bigint(),
+    z.symbol(),
+    z.undefined(),
+    z.null(),
+    z.any(),
+    z.unknown(),
+    z.never(),
+    z.void(),
+    z.date(),
+    z.nan(),
+    z.literal("x"),
+    z.enum(["a"]),
+    z.array(z.string()),
+    z.object({ _: z.string() }),
+    z.union([z.string(), z.number()]),
+    z.discriminatedUnion("k", [z.object({ k: z.literal("a") })]),
+    z.intersection(z.object({}), z.object({})),
+    z.tuple([z.string()]),
+    z.record(z.string(), z.string()),
+    z.map(z.string(), z.string()),
+    z.set(z.string()),
+    z.lazy(() => z.string()),
+    z.promise(z.string()),
+    z.string().optional(),
+    z.string().exactOptional(),
+    z.string().nullable(),
+    z.string().optional().nonoptional(),
+    z.string().default("x"),
+    z.string().prefault("x"),
+    z.string().catch("x"),
+    z.string().readonly(),
+    z.string().refine(() => true),
+    z.string().transform((x) => x),
+    z.string().pipe(z.string()),
+    z.email(),
+    z.url(),
+    z.uuid(),
+    z.guid(),
+    z.emoji(),
+    z.nanoid(),
+    z.cuid(),
+    z.cuid2(),
+    z.ulid(),
+    z.xid(),
+    z.ksuid(),
+    z.ipv4(),
+    z.ipv6(),
+    z.cidrv4(),
+    z.cidrv6(),
+    z.base64(),
+    z.base64url(),
+    z.e164(),
+    z.jwt(),
+    z.iso.date(),
+    z.iso.time(),
+    z.iso.datetime(),
+    z.iso.duration(),
+    new z.ZodError([]),
+  ];
+  const seen = new Set();
+  const protos = [];
+  for (const sample of samples) {
+    let cur = Object.getPrototypeOf(sample);
+    while (
+      cur !== null &&
+      cur !== Object.prototype &&
+      cur !== Error.prototype &&
+      cur !== Function.prototype
+    ) {
+      if (!seen.has(cur)) {
+        seen.add(cur);
+        const ctorName =
+          typeof cur.constructor === "function" && cur.constructor.name
+            ? cur.constructor.name
+            : `ZodProto#${String(protos.length)}`;
+        protos.push([`zod.${ctorName}.prototype`, cur]);
+      }
+      cur = Object.getPrototypeOf(cur);
+    }
+  }
+  return protos;
+};
+
 export const hardenZodGlobals = () => {
   const frozen = [];
   const sealedRegexes = [];
@@ -689,6 +792,16 @@ export const hardenZodGlobals = () => {
   } catch (error) {
     failed.push({
       label: "zod.warmup",
+      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    });
+  }
+  try {
+    for (const [label, proto] of warmAndCollectZodPrototypes()) {
+      freezeIfPresent(label, proto, frozen, failed);
+    }
+  } catch (error) {
+    failed.push({
+      label: "zod.prototypes",
       error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
     });
   }
@@ -786,9 +899,57 @@ const taggedErrorAnonBase = Object.getPrototypeOf(__HardenTaggedErrorProbe);
 const dataErrorCtor = Object.getPrototypeOf(taggedErrorAnonBase);
 const yieldableErrorCtor = Object.getPrototypeOf(dataErrorCtor);
 
-const EFFECT_ERROR_PROTOTYPES = [
+const effectSucceedProto = Object.getPrototypeOf(Effect.succeed(0));
+const effectFailProto = Object.getPrototypeOf(Effect.fail("e"));
+const effectSyncProto = Object.getPrototypeOf(Effect.sync(() => 0));
+const exitSucceedProto = Object.getPrototypeOf(Exit.succeed(0));
+const exitFailProto = Object.getPrototypeOf(Exit.fail("e"));
+const optionSomeProto = Object.getPrototypeOf(Option.some(0));
+const optionNoneProto = Object.getPrototypeOf(Option.none());
+const optionBaseProto = Object.getPrototypeOf(optionSomeProto);
+const sampleCauseFail = Cause.fail("e");
+const causeProto = Object.getPrototypeOf(sampleCauseFail);
+const causeFailProto = Object.getPrototypeOf(sampleCauseFail.reasons[0]);
+const causeDieProto = Object.getPrototypeOf(Cause.die("e").reasons[0]);
+const causeInterruptProto = Object.getPrototypeOf(Cause.interrupt(1).reasons[0]);
+const layerProto = Object.getPrototypeOf(Layer.empty);
+const contextProto = Object.getPrototypeOf(Context.empty());
+const dataClassProto = Data.Class.prototype;
+const dataClassBaseProto = Object.getPrototypeOf(dataClassProto);
+const redactedProto = Object.getPrototypeOf(Redacted.make(""));
+const schemaProto = Object.getPrototypeOf(Schema.String);
+const schemaAstProto = Object.getPrototypeOf(Schema.String.ast);
+const schemaAstBaseProto = Object.getPrototypeOf(schemaAstProto);
+const schemaGetterProto = Object.getPrototypeOf(SchemaGetter.passthrough());
+
+const EFFECT_TAMED_PROTOTYPES = [
   ["Data.Error.prototype", dataErrorCtor?.prototype],
   ["YieldableError.prototype", yieldableErrorCtor?.prototype],
+  ["Effect.succeed.prototype", effectSucceedProto],
+  ["Effect.fail.prototype", effectFailProto],
+  ["Effect.sync.prototype", effectSyncProto],
+  ["Exit.succeed.prototype", exitSucceedProto],
+  ["Exit.fail.prototype", exitFailProto],
+  ["Option.some.prototype", optionSomeProto],
+  ["Option.none.prototype", optionNoneProto],
+  ["Option.base.prototype", optionBaseProto],
+  ["Cause.prototype", causeProto],
+  ["Cause.Fail.prototype", causeFailProto],
+  ["Cause.Die.prototype", causeDieProto],
+  ["Cause.Interrupt.prototype", causeInterruptProto],
+  ["Layer.prototype", layerProto],
+  ["Context.prototype", contextProto],
+  ["Data.Class.prototype", dataClassProto],
+  ...(dataClassBaseProto !== null && dataClassBaseProto !== Object.prototype
+    ? [["Data.Class.base.prototype", dataClassBaseProto]]
+    : []),
+  ["Redacted.prototype", redactedProto],
+  ["Schema.prototype", schemaProto],
+  ["Schema.AST.prototype", schemaAstProto],
+  ...(schemaAstBaseProto !== null && schemaAstBaseProto !== Object.prototype
+    ? [["Schema.AST.base.prototype", schemaAstBaseProto]]
+    : []),
+  ["SchemaGetter.prototype", schemaGetterProto],
 ];
 
 const EFFECT_PRIMITIVE_TARGETS = [
@@ -797,9 +958,8 @@ const EFFECT_PRIMITIVE_TARGETS = [
     Object.getPrototypeOf(Context.Service("ironcage/__BootstrapServiceProtoProbe")),
   ],
   ["Data.Error", dataErrorCtor],
-  ["Data.Error.prototype", dataErrorCtor?.prototype],
   ["YieldableError", yieldableErrorCtor],
-  ["YieldableError.prototype", yieldableErrorCtor?.prototype],
+  ...EFFECT_TAMED_PROTOTYPES,
   ["Layer.empty", Layer.empty],
   ["Effect.void", Effect.void],
   ["Effect.undefined", Effect.undefined],
@@ -820,9 +980,9 @@ const EFFECT_PRIMITIVE_TARGETS = [
 export const hardenEffectPrimitives = () => {
   const frozen = [];
   const failed = [];
-  for (const [label, proto] of EFFECT_ERROR_PROTOTYPES) {
+  for (const [label, proto] of EFFECT_TAMED_PROTOTYPES) {
     try {
-      tameErrorPrototype(proto, label, EFFECT_ERROR_PROTOTYPE_TAMED_KEYS);
+      tameErrorPrototype(proto, label, Object.getOwnPropertyNames(proto));
     } catch (error) {
       failed.push({
         label,
@@ -889,6 +1049,9 @@ export const inspectZodFreezeStatus = () => {
       }
     }
   }
+  frozenStatus["zod.ZodString.prototype"] = Object.isFrozen(z.ZodString.prototype);
+  frozenStatus["zod.ZodObject.prototype"] = Object.isFrozen(z.ZodObject.prototype);
+  frozenStatus["zod.ZodError.prototype"] = Object.isFrozen(z.ZodError.prototype);
   return frozenStatus;
 };
 

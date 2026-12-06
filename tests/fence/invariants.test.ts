@@ -51,6 +51,7 @@ import {
   probeAllGlobalThisBindingsLockedAndRedactPrimordials,
   probeBootstrapHardenFailClosed,
   probeClassifiedEmailIndependentOfZodRegexes,
+  probeEffectAndZodInstancePrototypesHardened,
   probeGlobalUrlRebindBlocked,
   probeHardenLateGlobalAndFrozenLists,
   probeHardenOptInFailClosed,
@@ -2493,5 +2494,50 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(unhardened.encodeSpyCapturedSecret).toBe(false);
     expect(unhardened.jsonSpyCapturedSecret).toBe(false);
     expect(unhardened.redactedContainsSecret).toBe(false);
+  }, 60_000);
+
+  it("freezes Effect and Zod instance prototypes after taming so Effect.succeed prototype poisoning throws TypeError (R11-2)", () => {
+    const res = probeEffectAndZodInstancePrototypesHardened();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        patchThrew: z.boolean(),
+        patchErrorName: z.string().nullable(),
+        rendered: z.string(),
+        redactedLabel: z.string().nullable(),
+        redactedLabelEnumerable: z.boolean(),
+        optionSomeProtoFrozen: z.boolean(),
+        exitFailProtoFrozen: z.boolean(),
+        redactedProtoFrozen: z.boolean(),
+        zodStringProtoFrozen: z.boolean(),
+        allEffectStatusFrozen: z.boolean(),
+        effectStatus: z.record(z.string(), z.boolean()),
+        zodStringStatus: z.boolean(),
+        zodObjectStatus: z.boolean(),
+        zodErrorStatus: z.boolean(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect({
+      patchThrew: parsed.patchThrew,
+      patchErrorName: parsed.patchErrorName,
+      rendered: parsed.rendered,
+    }).toEqual({
+      patchThrew: true,
+      patchErrorName: "TypeError",
+      rendered: "Success(2)",
+    });
+    expect(parsed.failedCount).toBe(0);
+    expect(parsed.redactedLabel).toBe("k");
+    expect(parsed.redactedLabelEnumerable).toBe(true);
+    expect(parsed.optionSomeProtoFrozen).toBe(true);
+    expect(parsed.exitFailProtoFrozen).toBe(true);
+    expect(parsed.redactedProtoFrozen).toBe(true);
+    expect(parsed.zodStringProtoFrozen).toBe(true);
+    expect(parsed.allEffectStatusFrozen).toBe(true);
+    expect(parsed.zodStringStatus).toBe(true);
+    expect(parsed.zodObjectStatus).toBe(true);
+    expect(parsed.zodErrorStatus).toBe(true);
   }, 60_000);
 });

@@ -127,6 +127,8 @@ export function probeAllGlobalThisBindingsLockedAndRedactPrimordials(): {
   readonly unhardened: CliResult;
 };
 
+export function probeEffectAndZodInstancePrototypesHardened(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

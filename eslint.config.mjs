@@ -14,6 +14,7 @@ import {
   HTTP_TRANSPORT_WIRING_FILES,
   hostImportGroups,
   NODE_BUILTIN_DEFAULT_DENY,
+  PROTO_PROPERTY,
   SYNTAX_AMBIENT_DECLARATIONS,
   SYNTAX_CONSTRUCTOR_LITERAL,
   SYNTAX_CONSTRUCTOR_SELECTORS,
@@ -77,10 +78,15 @@ const globalBan = (names) => [
   ...names.map((name) => ({ name, message: globalMessage(name) })),
 ];
 
-const constructorSelectorMessage = (selector) =>
-  selector.includes("getPrototypeOf")
-    ? "Property access on Object.getPrototypeOf / Reflect.getPrototypeOf is banned."
-    : "Access to .constructor is banned. It can reach the Function constructor.";
+const constructorSelectorMessage = (selector) => {
+  if (selector.includes("getPrototypeOf")) {
+    return "Property access on Object.getPrototypeOf / Reflect.getPrototypeOf is banned.";
+  }
+  if (selector.includes("__proto__")) {
+    return "Access to .__proto__ and __proto__ keys is banned.";
+  }
+  return "Access to .constructor is banned. It can reach the Function constructor.";
+};
 
 const syntaxBanEntries = [
   {
@@ -131,6 +137,10 @@ const restrictedPropertiesRule = [
   {
     property: CONSTRUCTOR_PROPERTY,
     message: "Access to .constructor is banned. It can reach the Function constructor.",
+  },
+  {
+    property: PROTO_PROPERTY,
+    message: "Access to .__proto__ is banned.",
   },
 ];
 
