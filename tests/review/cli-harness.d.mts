@@ -79,6 +79,8 @@ export function probePackedHardenExport(): {
   readonly packedTgz: string;
 };
 
+export function probeRegExpLegacyStaticsRemoved(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => Promise<T>,
 ): Promise<{

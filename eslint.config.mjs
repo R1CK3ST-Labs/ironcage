@@ -346,6 +346,7 @@ export default tseslint.config(
       "fence/no-builtin-mutation": "error",
       "fence/no-effect-escape": "error",
       "fence/no-imported-member-mutation": "error",
+      "fence/no-regexp-legacy-statics": "error",
     },
   },
   {
@@ -367,6 +368,7 @@ export default tseslint.config(
       "fence/no-builtin-mutation": "error",
       "fence/no-effect-escape": "error",
       "fence/no-imported-member-mutation": "error",
+      "fence/no-regexp-legacy-statics": "error",
     },
   },
   {
@@ -376,6 +378,7 @@ export default tseslint.config(
     },
     rules: {
       "fence/module-boundary": makeModuleBoundaryRule(false, "capabilities-allowlist", false),
+      "fence/no-regexp-legacy-statics": "error",
     },
   },
   {
@@ -437,6 +440,7 @@ export default tseslint.config(
       "fence/no-builtin-mutation": "error",
       "fence/no-effect-escape": "error",
       "fence/no-imported-member-mutation": "error",
+      "fence/no-regexp-legacy-statics": "error",
     },
   },
   {
@@ -446,6 +450,7 @@ export default tseslint.config(
     },
     rules: {
       "fence/module-boundary": makeModuleBoundaryRule(false, "capabilities-allowlist", false),
+      "fence/no-regexp-legacy-statics": "error",
     },
   },
   {

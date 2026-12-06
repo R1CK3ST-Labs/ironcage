@@ -1,3 +1,25 @@
+export const REGEXP_LEGACY_STATICS = Object.freeze([
+  "input",
+  "$_",
+  "lastMatch",
+  "$&",
+  "lastParen",
+  "$+",
+  "leftContext",
+  "$`",
+  "rightContext",
+  "$'",
+  "$1",
+  "$2",
+  "$3",
+  "$4",
+  "$5",
+  "$6",
+  "$7",
+  "$8",
+  "$9",
+]);
+
 export const EXPLICIT_INTRINSIC_NAMES = [
   "AggregateError",
   "Array",
@@ -272,6 +294,23 @@ export const hardenIntrinsics = (options = {}) => {
     freezeIfPresent(label, target, frozen, failed);
   }
 
+  for (const prop of REGEXP_LEGACY_STATICS) {
+    try {
+      delete RegExp[prop];
+      if (prop in RegExp || Object.hasOwn(RegExp, prop)) {
+        failed.push({
+          label: `RegExp.${prop}`,
+          error: `Failed to delete RegExp legacy static '${prop}'`,
+        });
+      }
+    } catch (error) {
+      failed.push({
+        label: `RegExp.${prop}`,
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      });
+    }
+  }
+
   for (const name of INTRINSIC_NAMES) {
     const value = globalThis[name];
     if (
@@ -323,11 +362,16 @@ export const inspectIntrinsicFreezeStatus = () => {
       }
     }
   }
+  const regexpLegacyStaticsRemoved = REGEXP_LEGACY_STATICS.every(
+    (prop) => !(prop in RegExp) && !Object.hasOwn(RegExp, prop),
+  );
+  frozenStatus["RegExp.legacyStaticsRemoved"] = regexpLegacyStaticsRemoved;
   const stackDesc = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
   return {
     weakMapProtoFrozen: Object.isFrozen(WeakMap.prototype),
     prepareStackTraceWritable: stackDesc?.writable ?? true,
     prepareStackTraceConfigurable: stackDesc?.configurable ?? true,
+    regexpLegacyStaticsRemoved,
     frozenStatus,
   };
 };

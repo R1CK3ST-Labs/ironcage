@@ -53,11 +53,7 @@ export const prepareValidatedDecisionHttpCall = (
   Effect.gen(function* () {
     const validated = yield* ensureValidatedDecisionRequest(request);
     const url = yield* resolveDecisionEndpoint(endpointUrl);
-    const body = JSON.stringify({
-      model: validated.model,
-      input: validated.input,
-      questions: validated.questions,
-    });
+    const body = JSON.stringify(validated.toWirePayload());
     if (utf8Encoder.encode(body).byteLength > MAX_DECISION_BODY_BYTES) {
       return yield* Effect.fail(
         new DecisionConfigError({

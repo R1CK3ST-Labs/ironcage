@@ -810,3 +810,42 @@ export const probePackedHardenExport = () =>
       packedTgz: tgzName,
     };
   });
+
+export const probeRegExpLegacyStaticsRemoved = () => {
+  const bootstrapHardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "bootstrap-harden.mjs"),
+  ).href;
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const script = [
+    `import ${JSON.stringify(bootstrapHardenUrl)};`,
+    `import { inspectIntrinsicFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    '/(secret-[0-9]+)/.exec("bearer secret-12345");',
+    "const status = inspectIntrinsicFreezeStatus();",
+    "console.log(",
+    "  JSON.stringify({",
+    "    input: RegExp.input === undefined ? null : String(RegExp.input),",
+    "    dollarOne: RegExp.$1 === undefined ? null : String(RegExp.$1),",
+    '    hasInputInRegExp: "input" in RegExp,',
+    "    regexpLegacyStaticsRemoved: status.regexpLegacyStaticsRemoved,",
+    '    legacyStaticsFrozenFlag: status.frozenStatus["RegExp.legacyStaticsRemoved"] ?? false,',
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};

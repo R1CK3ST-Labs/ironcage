@@ -43,6 +43,7 @@ import {
   probeHardenOptInFailClosed,
   probeNativeErrorSubclassesHardened,
   probePackedHardenExport,
+  probeRegExpLegacyStaticsRemoved,
   readRepoText,
   readText,
   runCliEntry,
@@ -1688,4 +1689,24 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       expect(fenceLockDoc).toContain(locked);
     }
   });
+
+  it("deletes RegExp legacy static accessors before freezing RegExp so matches cannot leak via RegExp.input or RegExp.$1 (R9-1)", () => {
+    const res = probeRegExpLegacyStaticsRemoved();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        input: z.string().nullable(),
+        dollarOne: z.string().nullable(),
+        hasInputInRegExp: z.boolean(),
+        regexpLegacyStaticsRemoved: z.boolean(),
+        legacyStaticsFrozenFlag: z.boolean(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.input).toBeNull();
+    expect(parsed.dollarOne).toBeNull();
+    expect(parsed.hasInputInRegExp).toBe(false);
+    expect(parsed.regexpLegacyStaticsRemoved).toBe(true);
+    expect(parsed.legacyStaticsFrozenFlag).toBe(true);
+  }, 60_000);
 });

@@ -1,6 +1,6 @@
 import { builtinModules } from "node:module";
 import path from "node:path";
-import { EXPLICIT_INTRINSIC_NAMES } from "./harden-intrinsics.mjs";
+import { EXPLICIT_INTRINSIC_NAMES, REGEXP_LEGACY_STATICS } from "./harden-intrinsics.mjs";
 
 /**
  * Shared fence policy. eslint.config.mjs applies it, and the verifier
@@ -2070,6 +2070,49 @@ export const fencePlugin = {
               if (isProtectedExpr(site.targetNode)) {
                 context.report({ node: site.reportNode, message: site.message });
               }
+            }
+          },
+        };
+      },
+    },
+    "no-regexp-legacy-statics": {
+      meta: {
+        type: "problem",
+        schema: [],
+      },
+      create(context) {
+        const legacyStatics = new Set(REGEXP_LEGACY_STATICS);
+        const reportLegacyStatic = (node, propName) => {
+          context.report({
+            node,
+            message: `Access to RegExp legacy static property '${propName}' is banned in src/.`,
+          });
+        };
+        return {
+          MemberExpression(node) {
+            const propName =
+              !node.computed && node.property.type === "Identifier"
+                ? node.property.name
+                : node.computed
+                  ? staticStringOf(node.property)
+                  : null;
+            if (propName !== null && legacyStatics.has(propName)) {
+              reportLegacyStatic(node, propName);
+            }
+          },
+          "ObjectPattern > Property"(node) {
+            const keyName =
+              !node.computed && node.key.type === "Identifier"
+                ? node.key.name
+                : staticStringOf(node.key);
+            if (keyName !== null && legacyStatics.has(keyName)) {
+              reportLegacyStatic(node, keyName);
+            }
+          },
+          "BinaryExpression[operator='in']"(node) {
+            const leftStr = staticStringOf(node.left);
+            if (leftStr !== null && legacyStatics.has(leftStr)) {
+              reportLegacyStatic(node, leftStr);
             }
           },
         };

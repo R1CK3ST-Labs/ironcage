@@ -1179,4 +1179,29 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
       true,
     );
   }, 60_000);
+
+  it("blocks RegExp legacy static accessor reads via structural alias, computed key, and destructuring (R9-1)", async () => {
+    const aliasHits = await lintSnippet(
+      "src/review/__probe_r9_1_regexp_alias.ts",
+      [
+        "interface HasInput { readonly input?: string }",
+        "const r: HasInput = RegExp;",
+        "export const leaked = r.input;",
+        "",
+      ].join("\n"),
+    );
+    expect(aliasHits.some((h) => h.ruleId === "fence/no-regexp-legacy-statics")).toBe(true);
+
+    const computedHits = await lintSnippet(
+      "src/review/__probe_r9_1_regexp_computed.ts",
+      'export const leaked = RegExp["$&"];\n',
+    );
+    expect(computedHits.some((h) => h.ruleId === "fence/no-regexp-legacy-statics")).toBe(true);
+
+    const destructureHits = await lintSnippet(
+      "src/review/__probe_r9_1_regexp_destructure.ts",
+      "const { lastMatch } = RegExp;\nexport const leaked = lastMatch;\n",
+    );
+    expect(destructureHits.some((h) => h.ruleId === "fence/no-regexp-legacy-statics")).toBe(true);
+  }, 60_000);
 });

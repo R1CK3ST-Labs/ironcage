@@ -718,6 +718,9 @@ const checkTsAgentRules = (label, config, { allowPredicate = false, allowHttpLiv
   if (severityOf(rules["fence/no-imported-member-mutation"]) !== "error") {
     problems.push(`${label} must error on fence/no-imported-member-mutation`);
   }
+  if (severityOf(rules["fence/no-regexp-legacy-statics"]) !== "error") {
+    problems.push(`${label} must error on fence/no-regexp-legacy-statics`);
+  }
   checkImportPolicy(label, rules, allowHttpLive ? ["HttpTransportLive"] : [], allowHttpLive, problems);
 };
 
@@ -752,6 +755,9 @@ const checkCapabilityConfig = (cap, problems) => {
   if (severityOf(rules["fence/no-imported-member-mutation"]) !== "error") {
     problems.push("src/capabilities/ must error on fence/no-imported-member-mutation");
   }
+  if (severityOf(rules["fence/no-regexp-legacy-statics"]) !== "error") {
+    problems.push("src/capabilities/ must error on fence/no-regexp-legacy-statics");
+  }
   if (severityOf(rules["fence/module-boundary"]) !== "error") {
     problems.push("src/capabilities/ must enable fence/module-boundary");
   } else {
@@ -778,6 +784,9 @@ const checkPiiConfig = (pii, problems) => {
   }
   if (severityOf(rules["fence/no-imported-member-mutation"]) !== "error") {
     problems.push("pii.ts must error on fence/no-imported-member-mutation");
+  }
+  if (severityOf(rules["fence/no-regexp-legacy-statics"]) !== "error") {
+    problems.push("pii.ts must error on fence/no-regexp-legacy-statics");
   }
 };
 
@@ -817,6 +826,9 @@ const checkSrcJsConfig = (srcJs, problems) => {
   }
   if (severityOf(rules["fence/no-imported-member-mutation"]) !== "error") {
     problems.push("src/__fence_probe__.mjs must error on fence/no-imported-member-mutation");
+  }
+  if (severityOf(rules["fence/no-regexp-legacy-statics"]) !== "error") {
+    problems.push("src/__fence_probe__.mjs must error on fence/no-regexp-legacy-statics");
   }
   checkImportPolicy("src/__fence_probe__.mjs", rules, [], false, problems);
 };
