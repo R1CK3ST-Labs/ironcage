@@ -547,8 +547,9 @@ export default tseslint.config(
       "no-restricted-syntax": [
         "error",
         {
-          selector: `${SYNTAX_DYNAMIC_IMPORT}:not([source.type="Literal"][source.value="./ironcage-cli-main.mjs"])`,
-          message: "Dynamic import() is banned except for ./ironcage-cli-main.mjs.",
+          selector: `${SYNTAX_DYNAMIC_IMPORT}:not([source.type="Literal"][source.value=/^\\.\\/(bootstrap-harden|ironcage-cli-main)\\.mjs$/])`,
+          message:
+            "Dynamic import() is banned except for ./bootstrap-harden.mjs and ./ironcage-cli-main.mjs.",
         },
       ],
     },

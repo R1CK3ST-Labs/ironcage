@@ -748,10 +748,16 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       .object({
         exitCode: z.number().nullable(),
         stderr: z.string(),
+        codegenExitCode: z.number().nullable(),
+        codegenStderr: z.string(),
       })
       .parse(JSON.parse(failClosedRes.stdout.trim()));
     expect(failClosed.exitCode).toBe(1);
+    expect(failClosed.stderr).toContain("ironcage: failed to harden runtime intrinsics");
     expect(failClosed.stderr).toContain("Object.prototype");
+    expect(failClosed.codegenExitCode).toBe(1);
+    expect(failClosed.codegenStderr).toContain("ironcage: runtime hardening check failed");
+    expect(failClosed.codegenStderr).toContain("process.codegenFlag");
 
     withTempDir((dir) => {
       const outPath = path.join(dir, "harden-report.json");
@@ -813,11 +819,11 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       copyLockedTree(dir);
       writeText(
         `${dir}/scripts/ironcage.mjs`,
-        readRepoText("scripts/ironcage.mjs").replace('import "./bootstrap-harden.mjs";\n', ""),
+        readRepoText("scripts/ironcage.mjs").replace('    await import("./bootstrap-harden.mjs");\n', ""),
       );
       expect(
         codegenFlagProblems(dir).some((p) =>
-          p.includes("scripts/ironcage.mjs must import ./bootstrap-codegen.mjs then ./bootstrap-harden.mjs"),
+          p.includes("scripts/ironcage.mjs must statically import only ./bootstrap-codegen.mjs"),
         ),
       ).toBe(true);
     });
@@ -1046,7 +1052,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       );
       expect(
         codegenFlagProblems(dir).some((p) =>
-          p.includes("scripts/ironcage.mjs must import ./bootstrap-codegen.mjs then ./bootstrap-harden.mjs and gate ./ironcage-cli-main.mjs"),
+          p.includes("scripts/ironcage.mjs must statically import only ./bootstrap-codegen.mjs"),
         ),
       ).toBe(true);
 
@@ -2209,18 +2215,44 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     }
   }, 60_000);
 
-  it("fails closed with exit 1 when scripts/ironcage.mjs bin is imported by a non-entry host (R10-4)", () => {
-    const probe = probeNonEntryHostImportIroncageBin();
-    expect(probe.status).toBe(1);
-    expect(probe.stderr).toContain("ironcage: must be run as the CLI entrypoint");
-    expect(probe.distEvalProcesses.length).toBe(1);
-    const hostProc = probe.distEvalProcesses[0];
-    expect(hostProc).toBeDefined();
-    if (hostProc !== undefined) {
-      expect(hostProc.isReexecChild).toBe(false);
-      expect(hostProc.hasCodegenFlag).toBe(true);
-      expect(hostProc.distLoadCount).toBe(0);
-      expect(hostProc.distModules).toEqual([]);
+  it("fails closed with exit 1 without freezing host intrinsics when scripts/ironcage.mjs bin is imported by a non-entry host (R10-4, R11-4)", () => {
+    const unflagged = probeNonEntryHostImportIroncageBin(false);
+    const flagged = probeNonEntryHostImportIroncageBin(true);
+
+    expect({
+      unflaggedStatus: unflagged.status,
+      unflaggedHasEntryMsg: unflagged.stderr.includes("ironcage: must be run as the CLI entrypoint"),
+      unflaggedObjectProtoFrozen: unflagged.objectProtoFrozen,
+      flaggedStatus: flagged.status,
+      flaggedHasEntryMsg: flagged.stderr.includes("ironcage: must be run as the CLI entrypoint"),
+      flaggedObjectProtoFrozen: flagged.objectProtoFrozen,
+    }).toEqual({
+      unflaggedStatus: 1,
+      unflaggedHasEntryMsg: true,
+      unflaggedObjectProtoFrozen: false,
+      flaggedStatus: 1,
+      flaggedHasEntryMsg: true,
+      flaggedObjectProtoFrozen: false,
+    });
+
+    expect(unflagged.distEvalProcesses.length).toBe(1);
+    const unflaggedHost = unflagged.distEvalProcesses[0];
+    expect(unflaggedHost).toBeDefined();
+    if (unflaggedHost !== undefined) {
+      expect(unflaggedHost.isReexecChild).toBe(false);
+      expect(unflaggedHost.hasCodegenFlag).toBe(false);
+      expect(unflaggedHost.distLoadCount).toBe(0);
+      expect(unflaggedHost.distModules).toEqual([]);
+    }
+
+    expect(flagged.distEvalProcesses.length).toBe(1);
+    const flaggedHost = flagged.distEvalProcesses[0];
+    expect(flaggedHost).toBeDefined();
+    if (flaggedHost !== undefined) {
+      expect(flaggedHost.isReexecChild).toBe(false);
+      expect(flaggedHost.hasCodegenFlag).toBe(true);
+      expect(flaggedHost.distLoadCount).toBe(0);
+      expect(flaggedHost.distModules).toEqual([]);
     }
   }, 60_000);
 

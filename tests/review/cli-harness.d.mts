@@ -97,10 +97,11 @@ export function probeJsonRebindRedactProtected(): CliResult;
 
 export function probeTaggedErrorPrototypesHardened(): CliResult;
 
-export function probeNonEntryHostImportIroncageBin(): {
+export function probeNonEntryHostImportIroncageBin(withCodegenFlag?: boolean): {
   readonly status: number;
   readonly stdout: string;
   readonly stderr: string;
+  readonly objectProtoFrozen: boolean | null;
   readonly distEvalProcesses: readonly {
     readonly pid: number;
     readonly ppid: number;

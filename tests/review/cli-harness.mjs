@@ -762,7 +762,16 @@ export const probeBootstrapHardenFailClosed = () => {
     "    exit: (code) => { exitCode = code; },",
     "  },",
     "});",
-    "console.log(JSON.stringify({ exitCode, stderr: stderrChunks.join('') }));",
+    "const codegenStderrChunks = [];",
+    "let codegenExitCode = null;",
+    "runBootstrapHarden({",
+    '  hardenFn: () => ({ frozen: [], skipped: [], failed: [{ label: "process.codegenFlag", error: "--disallow-code-generation-from-strings is not active" }] }),',
+    "  proc: {",
+    "    stderr: { write: (chunk) => codegenStderrChunks.push(String(chunk)) },",
+    "    exit: (code) => { codegenExitCode = code; },",
+    "  },",
+    "});",
+    "console.log(JSON.stringify({ exitCode, stderr: stderrChunks.join(''), codegenExitCode, codegenStderr: codegenStderrChunks.join('') }));",
   ].join("\n");
   const res = spawnSync(
     process.execPath,
@@ -1321,29 +1330,55 @@ export const probeTaggedErrorPrototypesHardened = () => {
 
 const LOCKED_DIST_EVAL_PRELOAD = path.join(repoRoot, "tests", "fence", "dist-eval-preload.mjs");
 
-export const probeNonEntryHostImportIroncageBin = () =>
+export const probeNonEntryHostImportIroncageBin = (withCodegenFlag = true) =>
   withTempDir((dir) => {
     const hostScript = path.join(dir, "non-entry-host.mjs");
+    const statusOut = path.join(dir, "host-status.json");
     const binUrl = pathToFileURL(path.join(repoRoot, "scripts", "ironcage.mjs")).href;
-    writeFileSync(hostScript, `import ${JSON.stringify(binUrl)};\n`, "utf8");
-    const res = spawnSync(
-      process.execPath,
-      [CODEGEN_FLAG, "--import", pathToFileURL(LOCKED_DIST_EVAL_PRELOAD).href, hostScript],
-      {
-        cwd: repoRoot,
-        env: cleanEnv({ IRONCAGE_DIST_EVAL_DIR: dir }),
-        encoding: "utf8",
-        shell: false,
-      },
+    writeFileSync(
+      hostScript,
+      [
+        'import { writeFileSync } from "node:fs";',
+        `const statusOut = ${JSON.stringify(statusOut)};`,
+        'process.on("exit", () => {',
+        "  writeFileSync(",
+        "    statusOut,",
+        "    JSON.stringify({ objectProtoFrozen: Object.isFrozen(Object.prototype) }),",
+        '    "utf8",',
+        "  );",
+        "});",
+        `await import(${JSON.stringify(binUrl)});`,
+        "",
+      ].join("\n"),
+      "utf8",
     );
+    const nodeArgs = [
+      ...(withCodegenFlag ? [CODEGEN_FLAG] : []),
+      "--import",
+      pathToFileURL(LOCKED_DIST_EVAL_PRELOAD).href,
+      hostScript,
+    ];
+    const res = spawnSync(process.execPath, nodeArgs, {
+      cwd: repoRoot,
+      env: cleanEnv({ IRONCAGE_DIST_EVAL_DIR: dir }),
+      encoding: "utf8",
+      shell: false,
+    });
     const distEvalProcesses = readdirSync(dir)
       .filter((name) => name.startsWith("proc-") && name.endsWith(".json"))
       .sort()
       .map((name) => JSON.parse(readFileSync(path.join(dir, name), "utf8")));
+    const statusRecord = existsSync(statusOut)
+      ? JSON.parse(readFileSync(statusOut, "utf8"))
+      : null;
     return {
       status: res.status ?? 1,
       stdout: res.stdout ?? "",
       stderr: res.stderr ?? "",
+      objectProtoFrozen:
+        statusRecord !== null && typeof statusRecord.objectProtoFrozen === "boolean"
+          ? statusRecord.objectProtoFrozen
+          : null,
       distEvalProcesses,
     };
   });

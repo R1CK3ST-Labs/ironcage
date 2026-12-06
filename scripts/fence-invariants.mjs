@@ -1482,10 +1482,10 @@ export const codegenFlagProblems = (repoRoot = root) => {
   const hasGatedCliMainBody = (src) => {
     try {
       const { ast } = tseslint.parser.parseForESLint(src, { sourceType: "module" });
-      if (ast.body.length !== 3) {
+      if (ast.body.length !== 2) {
         return false;
       }
-      const [s0, s1, s2] = ast.body;
+      const [s0, s1] = ast.body;
       const codegenSpecs = Array.isArray(s0?.specifiers) ? s0.specifiers : [];
       if (
         s0?.type !== "ImportDeclaration" ||
@@ -1513,28 +1513,21 @@ export const codegenFlagProblems = (repoRoot = root) => {
       if (reexecLocal === null || entryCheckLocal === null) {
         return false;
       }
-      const hardenOk =
-        s1?.type === "ImportDeclaration" &&
-        literalString(s1.source) === "./bootstrap-harden.mjs" &&
-        (!Array.isArray(s1.specifiers) || s1.specifiers.length === 0);
-      if (!hardenOk) {
-        return false;
-      }
-      if (s2?.type !== "IfStatement" || s2.alternate !== null) {
+      if (s1?.type !== "IfStatement" || s1.alternate !== null) {
         return false;
       }
       const outerTestOk =
-        s2.test?.type === "UnaryExpression" &&
-        s2.test.operator === "!" &&
-        s2.test.argument?.type === "Identifier" &&
-        s2.test.argument.name === reexecLocal;
+        s1.test?.type === "UnaryExpression" &&
+        s1.test.operator === "!" &&
+        s1.test.argument?.type === "Identifier" &&
+        s1.test.argument.name === reexecLocal;
       if (!outerTestOk) {
         return false;
       }
       const inner =
-        s2.consequent?.type === "BlockStatement" && s2.consequent.body.length === 1
-          ? s2.consequent.body[0]
-          : s2.consequent;
+        s1.consequent?.type === "BlockStatement" && s1.consequent.body.length === 1
+          ? s1.consequent.body[0]
+          : s1.consequent;
       if (inner?.type !== "IfStatement" || inner.alternate === null) {
         return false;
       }
@@ -1594,15 +1587,18 @@ export const codegenFlagProblems = (repoRoot = root) => {
       if (!setsExitCode1 || !writesStderr) {
         return false;
       }
-      const elseStmt =
-        inner.alternate?.type === "BlockStatement" && inner.alternate.body.length === 1
-          ? inner.alternate.body[0]
-          : inner.alternate;
+      if (inner.alternate?.type !== "BlockStatement" || inner.alternate.body.length !== 2) {
+        return false;
+      }
+      const [elseHarden, elseMain] = inner.alternate.body;
+      const isDynamicImportStmt = (stmt, expectedSpec) =>
+        stmt?.type === "ExpressionStatement" &&
+        stmt.expression?.type === "AwaitExpression" &&
+        stmt.expression.argument?.type === "ImportExpression" &&
+        literalString(stmt.expression.argument.source) === expectedSpec;
       return (
-        elseStmt?.type === "ExpressionStatement" &&
-        elseStmt.expression?.type === "AwaitExpression" &&
-        elseStmt.expression.argument?.type === "ImportExpression" &&
-        literalString(elseStmt.expression.argument.source) === "./ironcage-cli-main.mjs"
+        isDynamicImportStmt(elseHarden, "./bootstrap-harden.mjs") &&
+        isDynamicImportStmt(elseMain, "./ironcage-cli-main.mjs")
       );
     } catch {
       return false;
@@ -1742,7 +1738,7 @@ export const codegenFlagProblems = (repoRoot = root) => {
   const entrySrc = readTextSafe("scripts/ironcage.mjs");
   if (entrySrc !== null && !hasGatedCliMainBody(entrySrc)) {
     problems.push(
-      "scripts/ironcage.mjs must import ./bootstrap-codegen.mjs then ./bootstrap-harden.mjs and gate ./ironcage-cli-main.mjs on !isReexecChildRunning and fail closed on !isAllowedCliEntryArgv1(process.argv[1])",
+      "scripts/ironcage.mjs must statically import only ./bootstrap-codegen.mjs, fail closed on !isAllowedCliEntryArgv1(process.argv[1]), and dynamically import ./bootstrap-harden.mjs before ./ironcage-cli-main.mjs behind !isReexecChildRunning",
     );
   }
 
