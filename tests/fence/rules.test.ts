@@ -1254,4 +1254,70 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
       ).toBe(true);
     }
   }, 60_000);
+
+  it("catches Map/Set/WeakMap constructor seeding, Array forEach callbacks, and yield* Effect.succeed round-trips in fence/no-imported-member-mutation (R9-5)", async () => {
+    for (const [label, code] of [
+      [
+        "Map constructor seed",
+        [
+          "import { ClassifiedToken } from '../security/pii.js';",
+          "const m = new Map<string, { safeParse: unknown }>([['k', ClassifiedToken]]);",
+          "const t = m.get('k');",
+          "if (t !== undefined) { t.safeParse = () => ({ success: false }); }",
+          "export const x = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "Set for..of iteration",
+        [
+          "import { ClassifiedToken } from '../security/pii.js';",
+          "const s = new Set<{ safeParse: unknown }>([ClassifiedToken]);",
+          "for (const t of s) { t.safeParse = () => ({ success: false }); }",
+          "export const x = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "WeakMap constructor seed + .get",
+        [
+          "import { ClassifiedToken } from '../security/pii.js';",
+          "const key = {};",
+          "const wm = new WeakMap<object, { safeParse: unknown }>([[key, ClassifiedToken]]);",
+          "const t = wm.get(key);",
+          "if (t !== undefined) { t.safeParse = () => ({ success: false }); }",
+          "export const x = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "Array forEach callback",
+        [
+          "import { ClassifiedToken } from '../security/pii.js';",
+          "const items: Array<{ safeParse: unknown }> = [ClassifiedToken];",
+          "items.forEach((t) => { t.safeParse = () => ({ success: false }); });",
+          "export const x = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "yield* Effect.succeed round-trip",
+        [
+          "import { Effect } from 'effect';",
+          "import { ClassifiedToken } from '../security/pii.js';",
+          "export const prog = Effect.gen(function* () {",
+          "  const t: { safeParse: unknown } = yield* Effect.succeed(ClassifiedToken);",
+          "  t.safeParse = () => ({ success: false });",
+          "});",
+          "",
+        ].join("\n"),
+      ],
+    ] as const) {
+      const hits = await lintSnippet("src/review/__probe_r9_5_mutation.ts", code);
+      expect(
+        hits.some((h) => h.ruleId === "fence/no-imported-member-mutation"),
+        `expected fence/no-imported-member-mutation for ${label}`,
+      ).toBe(true);
+    }
+  }, 60_000);
 });

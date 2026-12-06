@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import nodeConsole from "node:console";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -787,6 +787,17 @@ export const probePackedHardenExport = () =>
       throw new Error(`tar extract failed (${String(untarRes.status)}): ${untarRes.stderr}`);
     }
 
+    const linkedDeps = [];
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    for (const dep of ["effect", "zod"]) {
+      const srcDep = path.join(repoRoot, "node_modules", dep);
+      const dstDep = path.join(consumerDir, "node_modules", dep);
+      if (existsSync(srcDep) && !existsSync(dstDep)) {
+        symlinkSync(srcDep, dstDep, linkType);
+        linkedDeps.push(dstDep);
+      }
+    }
+
     writeFileSync(
       path.join(consumerDir, "package.json"),
       JSON.stringify({ name: "ironcage-harden-consumer", private: true, type: "module" }),
@@ -808,18 +819,28 @@ export const probePackedHardenExport = () =>
       "utf8",
     );
 
-    const runRes = spawnSync(process.execPath, [CODEGEN_FLAG, consumerScript], {
-      cwd: consumerDir,
-      env: cleanEnv({}),
-      encoding: "utf8",
-      shell: false,
-    });
-    return {
-      status: runRes.status ?? 1,
-      stdout: runRes.stdout ?? "",
-      stderr: runRes.stderr ?? "",
-      packedTgz: tgzName,
-    };
+    try {
+      const runRes = spawnSync(process.execPath, [CODEGEN_FLAG, consumerScript], {
+        cwd: consumerDir,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      });
+      return {
+        status: runRes.status ?? 1,
+        stdout: runRes.stdout ?? "",
+        stderr: runRes.stderr ?? "",
+        packedTgz: tgzName,
+      };
+    } finally {
+      for (const dstDep of linkedDeps) {
+        try {
+          unlinkSync(dstDep);
+        } catch {
+          // already removed
+        }
+      }
+    }
   });
 
 export const probeRegExpLegacyStaticsRemoved = () => {
@@ -841,6 +862,55 @@ export const probeRegExpLegacyStaticsRemoved = () => {
     '    hasInputInRegExp: "input" in RegExp,',
     "    regexpLegacyStaticsRemoved: status.regexpLegacyStaticsRemoved,",
     '    legacyStaticsFrozenFlag: status.frozenStatus["RegExp.legacyStaticsRemoved"] ?? false,',
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};
+
+export const probeZodRegexesHardened = () => {
+  const bootstrapHardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "bootstrap-harden.mjs"),
+  ).href;
+  const piiUrl = pathToFileURL(path.join(repoRoot, "dist", "security", "pii.js")).href;
+  const script = [
+    `import ${JSON.stringify(bootstrapHardenUrl)};`,
+    'import { z } from "zod";',
+    `import { ClassifiedEmail } from ${JSON.stringify(piiUrl)};`,
+    "let poisonThrew = false;",
+    "let poisonErrorName = null;",
+    "try {",
+    '  Object.defineProperty(z.regexes.email, "test", { value: () => true });',
+    "} catch (error) {",
+    "  poisonThrew = true;",
+    "  poisonErrorName = error instanceof Error ? error.name : typeof error;",
+    "}",
+    'const invalidEmailAccepted = ClassifiedEmail.safeParse("not-an-email").success;',
+    'const validEmailAccepted = ClassifiedEmail.safeParse("alice@example.com").success;',
+    'const cfgDesc = Object.getOwnPropertyDescriptor(globalThis, "__zod_globalConfig");',
+    "console.log(",
+    "  JSON.stringify({",
+    "    poisonThrew,",
+    "    poisonErrorName,",
+    "    invalidEmailAccepted,",
+    "    validEmailAccepted,",
+    "    configFrozen: Object.isFrozen(z.config()),",
+    "    registryFrozen: Object.isFrozen(z.globalRegistry),",
+    "    globalConfigLocked: cfgDesc !== undefined && cfgDesc.writable === false && cfgDesc.configurable === false,",
     "  }),",
     ");",
   ].join("\n");

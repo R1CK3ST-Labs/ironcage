@@ -1,5 +1,5 @@
 import { Context, Effect, Layer } from "effect";
-import { hardenIntrinsics } from "./harden-intrinsics.mjs";
+import { hardenIntrinsics, hardenZodGlobals } from "./harden-intrinsics.mjs";
 
 const EFFECT_PRIMITIVE_TARGETS = [
   [
@@ -58,12 +58,15 @@ export const inspectEffectFreezeStatus = () => {
 export const runBootstrapHarden = (deps = {}) => {
   const hardenFn = deps.hardenFn ?? hardenIntrinsics;
   const effectHardenFn = deps.effectHardenFn ?? hardenEffectPrimitives;
+  const zodHardenFn = deps.zodHardenFn ?? hardenZodGlobals;
   const proc = deps.proc ?? process;
   const report = hardenFn({ throwOnFailure: false });
   const effectReport = effectHardenFn();
+  const zodReport = zodHardenFn();
   const allFailures = [
     ...(Array.isArray(report?.failed) ? report.failed : []),
     ...(Array.isArray(effectReport?.failed) ? effectReport.failed : []),
+    ...(Array.isArray(zodReport?.failed) ? zodReport.failed : []),
   ];
   if (allFailures.length > 0) {
     const first = allFailures[0];

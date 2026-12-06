@@ -81,6 +81,8 @@ export function probePackedHardenExport(): {
 
 export function probeRegExpLegacyStaticsRemoved(): CliResult;
 
+export function probeZodRegexesHardened(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

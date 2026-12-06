@@ -44,6 +44,7 @@ import {
   probeNativeErrorSubclassesHardened,
   probePackedHardenExport,
   probeRegExpLegacyStaticsRemoved,
+  probeZodRegexesHardened,
   readRepoText,
   readText,
   runCliEntry,
@@ -1749,5 +1750,29 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
         expect(report.frozenStatus[label], `expected ${label} frozen`).toBe(true);
       }
     });
+  }, 60_000);
+
+  it("hardens Zod globals and prevents poisoning z.regexes.email from flipping ClassifiedEmail.safeParse (R9-5)", () => {
+    const res = probeZodRegexesHardened();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        poisonThrew: z.boolean(),
+        poisonErrorName: z.string().nullable(),
+        invalidEmailAccepted: z.boolean(),
+        validEmailAccepted: z.boolean(),
+        configFrozen: z.boolean(),
+        registryFrozen: z.boolean(),
+        globalConfigLocked: z.boolean(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.poisonThrew).toBe(true);
+    expect(parsed.poisonErrorName).toBe("TypeError");
+    expect(parsed.invalidEmailAccepted).toBe(false);
+    expect(parsed.validEmailAccepted).toBe(true);
+    expect(parsed.configFrozen).toBe(true);
+    expect(parsed.registryFrozen).toBe(true);
+    expect(parsed.globalConfigLocked).toBe(true);
   }, 60_000);
 });

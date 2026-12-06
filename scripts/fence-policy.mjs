@@ -1481,6 +1481,7 @@ export const fencePlugin = {
         const protectedSymbols = new Set();
         const varLinks = [];
         const callLinks = [];
+        const callbackLinks = [];
         const localFunctionMap = new Map();
         const localFunctionReturns = new Map();
         const mutationSites = [];
@@ -1668,6 +1669,45 @@ export const fencePlugin = {
           }
         };
 
+        const collectFunctionReturns = (fnNode) => {
+          const returns = [];
+          if (fnNode === null || fnNode === undefined) {
+            return returns;
+          }
+          if (fnNode.body?.type !== "BlockStatement") {
+            if (fnNode.body !== undefined) {
+              returns.push(fnNode.body);
+            }
+            return returns;
+          }
+          const walkBody = (stmt) => {
+            if (stmt === null || stmt === undefined || typeof stmt !== "object") {
+              return;
+            }
+            if (FUNCTION_NODE_TYPES.has(stmt.type) && stmt !== fnNode) {
+              return;
+            }
+            if (stmt.type === "ReturnStatement" && stmt.argument !== null) {
+              returns.push(stmt.argument);
+              return;
+            }
+            for (const [key, value] of Object.entries(stmt)) {
+              if (key === "parent") {
+                continue;
+              }
+              if (Array.isArray(value)) {
+                for (const child of value) {
+                  walkBody(child);
+                }
+              } else if (value !== null && typeof value === "object") {
+                walkBody(value);
+              }
+            }
+          };
+          walkBody(fnNode.body);
+          return returns;
+        };
+
         const isProtectedExpr = (rawNode, visited = new Set()) => {
           const node = unwrapExpr(rawNode);
           if (node === null || node === undefined || visited.has(node)) {
@@ -1760,6 +1800,12 @@ export const fencePlugin = {
             return isProtectedExpr(last, visited);
           }
 
+          if (node.type === "NewExpression") {
+            return (node.arguments ?? []).some((arg) =>
+              isProtectedExpr(arg.type === "SpreadElement" ? arg.argument : arg, visited),
+            );
+          }
+
           if (node.type === "CallExpression") {
             const callee = unwrapExpr(node.callee);
             const calleeSym = getTsSymbol(callee);
@@ -1774,16 +1820,63 @@ export const fencePlugin = {
                 !callee.computed && callee.property.type === "Identifier"
                   ? callee.property.name
                   : staticStringOf(callee.property);
+              const receiver = unwrapExpr(callee.object);
               if (
                 (methodName === "at" ||
                   methodName === "slice" ||
                   methodName === "find" ||
                   methodName === "get" ||
                   methodName === "pop" ||
-                  methodName === "shift") &&
+                  methodName === "shift" ||
+                  methodName === "values" ||
+                  methodName === "entries" ||
+                  methodName === "keys" ||
+                  methodName === "pipe") &&
                 isProtectedExpr(callee.object, visited)
               ) {
                 return true;
+              }
+              if (
+                receiver?.type === "Identifier" &&
+                receiver.name === "Array" &&
+                methodName === "from" &&
+                node.arguments.length > 0 &&
+                isProtectedExpr(node.arguments[0], visited)
+              ) {
+                return true;
+              }
+              if (methodName === "succeed" || methodName === "some" || methodName === "getOrThrow") {
+                const arg0 = node.arguments[0];
+                if (arg0 !== undefined && isProtectedExpr(arg0, visited)) {
+                  return true;
+                }
+              }
+              if (methodName === "sync") {
+                const thunk = unwrapExpr(node.arguments[0]);
+                if (
+                  thunk !== null &&
+                  thunk !== undefined &&
+                  (thunk.type === "ArrowFunctionExpression" || thunk.type === "FunctionExpression") &&
+                  collectFunctionReturns(thunk).some((ret) => isProtectedExpr(ret, visited))
+                ) {
+                  return true;
+                }
+              }
+              if (methodName === "getOrElse") {
+                const arg0 = node.arguments[0];
+                if (arg0 !== undefined && isProtectedExpr(arg0, visited)) {
+                  return true;
+                }
+                const fallback = unwrapExpr(node.arguments[1]);
+                if (
+                  fallback !== null &&
+                  fallback !== undefined &&
+                  (fallback.type === "ArrowFunctionExpression" ||
+                    fallback.type === "FunctionExpression") &&
+                  collectFunctionReturns(fallback).some((ret) => isProtectedExpr(ret, visited))
+                ) {
+                  return true;
+                }
               }
             }
             return false;
@@ -1805,37 +1898,7 @@ export const fencePlugin = {
             paramSyms.push(syms);
           }
           localFunctionMap.set(fnSym, paramSyms);
-          const returns = [];
-          if (fnNode.body?.type !== "BlockStatement") {
-            returns.push(fnNode.body);
-          } else {
-            const walkBody = (stmt) => {
-              if (stmt === null || stmt === undefined || typeof stmt !== "object") {
-                return;
-              }
-              if (FUNCTION_NODE_TYPES.has(stmt.type) && stmt !== fnNode) {
-                return;
-              }
-              if (stmt.type === "ReturnStatement" && stmt.argument !== null) {
-                returns.push(stmt.argument);
-                return;
-              }
-              for (const [key, value] of Object.entries(stmt)) {
-                if (key === "parent") {
-                  continue;
-                }
-                if (Array.isArray(value)) {
-                  for (const child of value) {
-                    walkBody(child);
-                  }
-                } else if (value !== null && typeof value === "object") {
-                  walkBody(value);
-                }
-              }
-            };
-            walkBody(fnNode.body);
-          }
-          localFunctionReturns.set(fnSym, returns);
+          localFunctionReturns.set(fnSym, collectFunctionReturns(fnNode));
         };
 
         const recordDestructureObjectProp = (pattern, initNode) => {
@@ -2091,6 +2154,91 @@ export const fencePlugin = {
                     cur = unwrapExpr(cur.object);
                   }
                 }
+                const iterMethods = new Set([
+                  "forEach",
+                  "map",
+                  "filter",
+                  "find",
+                  "findLast",
+                  "some",
+                  "every",
+                  "flatMap",
+                ]);
+                const cbNode = unwrapExpr(node.arguments[0]);
+                const collectParamSymsAt = (fn, indices) => {
+                  const syms = [];
+                  for (const idx of indices) {
+                    const p = fn.params?.[idx];
+                    if (p === undefined) {
+                      continue;
+                    }
+                    const ids = [];
+                    collectPatternIdentifiers(p, ids);
+                    for (const id of ids) {
+                      const s = getTsSymbol(id);
+                      if (s !== undefined) {
+                        syms.push(s);
+                      }
+                    }
+                  }
+                  return syms;
+                };
+                if (iterMethods.has(methodName) && cbNode !== null && cbNode !== undefined) {
+                  if (
+                    cbNode.type === "ArrowFunctionExpression" ||
+                    cbNode.type === "FunctionExpression"
+                  ) {
+                    callbackLinks.push({
+                      receiverExpr: callee.object,
+                      paramSyms: collectParamSymsAt(cbNode, [0, 2]),
+                    });
+                  } else {
+                    const cbSym = getTsSymbol(cbNode);
+                    if (cbSym !== undefined) {
+                      callbackLinks.push({
+                        receiverExpr: callee.object,
+                        fnSym: cbSym,
+                        paramIndices: [0, 2],
+                      });
+                    }
+                  }
+                } else if (
+                  (methodName === "reduce" || methodName === "reduceRight") &&
+                  cbNode !== null &&
+                  cbNode !== undefined
+                ) {
+                  if (
+                    cbNode.type === "ArrowFunctionExpression" ||
+                    cbNode.type === "FunctionExpression"
+                  ) {
+                    callbackLinks.push({
+                      receiverExpr: callee.object,
+                      paramSyms: collectParamSymsAt(cbNode, [0, 1, 3]),
+                    });
+                    if (node.arguments[1] !== undefined) {
+                      callbackLinks.push({
+                        receiverExpr: node.arguments[1],
+                        paramSyms: collectParamSymsAt(cbNode, [0]),
+                      });
+                    }
+                  } else {
+                    const cbSym = getTsSymbol(cbNode);
+                    if (cbSym !== undefined) {
+                      callbackLinks.push({
+                        receiverExpr: callee.object,
+                        fnSym: cbSym,
+                        paramIndices: [0, 1, 3],
+                      });
+                      if (node.arguments[1] !== undefined) {
+                        callbackLinks.push({
+                          receiverExpr: node.arguments[1],
+                          fnSym: cbSym,
+                          paramIndices: [0],
+                        });
+                      }
+                    }
+                  }
+                }
               }
               if (obj?.type === "Identifier" && methodName !== null) {
                 if (aliasedObjectLocals.has(obj.name) && OBJECT_MUTATORS.has(methodName)) {
@@ -2133,6 +2281,31 @@ export const fencePlugin = {
                     if (!protectedSymbols.has(paramSym)) {
                       protectedSymbols.add(paramSym);
                       changed = true;
+                    }
+                  }
+                }
+              }
+              for (const cb of callbackLinks) {
+                if (!isProtectedExpr(cb.receiverExpr)) {
+                  continue;
+                }
+                if (Array.isArray(cb.paramSyms)) {
+                  for (const paramSym of cb.paramSyms) {
+                    if (!protectedSymbols.has(paramSym)) {
+                      protectedSymbols.add(paramSym);
+                      changed = true;
+                    }
+                  }
+                } else if (cb.fnSym !== undefined && Array.isArray(cb.paramIndices)) {
+                  const paramSymsList = localFunctionMap.get(cb.fnSym);
+                  if (paramSymsList !== undefined) {
+                    for (const idx of cb.paramIndices) {
+                      for (const paramSym of paramSymsList[idx] ?? []) {
+                        if (!protectedSymbols.has(paramSym)) {
+                          protectedSymbols.add(paramSym);
+                          changed = true;
+                        }
+                      }
                     }
                   }
                 }

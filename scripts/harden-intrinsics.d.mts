@@ -23,3 +23,8 @@ export function inspectIntrinsicFreezeStatus(): {
   readonly regexpLegacyStaticsRemoved: boolean;
   readonly frozenStatus: Readonly<Record<string, boolean>>;
 };
+
+export function hardenZodGlobals(): {
+  readonly frozen: readonly string[];
+  readonly failed: readonly { readonly label: string; readonly error: string }[];
+};

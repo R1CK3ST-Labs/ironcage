@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 export const REGEXP_LEGACY_STATICS = Object.freeze([
   "input",
   "$_",
@@ -405,4 +407,58 @@ export const inspectIntrinsicFreezeStatus = () => {
     regexpLegacyStaticsRemoved,
     frozenStatus,
   };
+};
+
+export const hardenZodGlobals = () => {
+  const frozen = [];
+  const failed = [];
+  try {
+    z.object({ _: z.string() }).safeParse({});
+  } catch (error) {
+    failed.push({
+      label: "zod.warmup",
+      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    });
+  }
+  try {
+    const cfg = z.config();
+    freezeIfPresent("zod.config", cfg, frozen, failed);
+  } catch (error) {
+    failed.push({
+      label: "zod.config",
+      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    });
+  }
+  if ("__zod_globalConfig" in globalThis) {
+    try {
+      Object.defineProperty(globalThis, "__zod_globalConfig", {
+        value: globalThis.__zod_globalConfig,
+        writable: false,
+        configurable: false,
+      });
+      frozen.push("globalThis.__zod_globalConfig");
+    } catch (error) {
+      failed.push({
+        label: "globalThis.__zod_globalConfig",
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      });
+    }
+  }
+  freezeIfPresent("zod.globalRegistry", z.globalRegistry, frozen, failed);
+  if (z.regexes !== null && z.regexes !== undefined && typeof z.regexes === "object") {
+    for (const [key, value] of Object.entries(z.regexes)) {
+      if (value !== null && typeof value === "object") {
+        try {
+          Object.preventExtensions(value);
+          frozen.push(`zod.regexes.${key}`);
+        } catch (error) {
+          failed.push({
+            label: `zod.regexes.${key}`,
+            error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+          });
+        }
+      }
+    }
+  }
+  return { frozen, failed };
 };
