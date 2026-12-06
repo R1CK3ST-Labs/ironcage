@@ -556,4 +556,30 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    files: ["scripts/cli-review.mjs"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: `${SYNTAX_DYNAMIC_IMPORT}:not([source.type="Literal"][source.value=/^(\\.\\.\\/dist\\/review\\/(author-manifest|credentials|env-names|errors|identity|llm-provider|llm-request|run)\\.js|\\.\\.\\/dist\\/security\\/audit\\.js)$/])`,
+          message:
+            "Dynamic import() in scripts/cli-review.mjs is restricted to exact allowlisted CLI modules.",
+        },
+      ],
+    },
+  },
+  {
+    files: ["scripts/cli-gate.mjs"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: `${SYNTAX_DYNAMIC_IMPORT}:not([source.type="Literal"][source.value=/^(\\.\\.\\/dist\\/decision\\/index\\.js|\\.\\.\\/dist\\/review\\/(checklist|credentials|diff|errors|key-sources)\\.js|\\.\\.\\/dist\\/security\\/audit\\.js)$/])`,
+          message:
+            "Dynamic import() in scripts/cli-gate.mjs is restricted to exact allowlisted CLI modules.",
+        },
+      ],
+    },
+  },
 );

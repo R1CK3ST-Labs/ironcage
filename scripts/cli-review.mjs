@@ -2,26 +2,63 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { Effect, Exit } from "effect";
-import {
-  AUTHOR_MANIFEST_FILENAME,
-  parseAuthorManifest,
-  parsePrMetadata,
-  resolveAuthor,
-} from "../dist/review/author-manifest.js";
-import { resolveCredentialForCli } from "../dist/review/credentials.js";
-import {
-  PROVIDER_CREDENTIAL_ENV,
-  REVIEW_MODEL_ENV,
-} from "../dist/review/env-names.js";
-import { exitCodeForError, renderFailure } from "../dist/review/errors.js";
-import { establishIdentity } from "../dist/review/identity.js";
-import { makeReviewLayer } from "../dist/review/llm-provider.js";
-import { resolveEndpoint } from "../dist/review/llm-request.js";
-import { runReview } from "../dist/review/run.js";
-import { makeMemoryAuditLog } from "../dist/security/audit.js";
+import { isEvalBlockedByBehavior } from "./bootstrap-codegen.mjs";
 import { runFastGatePreflight } from "./cli-gate.mjs";
 import { runContainedPromise, runContainedPromiseExit } from "./cli-runtime.mjs";
 import { readChecklistDir } from "./load-checklist.mjs";
+
+if (!isEvalBlockedByBehavior()) {
+  throw new Error("ironcage: CLI module requires --disallow-code-generation-from-strings");
+}
+
+let cachedReviewDepsPromise = null;
+
+const loadReviewDeps = () => {
+  if (!isEvalBlockedByBehavior()) {
+    throw new Error("ironcage: CLI module requires --disallow-code-generation-from-strings");
+  }
+  if (cachedReviewDepsPromise === null) {
+    cachedReviewDepsPromise = Promise.all([
+      import("../dist/review/author-manifest.js"),
+      import("../dist/review/credentials.js"),
+      import("../dist/review/env-names.js"),
+      import("../dist/review/errors.js"),
+      import("../dist/review/identity.js"),
+      import("../dist/review/llm-provider.js"),
+      import("../dist/review/llm-request.js"),
+      import("../dist/review/run.js"),
+      import("../dist/security/audit.js"),
+    ]).then(
+      ([
+        { AUTHOR_MANIFEST_FILENAME, parseAuthorManifest, parsePrMetadata, resolveAuthor },
+        { resolveCredentialForCli },
+        { PROVIDER_CREDENTIAL_ENV, REVIEW_MODEL_ENV },
+        { exitCodeForError, renderFailure },
+        { establishIdentity },
+        { makeReviewLayer },
+        { resolveEndpoint },
+        { runReview },
+        { makeMemoryAuditLog },
+      ]) => ({
+        AUTHOR_MANIFEST_FILENAME,
+        parseAuthorManifest,
+        parsePrMetadata,
+        resolveAuthor,
+        resolveCredentialForCli,
+        PROVIDER_CREDENTIAL_ENV,
+        REVIEW_MODEL_ENV,
+        exitCodeForError,
+        renderFailure,
+        establishIdentity,
+        makeReviewLayer,
+        resolveEndpoint,
+        runReview,
+        makeMemoryAuditLog,
+      }),
+    );
+  }
+  return cachedReviewDepsPromise;
+};
 
 export const readErrorCode = (error) => {
   if (typeof error === "object" && error !== null && "code" in error) {
@@ -65,6 +102,13 @@ const missingCredentialText = (credential) => {
 };
 
 export const loadAuthorRecord = async (parsed, ctx) => {
+  const {
+    AUTHOR_MANIFEST_FILENAME,
+    parseAuthorManifest,
+    parsePrMetadata,
+    renderFailure,
+    resolveAuthor,
+  } = await loadReviewDeps();
   let manifest = null;
   const manifestPath = parsed.authorManifestPath ?? AUTHOR_MANIFEST_FILENAME;
   const manifestRequired = parsed.authorManifestPath !== null;
@@ -114,12 +158,12 @@ export const loadAuthorRecord = async (parsed, ctx) => {
   return { ok: true, author: resolved.value };
 };
 
-const loadCredential = async (mode, endpoint, ctx) => {
+const loadCredential = async (mode, endpoint, ctx, deps) => {
   if (ctx.secretExecLayer === undefined) {
     return { ok: false, details: "no SecretExec layer wired in ReviewCliContext" };
   }
   const exit = await runContainedPromiseExit(
-    resolveCredentialForCli({
+    deps.resolveCredentialForCli({
       mode,
       platform: ctx.platform,
       helperPath: ctx.helperPath,
@@ -130,7 +174,7 @@ const loadCredential = async (mode, endpoint, ctx) => {
     }).pipe(Effect.provide(ctx.secretExecLayer)),
   );
   if (Exit.isFailure(exit)) {
-    return { ok: false, details: renderFailure(exit.cause) };
+    return { ok: false, details: deps.renderFailure(exit.cause) };
   }
   return { ok: true, credential: exit.value };
 };
@@ -175,6 +219,7 @@ const runFastGateStep = async (diffText, checklistFiles, sessionId, mode, ctx) =
 };
 
 export const runReviewCommand = async (parsed, ctx) => {
+  const deps = await loadReviewDeps();
   const diff = readDiff(parsed.diffPath ?? null, ctx);
   if (!diff.ok) {
     ctx.writeErr(`${diff.details}\n`);
@@ -186,11 +231,11 @@ export const runReviewCommand = async (parsed, ctx) => {
     return 2;
   }
   const endpointExit = await runContainedPromiseExit(
-    resolveEndpoint(ctx.reviewProvider, ctx.reviewBaseUrl),
+    deps.resolveEndpoint(ctx.reviewProvider, ctx.reviewBaseUrl),
   );
   if (Exit.isFailure(endpointExit)) {
-    ctx.writeErr(`${renderFailure(endpointExit.cause)}\n`);
-    return exitCodeForError(endpointExit.cause);
+    ctx.writeErr(`${deps.renderFailure(endpointExit.cause)}\n`);
+    return deps.exitCodeForError(endpointExit.cause);
   }
   const author = await loadAuthorRecord(parsed, ctx);
   if (!author.ok) {
@@ -201,11 +246,11 @@ export const runReviewCommand = async (parsed, ctx) => {
   const reviewerModel = ctx.reviewerModel;
   if (parsed.fastGate) {
     if (reviewerModel.length === 0) {
-      ctx.writeErr(`${REVIEW_MODEL_ENV} is not set.\n`);
+      ctx.writeErr(`${deps.REVIEW_MODEL_ENV} is not set.\n`);
       return 2;
     }
     const identityExit = await runContainedPromiseExit(
-      establishIdentity({
+      deps.establishIdentity({
         reviewerModel,
         authorModel: author.author.model,
         authorSessionId: author.author.sessionId,
@@ -214,15 +259,15 @@ export const runReviewCommand = async (parsed, ctx) => {
       }),
     );
     if (Exit.isFailure(identityExit)) {
-      ctx.writeErr(`${renderFailure(identityExit.cause)}\n`);
-      return exitCodeForError(identityExit.cause);
+      ctx.writeErr(`${deps.renderFailure(identityExit.cause)}\n`);
+      return deps.exitCodeForError(identityExit.cause);
     }
     const preflight = await runFastGateStep(diff.text, checklist.files, sessionId, ctx.mode, ctx);
     if (!preflight.proceed) {
       return preflight.exitCode;
     }
   }
-  const loaded = await loadCredential(ctx.mode, endpointExit.value, ctx);
+  const loaded = await loadCredential(ctx.mode, endpointExit.value, ctx, deps);
   if (!loaded.ok) {
     ctx.writeErr(`${loaded.details}\n`);
     return 2;
@@ -233,17 +278,17 @@ export const runReviewCommand = async (parsed, ctx) => {
   }
   if (loaded.credential.format.format !== "ok") {
     ctx.writeErr(
-      `provider credential format is ${loaded.credential.format.formatReason} (${PROVIDER_CREDENTIAL_ENV})\n`,
+      `provider credential format is ${loaded.credential.format.formatReason} (${deps.PROVIDER_CREDENTIAL_ENV})\n`,
     );
     return 2;
   }
   if (reviewerModel.length === 0) {
-    ctx.writeErr(`${REVIEW_MODEL_ENV} is not set.\n`);
+    ctx.writeErr(`${deps.REVIEW_MODEL_ENV} is not set.\n`);
     return 2;
   }
-  const audit = makeMemoryAuditLog();
-  const reviewLayer = ctx.reviewLayer ?? makeReviewLayer(endpointExit.value, audit);
-  const program = runReview({
+  const audit = deps.makeMemoryAuditLog();
+  const reviewLayer = ctx.reviewLayer ?? deps.makeReviewLayer(endpointExit.value, audit);
+  const program = deps.runReview({
     diffText: diff.text,
     checklistFiles: checklist.files,
     apiKey: loaded.credential.token,
@@ -261,8 +306,8 @@ export const runReviewCommand = async (parsed, ctx) => {
     );
   }
   if (Exit.isFailure(exit)) {
-    ctx.writeErr(`${loaded.credential.redact(renderFailure(exit.cause))}\n`);
-    return exitCodeForError(exit.cause);
+    ctx.writeErr(`${loaded.credential.redact(deps.renderFailure(exit.cause))}\n`);
+    return deps.exitCodeForError(exit.cause);
   }
   ctx.writeOut(`${loaded.credential.redact(JSON.stringify(exit.value, null, 2))}\n`);
   return exit.value.verdict === "pass" ? 0 : 1;

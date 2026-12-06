@@ -1544,11 +1544,69 @@ export const codegenFlagProblems = (repoRoot = root) => {
     );
   }
 
+  const hasFailClosedCliModuleBody = (src) => {
+    try {
+      const { ast } = tseslint.parser.parseForESLint(src, { sourceType: "module" });
+      let evalCheckLocalName = null;
+      let hasTopLevelFailClosedGuard = false;
+      for (const stmt of ast.body) {
+        if (stmt.type === "ImportDeclaration") {
+          const spec = literalString(stmt.source);
+          if (spec === null || spec.startsWith("../dist/")) {
+            return false;
+          }
+          if (spec === "./bootstrap-codegen.mjs") {
+            for (const item of stmt.specifiers ?? []) {
+              if (
+                item.type === "ImportSpecifier" &&
+                item.imported?.type === "Identifier" &&
+                item.imported.name === "isEvalBlockedByBehavior" &&
+                item.local?.type === "Identifier"
+              ) {
+                evalCheckLocalName = item.local.name;
+              }
+            }
+          }
+        }
+        if (
+          evalCheckLocalName !== null &&
+          stmt.type === "IfStatement" &&
+          stmt.alternate === null &&
+          stmt.test?.type === "UnaryExpression" &&
+          stmt.test.operator === "!" &&
+          stmt.test.argument?.type === "CallExpression" &&
+          stmt.test.argument.callee?.type === "Identifier" &&
+          stmt.test.argument.callee.name === evalCheckLocalName
+        ) {
+          const bodyStmt =
+            stmt.consequent?.type === "BlockStatement" && stmt.consequent.body.length === 1
+              ? stmt.consequent.body[0]
+              : stmt.consequent;
+          if (bodyStmt?.type === "ThrowStatement") {
+            hasTopLevelFailClosedGuard = true;
+          }
+        }
+      }
+      return evalCheckLocalName !== null && hasTopLevelFailClosedGuard;
+    } catch {
+      return false;
+    }
+  };
+
   const cliMainSrc = readTextSafe("scripts/ironcage-cli-main.mjs");
   if (cliMainSrc !== null && !hasSelfGatedCliMainBody(cliMainSrc)) {
     problems.push(
       "scripts/ironcage-cli-main.mjs must statically import ./bootstrap-codegen.mjs then ./bootstrap-harden.mjs with zero static ../dist/ imports and gate execution on !isReexecChildRunning",
     );
+  }
+
+  for (const modRel of ["scripts/cli-review.mjs", "scripts/cli-gate.mjs"]) {
+    const modSrc = readTextSafe(modRel);
+    if (modSrc !== null && !hasFailClosedCliModuleBody(modSrc)) {
+      problems.push(
+        `${modRel} must fail closed on !isEvalBlockedByBehavior() at top level with zero static ../dist/ imports`,
+      );
+    }
   }
 
   const bootstrapSrc = readTextSafe("scripts/bootstrap-codegen.mjs");
@@ -1742,6 +1800,8 @@ export const runBootstrapSignalProbe = async (bootstrapFn, policyPath) => {
 const ALLOWED_REEXEC_SCRIPTS = new Map([
   ["scripts/ironcage.mjs", path.join(root, "scripts", "ironcage.mjs")],
   ["scripts/ironcage-cli-main.mjs", path.join(root, "scripts", "ironcage-cli-main.mjs")],
+  ["scripts/cli-review.mjs", path.join(root, "scripts", "cli-review.mjs")],
+  ["scripts/cli-gate.mjs", path.join(root, "scripts", "cli-gate.mjs")],
 ]);
 const LOCKED_DIST_EVAL_PRELOAD = path.join(root, "tests", "fence", "dist-eval-preload.mjs");
 

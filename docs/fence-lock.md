@@ -44,7 +44,7 @@ CI runs `npm run verify-fence` and does not pass `--update`. A green lock means 
 
 ## Inline disables do not apply
 
-Every linted file sets `linterOptions.noInlineConfig: true`. A comment that would normally disable a rule is ignored, and `no-warning-comments` reports the comment itself. `reportUnusedDisableDirectives` is an error. The same config lints `eslint.config.mjs` and `scripts/**/*.mjs` for `eval`, dynamic `import()`, and `console` (with narrow overrides on `scripts/ironcage.mjs` permitting only literal `await import("./ironcage-cli-main.mjs")`, and on `scripts/ironcage-cli-main.mjs` permitting only the exact allowlisted CLI `../dist/*`, `./cli-gate.mjs`, and `./cli-review.mjs` literal specifiers gated by `codegenFlagProblems`).
+Every linted file sets `linterOptions.noInlineConfig: true`. A comment that would normally disable a rule is ignored, and `no-warning-comments` reports the comment itself. `reportUnusedDisableDirectives` is an error. The same config lints `eslint.config.mjs` and `scripts/**/*.mjs` for `eval`, dynamic `import()`, and `console` (with narrow overrides on `scripts/ironcage.mjs` permitting only literal `await import("./ironcage-cli-main.mjs")`, on `scripts/ironcage-cli-main.mjs` permitting only the exact allowlisted CLI `../dist/*`, `./cli-gate.mjs`, and `./cli-review.mjs` literal specifiers, and on `scripts/cli-review.mjs` and `scripts/cli-gate.mjs` permitting only their exact allowlisted `../dist/*` literal specifiers gated by `codegenFlagProblems`).
 
 `src/security/pii.ts` is not exempt from the `__classifiedValue` ban. The plaintext is not stored on that property.
 

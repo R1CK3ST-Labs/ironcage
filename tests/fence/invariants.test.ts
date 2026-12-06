@@ -2028,4 +2028,35 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.lateGlobalFrozen).toBe(true);
     expect(parsed.lateGlobalProtoFrozen).toBe(true);
   }, 60_000);
+
+  it("fails closed with 0 dist/ modules loaded when scripts/cli-review.mjs or scripts/cli-gate.mjs is run directly without codegen flag (R9-17)", () => {
+    for (const modRel of ["scripts/cli-review.mjs", "scripts/cli-gate.mjs"] as const) {
+      const probe = probeUnflaggedCliReexec(modRel, [], {}, { distEvalProbe: true });
+      expect(probe.status, `${modRel} must exit non-zero without codegen flag`).not.toBe(0);
+      expect(probe.stderr).toContain(
+        "ironcage: CLI module requires --disallow-code-generation-from-strings",
+      );
+      expect(probe.distEvalProcesses.length).toBe(1);
+      const proc = probe.distEvalProcesses[0];
+      expect(proc, `${modRel} dist eval probe record missing`).toBeDefined();
+      if (proc !== undefined) {
+        expect(proc.hasCodegenFlag).toBe(false);
+        expect(proc.distLoadCount, `${modRel} must load 0 dist/ modules when unflagged`).toBe(0);
+        expect(proc.distModules).toEqual([]);
+      }
+    }
+
+    withTempDir((dir) => {
+      copyLockedTree(dir);
+      writeText(
+        `${dir}/scripts/cli-gate.mjs`,
+        `import "../dist/decision/index.js";\n${readRepoText("scripts/cli-gate.mjs")}`,
+      );
+      expect(
+        codegenFlagProblems(dir).some((p) =>
+          p.includes("scripts/cli-gate.mjs must fail closed on !isEvalBlockedByBehavior() at top level with zero static ../dist/ imports"),
+        ),
+      ).toBe(true);
+    });
+  }, 60_000);
 });
