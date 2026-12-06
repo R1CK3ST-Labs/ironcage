@@ -10,6 +10,7 @@ import {
   type ClassifiedToken,
 } from "../security/pii.js";
 import { redactSecret } from "../security/redact.js";
+import { freezeServiceTag } from "../shared/type-guards.js";
 import { isNonPublicIpAddress, parsePublicHttpsUrl } from "../shared/validation.js";
 
 export const LLM_HTTP_ACTOR = "capabilities.llm-http";
@@ -55,8 +56,7 @@ export interface HttpTransportService {
 export class HttpTransport extends Context.Service<HttpTransport, HttpTransportService>()(
   "ironcage/HttpTransport",
 ) {}
-Object.freeze(HttpTransport.prototype);
-Object.freeze(HttpTransport);
+freezeServiceTag(HttpTransport);
 
 export interface AuthorizedHttpResponse {
   readonly status: number;

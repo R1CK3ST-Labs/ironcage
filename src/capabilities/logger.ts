@@ -1,4 +1,5 @@
 import { Context, Effect, Layer } from "effect";
+import { freezeServiceTag } from "../shared/type-guards.js";
 
 /**
  * Host logging capability.
@@ -17,8 +18,7 @@ export interface LoggerService {
 export class Logger extends Context.Service<Logger, LoggerService>()(
   "ironcage/Logger",
 ) {}
-Object.freeze(Logger.prototype);
-Object.freeze(Logger);
+freezeServiceTag(Logger);
 
 type ConsoleLevel = "log" | "info" | "warn" | "error";
 

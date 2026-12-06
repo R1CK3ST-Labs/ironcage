@@ -447,9 +447,18 @@ describe("R7-1 schema facades, frozen singletons, and hostile runtime probes", (
     ] as const) {
       expect(Object.isFrozen(tag), `${label} tag must be frozen`).toBe(true);
       expect(Object.isFrozen(tag.prototype), `${label}.prototype must be frozen`).toBe(true);
+      const parent: unknown = Object.getPrototypeOf(tag);
+      const parentProto: unknown = Object.getPrototypeOf(tag.prototype);
+      expect(Object.isFrozen(parent), `${label} parent KeyClass must be frozen`).toBe(true);
+      expect(Object.isFrozen(parentProto), `${label} parent KeyClass.prototype must be frozen`).toBe(
+        true,
+      );
     }
     expect(() => {
       Object.assign(HttpTransport, { key: "hijacked" });
+    }).toThrow(TypeError);
+    expect(() => {
+      Object.defineProperty(Object.getPrototypeOf(HttpTransport), "key", { value: "hijacked" });
     }).toThrow(TypeError);
 
     withTempDir((dir) => {
@@ -465,6 +474,7 @@ describe("R7-1 schema facades, frozen singletons, and hostile runtime probes", (
       });
       const H7Schema = z.object({
         serviceTagPatch: PatchSchema,
+        serviceTagParentPatch: PatchSchema,
         effectVoidPatch: PatchSchema,
         serviceProtoPatch: PatchSchema,
         effectFreezeFlags: z.record(z.string(), z.boolean()),
@@ -473,6 +483,7 @@ describe("R7-1 schema facades, frozen singletons, and hostile runtime probes", (
       const report = H7Schema.parse(JSON.parse(readText(outPath)));
 
       expect(report.serviceTagPatch).toEqual({ threw: true, errorName: "TypeError" });
+      expect(report.serviceTagParentPatch).toEqual({ threw: true, errorName: "TypeError" });
       expect(report.effectVoidPatch).toEqual({ threw: true, errorName: "TypeError" });
       expect(report.serviceProtoPatch).toEqual({ threw: true, errorName: "TypeError" });
 
@@ -500,20 +511,36 @@ describe("R7-1 schema facades, frozen singletons, and hostile runtime probes", (
       for (const label of [
         "HttpTransport",
         "HttpTransport.prototype",
+        "HttpTransport.parent",
+        "HttpTransport.parent.prototype",
         "SecretExec",
         "SecretExec.prototype",
+        "SecretExec.parent",
+        "SecretExec.parent.prototype",
         "AuditLog",
         "AuditLog.prototype",
+        "AuditLog.parent",
+        "AuditLog.parent.prototype",
         "Clock",
         "Clock.prototype",
+        "Clock.parent",
+        "Clock.parent.prototype",
         "Logger",
         "Logger.prototype",
+        "Logger.parent",
+        "Logger.parent.prototype",
         "Reachability",
         "Reachability.prototype",
+        "Reachability.parent",
+        "Reachability.parent.prototype",
         "DecisionProvider",
         "DecisionProvider.prototype",
+        "DecisionProvider.parent",
+        "DecisionProvider.parent.prototype",
         "ReviewProvider",
         "ReviewProvider.prototype",
+        "ReviewProvider.parent",
+        "ReviewProvider.parent.prototype",
       ]) {
         expect(report.serviceTagFreezeFlags[label], `expected ${label} frozen`).toBe(true);
       }

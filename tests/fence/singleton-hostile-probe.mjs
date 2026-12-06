@@ -207,6 +207,9 @@ registerAsyncHardenProbe(async () => {
   const serviceTagPatch = attemptPatch(() => {
     HttpTransport.key = "hijacked";
   });
+  const serviceTagParentPatch = attemptPatch(() => {
+    Object.defineProperty(Object.getPrototypeOf(HttpTransport), "key", { value: "hijacked" });
+  });
   const effectVoidPatch = attemptPatch(() => {
     Effect.void.pipe = () => Effect.void;
   });
@@ -236,27 +239,30 @@ registerAsyncHardenProbe(async () => {
     secretExecLayerPatch,
     secretExecOutcome,
     serviceTagPatch,
+    serviceTagParentPatch,
     effectVoidPatch,
     serviceProtoPatch,
     effectFreezeFlags: inspectEffectFreezeStatus(),
-    serviceTagFreezeFlags: {
-      HttpTransport: Object.isFrozen(HttpTransport),
-      "HttpTransport.prototype": Object.isFrozen(HttpTransport.prototype),
-      SecretExec: Object.isFrozen(SecretExec),
-      "SecretExec.prototype": Object.isFrozen(SecretExec.prototype),
-      AuditLog: Object.isFrozen(AuditLog),
-      "AuditLog.prototype": Object.isFrozen(AuditLog.prototype),
-      Clock: Object.isFrozen(Clock),
-      "Clock.prototype": Object.isFrozen(Clock.prototype),
-      Logger: Object.isFrozen(Logger),
-      "Logger.prototype": Object.isFrozen(Logger.prototype),
-      Reachability: Object.isFrozen(Reachability),
-      "Reachability.prototype": Object.isFrozen(Reachability.prototype),
-      DecisionProvider: Object.isFrozen(DecisionProvider),
-      "DecisionProvider.prototype": Object.isFrozen(DecisionProvider.prototype),
-      ReviewProvider: Object.isFrozen(ReviewProvider),
-      "ReviewProvider.prototype": Object.isFrozen(ReviewProvider.prototype),
-    },
+    serviceTagFreezeFlags: Object.fromEntries(
+      [
+        ["HttpTransport", HttpTransport],
+        ["SecretExec", SecretExec],
+        ["AuditLog", AuditLog],
+        ["Clock", Clock],
+        ["Logger", Logger],
+        ["Reachability", Reachability],
+        ["DecisionProvider", DecisionProvider],
+        ["ReviewProvider", ReviewProvider],
+      ].flatMap(([name, tag]) => {
+        const parent = Object.getPrototypeOf(tag);
+        return [
+          [name, Object.isFrozen(tag)],
+          [`${name}.prototype`, Object.isFrozen(tag.prototype)],
+          [`${name}.parent`, Object.isFrozen(parent)],
+          [`${name}.parent.prototype`, Object.isFrozen(parent.prototype)],
+        ];
+      }),
+    ),
     frozenFlags: {
       LoggerLive: Object.isFrozen(LoggerLive),
       ClockLive: Object.isFrozen(ClockLive),

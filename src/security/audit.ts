@@ -1,5 +1,6 @@
 import { Context, Data, Effect, Layer } from "effect";
 import { Logger } from "../capabilities/logger.js";
+import { freezeServiceTag } from "../shared/type-guards.js";
 
 /**
  * Why a classified value was revealed.
@@ -43,8 +44,7 @@ export interface ClockService {
 export class Clock extends Context.Service<Clock, ClockService>()(
   "ironcage/Clock",
 ) {}
-Object.freeze(Clock.prototype);
-Object.freeze(Clock);
+freezeServiceTag(Clock);
 
 export const ClockLive = Object.freeze(
   Layer.succeed(
@@ -63,8 +63,7 @@ export interface AuditLogService {
 export class AuditLog extends Context.Service<AuditLog, AuditLogService>()(
   "ironcage/AuditLog",
 ) {}
-Object.freeze(AuditLog.prototype);
-Object.freeze(AuditLog);
+freezeServiceTag(AuditLog);
 
 /** In-memory log. Entries are appended in order and returned by copy. */
 export const makeMemoryAuditLog = (): AuditLogService => {

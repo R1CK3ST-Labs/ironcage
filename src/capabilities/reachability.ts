@@ -1,5 +1,6 @@
 import { request } from "node:https";
 import { Context, Effect, Layer } from "effect";
+import { freezeServiceTag } from "../shared/type-guards.js";
 
 export const DEFAULT_REACHABILITY_TIMEOUT_MS = 10_000;
 
@@ -30,8 +31,7 @@ export interface ReachabilityService {
 export class Reachability extends Context.Service<Reachability, ReachabilityService>()(
   "ironcage/Reachability",
 ) {}
-Object.freeze(Reachability.prototype);
-Object.freeze(Reachability);
+freezeServiceTag(Reachability);
 
 const unreachable = (
   reason: "timeout" | "connection",

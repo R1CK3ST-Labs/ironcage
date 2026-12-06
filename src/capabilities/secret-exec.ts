@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { Context, Data, Effect, Layer } from "effect";
+import { freezeServiceTag } from "../shared/type-guards.js";
 
 export const DEFAULT_MAX_SECRET_BYTES = 4_096;
 
@@ -48,8 +49,7 @@ export interface SecretExecService {
 export class SecretExec extends Context.Service<SecretExec, SecretExecService>()(
   "ironcage/SecretExec",
 ) {}
-Object.freeze(SecretExec.prototype);
-Object.freeze(SecretExec);
+freezeServiceTag(SecretExec);
 
 const bytesOf = (chunk: Buffer | string): Buffer =>
   typeof chunk === "string" ? Buffer.from(chunk) : chunk;

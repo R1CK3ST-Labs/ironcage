@@ -1,5 +1,6 @@
 import { Cause, Context, Effect, Option } from "effect";
 import { isSealedClassifiedBox, type ClassifiedBox } from "../security/pii.js";
+import { freezeServiceTag } from "../shared/type-guards.js";
 import { DecisionConfigError, type DecisionError } from "./errors.js";
 import {
   validateDecisionRequest,
@@ -43,8 +44,7 @@ export class DecisionProvider extends Context.Service<
   DecisionProvider,
   DecisionProviderService
 >()("ironcage/DecisionProvider") {}
-Object.freeze(DecisionProvider.prototype);
-Object.freeze(DecisionProvider);
+freezeServiceTag(DecisionProvider);
 
 export const DEFAULT_NOUL_GATE_POLICY: NoulGatePolicy = Object.freeze({
   maxAllowRisk: 0.1,

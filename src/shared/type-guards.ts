@@ -93,3 +93,27 @@ export function isSealedClassifiedBox<Tag extends string = string>(
   }
   return tag === undefined || value._tag === tag;
 }
+
+/** Freeze a `Context.Service` tag class, its prototype, and its parent `KeyClass` and prototype. */
+export function freezeServiceTag(tag: { readonly prototype: object }): void {
+  Object.freeze(tag.prototype);
+  Object.freeze(tag);
+  const parentProto: unknown = Object.getPrototypeOf(tag.prototype);
+  if (
+    parentProto !== null &&
+    parentProto !== Object.prototype &&
+    (typeof parentProto === "object" || typeof parentProto === "function")
+  ) {
+    Object.freeze(parentProto);
+  }
+  const fnProto: unknown = Object.getPrototypeOf(freezeServiceTag);
+  const parent: unknown = Object.getPrototypeOf(tag);
+  if (
+    parent !== null &&
+    parent !== fnProto &&
+    parent !== Object.prototype &&
+    (typeof parent === "object" || typeof parent === "function")
+  ) {
+    Object.freeze(parent);
+  }
+}
