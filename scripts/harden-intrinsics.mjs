@@ -77,13 +77,39 @@ export const EXPLICIT_INTRINSIC_NAMES = Object.freeze([
   "WebAssembly",
 ]);
 
+export const UNLOCKED_GLOBAL_BINDING_ALLOWLIST = Object.freeze(["process"]);
+
 export const LOCKED_HOST_GLOBAL_NAMES = Object.freeze([
   "crypto",
   "performance",
   "navigator",
   "setTimeout",
   "clearTimeout",
+  "setInterval",
+  "clearInterval",
+  "setImmediate",
+  "clearImmediate",
   "queueMicrotask",
+  "encodeURIComponent",
+  "decodeURIComponent",
+  "encodeURI",
+  "decodeURI",
+  "escape",
+  "unescape",
+  "parseInt",
+  "parseFloat",
+  "isNaN",
+  "isFinite",
+  "structuredClone",
+  "atob",
+  "btoa",
+  "fetch",
+  "console",
+  "eval",
+  "globalThis",
+  "global",
+  "__zod_globalConfig",
+  "__zod_globalRegistry",
 ]);
 
 // Error.prototype and native Error subclass prototypes are override-mistake tamed
@@ -314,13 +340,105 @@ const collectHiddenIntrinsics = () => {
     }
   }
 
-  for (const fnName of ["setTimeout", "clearTimeout", "queueMicrotask"]) {
+  for (const fnName of [
+    "setTimeout",
+    "clearTimeout",
+    "setInterval",
+    "clearInterval",
+    "setImmediate",
+    "clearImmediate",
+    "queueMicrotask",
+    "encodeURIComponent",
+    "decodeURIComponent",
+    "encodeURI",
+    "decodeURI",
+    "escape",
+    "unescape",
+    "parseInt",
+    "parseFloat",
+    "isNaN",
+    "isFinite",
+    "structuredClone",
+    "atob",
+    "btoa",
+    "fetch",
+    "eval",
+  ]) {
     if (typeof globalThis[fnName] === "function") {
       hidden.push([fnName, globalThis[fnName]]);
     }
   }
 
   return hidden;
+};
+
+const lockGlobalThisBindings = (frozen, failed) => {
+  const alreadyRecorded = new Set(frozen);
+  for (const name of Object.getOwnPropertyNames(globalThis)) {
+    if (UNLOCKED_GLOBAL_BINDING_ALLOWLIST.includes(name)) {
+      continue;
+    }
+    const desc = Object.getOwnPropertyDescriptor(globalThis, name);
+    if (desc === undefined) {
+      continue;
+    }
+    let value;
+    try {
+      value = globalThis[name];
+    } catch (error) {
+      failed.push({
+        label: `globalThis.${name}`,
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      });
+      continue;
+    }
+    if (
+      value === null ||
+      value === undefined ||
+      (typeof value !== "function" && typeof value !== "object")
+    ) {
+      continue;
+    }
+    if ("value" in desc && desc.writable === false && desc.configurable === false) {
+      const label = `globalThis.${name}`;
+      if (!alreadyRecorded.has(label)) {
+        frozen.push(label);
+        alreadyRecorded.add(label);
+      }
+      continue;
+    }
+    try {
+      Object.defineProperty(globalThis, name, {
+        value,
+        writable: false,
+        configurable: false,
+        enumerable: desc.enumerable ?? false,
+      });
+      const after = Object.getOwnPropertyDescriptor(globalThis, name);
+      if (
+        after !== undefined &&
+        "value" in after &&
+        after.writable === false &&
+        after.configurable === false
+      ) {
+        const label = `globalThis.${name}`;
+        if (!alreadyRecorded.has(label)) {
+          frozen.push(label);
+          alreadyRecorded.add(label);
+        }
+      } else {
+        failed.push({
+          label: `globalThis.${name}`,
+          error: "Failed to lock globalThis descriptor as non-writable and non-configurable",
+        });
+      }
+    } catch (error) {
+      failed.push({
+        label: `globalThis.${name}`,
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      });
+    }
+  }
 };
 
 const formatHardenFailureError = (first) =>
@@ -447,40 +565,7 @@ export const hardenIntrinsics = (options = {}) => {
     }
   }
 
-  for (const name of new Set([...collectGlobalIntrinsicNames(), ...LOCKED_HOST_GLOBAL_NAMES])) {
-    const desc = Object.getOwnPropertyDescriptor(globalThis, name);
-    if (desc === undefined) {
-      continue;
-    }
-    try {
-      const value = globalThis[name];
-      Object.defineProperty(globalThis, name, {
-        value,
-        writable: false,
-        configurable: false,
-        enumerable: desc.enumerable ?? false,
-      });
-      const after = Object.getOwnPropertyDescriptor(globalThis, name);
-      if (
-        after !== undefined &&
-        "value" in after &&
-        after.writable === false &&
-        after.configurable === false
-      ) {
-        frozen.push(`globalThis.${name}`);
-      } else {
-        failed.push({
-          label: `globalThis.${name}`,
-          error: "Failed to lock globalThis descriptor as non-writable and non-configurable",
-        });
-      }
-    } catch (error) {
-      failed.push({
-        label: `globalThis.${name}`,
-        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-      });
-    }
-  }
+  lockGlobalThisBindings(frozen, failed);
 
   for (const entry of extraTargets) {
     if (Array.isArray(entry) && entry.length >= 2) {
@@ -518,7 +603,42 @@ export const inspectIntrinsicFreezeStatus = () => {
     }
   }
   let globalBindingsLocked = true;
+  const inspectedGlobalNames = new Set();
+  for (const name of Object.getOwnPropertyNames(globalThis)) {
+    if (UNLOCKED_GLOBAL_BINDING_ALLOWLIST.includes(name)) {
+      continue;
+    }
+    const desc = Object.getOwnPropertyDescriptor(globalThis, name);
+    if (desc === undefined) {
+      continue;
+    }
+    let value;
+    try {
+      value = globalThis[name];
+    } catch {
+      frozenStatus[`globalThis.${name}`] = false;
+      globalBindingsLocked = false;
+      inspectedGlobalNames.add(name);
+      continue;
+    }
+    if (
+      value === null ||
+      value === undefined ||
+      (typeof value !== "function" && typeof value !== "object")
+    ) {
+      continue;
+    }
+    const locked = "value" in desc && desc.writable === false && desc.configurable === false;
+    frozenStatus[`globalThis.${name}`] = locked;
+    inspectedGlobalNames.add(name);
+    if (!locked) {
+      globalBindingsLocked = false;
+    }
+  }
   for (const name of new Set([...EXPLICIT_INTRINSIC_NAMES, ...LOCKED_HOST_GLOBAL_NAMES])) {
+    if (inspectedGlobalNames.has(name) || UNLOCKED_GLOBAL_BINDING_ALLOWLIST.includes(name)) {
+      continue;
+    }
     const desc = Object.getOwnPropertyDescriptor(globalThis, name);
     if (desc === undefined) {
       continue;
@@ -657,6 +777,7 @@ export const hardenZodGlobals = () => {
       }
     }
   }
+  lockGlobalThisBindings(frozen, failed);
   return { frozen, sealedRegexes, failed };
 };
 

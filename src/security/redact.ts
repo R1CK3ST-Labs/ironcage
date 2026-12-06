@@ -1,6 +1,9 @@
 /** Substituted for a provider credential in errors, bodies, and logs. */
 export const REDACTED_TOKEN = "[REDACTED_ClassifiedToken]";
 
+const encodeUriComponentPrimordial = encodeURIComponent;
+const jsonStringifyPrimordial = JSON.stringify;
+
 /**
  * Derived forms shorter than this are too easy to collide with ordinary text.
  * Exact copies are still removed at any non-zero length.
@@ -664,7 +667,7 @@ const encodeReserved = (encoded: string): string =>
     .replaceAll("~", "%7E");
 
 const jsonContent = (value: string): string => {
-  const quoted = JSON.stringify(value);
+  const quoted = jsonStringifyPrimordial(value);
   if (quoted.startsWith('"') && quoted.endsWith('"') && quoted.length >= 2) {
     return quoted.slice(1, -1);
   }
@@ -748,10 +751,10 @@ const base64Url = (encoded: string): string =>
   encoded.replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 
 const addUrlForms = (seen: Set<string>, value: string): void => {
-  const encoded = encodeURIComponent(value);
+  const encoded = encodeUriComponentPrimordial(value);
   const strict = encodeReserved(encoded);
   const form = encoded.replaceAll("%20", "+");
-  const doubled = encodeURIComponent(encoded);
+  const doubled = encodeUriComponentPrimordial(encoded);
   for (const formValue of [encoded, strict, form, doubled]) {
     addDerived(seen, formValue);
     addDerived(seen, lowerPercent(formValue));
@@ -764,7 +767,7 @@ const addJsonForms = (seen: Set<string>, value: string): void => {
   addDerived(seen, json.replaceAll("/", "\\/"));
   addDerived(seen, unicodeEscape(value, false));
   addDerived(seen, unicodeEscape(value, true));
-  addDerived(seen, encodeURIComponent(json));
+  addDerived(seen, encodeUriComponentPrimordial(json));
 };
 
 const addBase64Value = (seen: Set<string>, text: string): void => {
@@ -773,7 +776,7 @@ const addBase64Value = (seen: Set<string>, text: string): void => {
   addDerived(seen, base64Url(encoded));
   addDerived(seen, encoded.replaceAll("=", ""));
   if (encoded.includes("+") || encoded.includes("/") || encoded.includes("=")) {
-    const url = encodeURIComponent(encoded);
+    const url = encodeUriComponentPrimordial(encoded);
     addDerived(seen, url);
     addDerived(seen, lowerPercent(url));
   }
@@ -1014,7 +1017,12 @@ const extraGapTargets = (value: string): readonly string[] => {
     return [];
   }
   const encoded = base64Encode(value);
-  const candidates = [encodeURIComponent(value), jsonContent(value), encoded, base64Url(encoded)];
+  const candidates = [
+    encodeUriComponentPrimordial(value),
+    jsonContent(value),
+    encoded,
+    base64Url(encoded),
+  ];
   const targets: string[] = [];
   for (const candidate of candidates) {
     if (candidate === value || !isGapCandidate(candidate) || targets.includes(candidate)) {

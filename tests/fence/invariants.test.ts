@@ -48,6 +48,7 @@ import {
 import { EXPLICIT_INTRINSIC_NAMES, SKIPPED_PROTOTYPES } from "../../scripts/harden-intrinsics.mjs";
 import {
   isAllowedHarnessWritePath,
+  probeAllGlobalThisBindingsLockedAndRedactPrimordials,
   probeBootstrapHardenFailClosed,
   probeClassifiedEmailIndependentOfZodRegexes,
   probeGlobalUrlRebindBlocked,
@@ -2412,5 +2413,85 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       .parse(JSON.parse(probe.stdout.trim()));
     expect(parsed.imported).toBe(true);
     expect(parsed.objectProtoFrozen).toBe(false);
+  }, 60_000);
+
+  it("locks every non-allowlisted own function/object property on globalThis and captures primordials in redact.ts (R11-1)", () => {
+    const res = probeAllGlobalThisBindingsLockedAndRedactPrimordials();
+    expect(res.hardened.status, res.hardened.stderr).toBe(0);
+    const AttemptSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+    });
+    const hardened = z
+      .object({
+        failedCount: z.number(),
+        allowlist: z.array(z.string()),
+        globalBindingsLocked: z.boolean(),
+        unlockedOwnNames: z.array(z.string()),
+        requiredLocked: z.record(z.string(), z.boolean()),
+        assignEncode: AttemptSchema,
+        forOfEncode: AttemptSchema,
+        assignGlobalThis: AttemptSchema,
+        spyCapturedSecret: z.boolean(),
+        redactedContainsSecret: z.boolean(),
+      })
+      .parse(JSON.parse(res.hardened.stdout.trim()));
+
+    expect(hardened.failedCount).toBe(0);
+    expect(hardened.allowlist).toEqual(["process"]);
+    expect({
+      assignEncode: hardened.assignEncode,
+      forOfEncode: hardened.forOfEncode,
+      assignGlobalThis: hardened.assignGlobalThis,
+      spyCapturedSecret: hardened.spyCapturedSecret,
+    }).toEqual({
+      assignEncode: { threw: true, errorName: "TypeError" },
+      forOfEncode: { threw: true, errorName: "TypeError" },
+      assignGlobalThis: { threw: true, errorName: "TypeError" },
+      spyCapturedSecret: false,
+    });
+    expect(hardened.redactedContainsSecret).toBe(false);
+    expect(hardened.globalBindingsLocked).toBe(true);
+    expect(hardened.unlockedOwnNames).toEqual([]);
+    for (const name of [
+      "encodeURIComponent",
+      "decodeURIComponent",
+      "encodeURI",
+      "decodeURI",
+      "escape",
+      "unescape",
+      "parseInt",
+      "parseFloat",
+      "isNaN",
+      "isFinite",
+      "structuredClone",
+      "atob",
+      "btoa",
+      "fetch",
+      "setInterval",
+      "clearInterval",
+      "setImmediate",
+      "clearImmediate",
+      "eval",
+      "globalThis",
+      "global",
+      "__zod_globalRegistry",
+      "__zod_globalConfig",
+      "console",
+    ]) {
+      expect(hardened.requiredLocked[name], `expected globalThis.${name} locked`).toBe(true);
+    }
+
+    expect(res.unhardened.status, res.unhardened.stderr).toBe(0);
+    const unhardened = z
+      .object({
+        encodeSpyCapturedSecret: z.boolean(),
+        jsonSpyCapturedSecret: z.boolean(),
+        redactedContainsSecret: z.boolean(),
+      })
+      .parse(JSON.parse(res.unhardened.stdout.trim()));
+    expect(unhardened.encodeSpyCapturedSecret).toBe(false);
+    expect(unhardened.jsonSpyCapturedSecret).toBe(false);
+    expect(unhardened.redactedContainsSecret).toBe(false);
   }, 60_000);
 });

@@ -122,6 +122,11 @@ export function probeHardenRuntimeDefaultCodegenCheck(): CliResult;
 
 export function probeHardenRuntimeExtraTargetFailClosed(): CliResult;
 
+export function probeAllGlobalThisBindingsLockedAndRedactPrimordials(): {
+  readonly hardened: CliResult;
+  readonly unhardened: CliResult;
+};
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

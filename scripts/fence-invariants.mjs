@@ -47,7 +47,11 @@ import {
   TS_SYMBOL_FLAGS,
   TS_TYPE_FLAGS,
 } from "./fence-policy.mjs";
-import { EXPLICIT_INTRINSIC_NAMES, LOCKED_HOST_GLOBAL_NAMES } from "./harden-intrinsics.mjs";
+import {
+  EXPLICIT_INTRINSIC_NAMES,
+  LOCKED_HOST_GLOBAL_NAMES,
+  UNLOCKED_GLOBAL_BINDING_ALLOWLIST,
+} from "./harden-intrinsics.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -2777,6 +2781,15 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
   ) {
     problems.push("BUILTIN_GLOBAL_NAMES in scripts/fence-policy.mjs drifted from EXPLICIT_INTRINSIC_NAMES");
   }
+  if (
+    !Array.isArray(UNLOCKED_GLOBAL_BINDING_ALLOWLIST) ||
+    UNLOCKED_GLOBAL_BINDING_ALLOWLIST.length !== 1 ||
+    UNLOCKED_GLOBAL_BINDING_ALLOWLIST[0] !== "process"
+  ) {
+    problems.push(
+      'UNLOCKED_GLOBAL_BINDING_ALLOWLIST in scripts/harden-intrinsics.mjs must equal ["process"] exactly',
+    );
+  }
   const lockedGlobalCoverage = new Set([
     ...EXPLICIT_INTRINSIC_NAMES,
     ...LOCKED_HOST_GLOBAL_NAMES,
@@ -2796,7 +2809,31 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
     "navigator",
     "setTimeout",
     "clearTimeout",
+    "setInterval",
+    "clearInterval",
+    "setImmediate",
+    "clearImmediate",
     "queueMicrotask",
+    "encodeURIComponent",
+    "decodeURIComponent",
+    "encodeURI",
+    "decodeURI",
+    "escape",
+    "unescape",
+    "parseInt",
+    "parseFloat",
+    "isNaN",
+    "isFinite",
+    "structuredClone",
+    "atob",
+    "btoa",
+    "fetch",
+    "console",
+    "eval",
+    "globalThis",
+    "global",
+    "__zod_globalConfig",
+    "__zod_globalRegistry",
   ]) {
     if (!lockedGlobalCoverage.has(requiredGlobal)) {
       problems.push(
@@ -2807,24 +2844,45 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
   const hardenIntrinsicsPath = path.join(repoRoot, "scripts/harden-intrinsics.mjs");
   if (existsSync(hardenIntrinsicsPath)) {
     let locksGlobalDescriptors = false;
+    let lockHelperUsesOwnPropNames = false;
+    let inspectUsesOwnPropNames = false;
+    let hardenIntrinsicsCallsLockHelper = false;
+    let hardenZodCallsLockHelper = false;
     try {
       const { ast: hardenAst } = tseslint.parser.parseForESLint(
         readFileSync(hardenIntrinsicsPath, "utf8"),
         { sourceType: "module" },
       );
-      let hardenIntrinsicsFn = null;
-      for (const stmt of hardenAst.body) {
-        if (stmt.type !== "ExportNamedDeclaration" || stmt.declaration?.type !== "VariableDeclaration") {
-          continue;
-        }
-        for (const decl of stmt.declaration.declarations) {
-          if (decl.id?.type === "Identifier" && decl.id.name === "hardenIntrinsics") {
-            hardenIntrinsicsFn = decl.init;
+      const usesOwnPropNamesGlobalThis = (fnNode) => {
+        let found = false;
+        walkAstNodes(fnNode, (node) => {
+          if (
+            isObjectMethodCall(node, "getOwnPropertyNames") &&
+            node.arguments.length >= 1 &&
+            node.arguments[0]?.type === "Identifier" &&
+            node.arguments[0].name === "globalThis"
+          ) {
+            found = true;
           }
-        }
-      }
-      if (hardenIntrinsicsFn !== null) {
-        walkAstNodes(hardenIntrinsicsFn, (node) => {
+        });
+        return found;
+      };
+      const callsLockHelper = (fnNode) => {
+        let found = false;
+        walkAstNodes(fnNode, (node) => {
+          if (
+            node.type === "CallExpression" &&
+            node.callee?.type === "Identifier" &&
+            node.callee.name === "lockGlobalThisBindings"
+          ) {
+            found = true;
+          }
+        });
+        return found;
+      };
+      const definesLockedGlobalDescriptor = (fnNode) => {
+        let found = false;
+        walkAstNodes(fnNode, (node) => {
           if (
             isObjectMethodCall(node, "defineProperty") &&
             node.arguments.length >= 3 &&
@@ -2848,17 +2906,77 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
                 p.value.value === false,
             );
             if (hasValue && writableFalse && configurableFalse) {
-              locksGlobalDescriptors = true;
+              found = true;
             }
           }
         });
+        return found;
+      };
+      let lockHelperFn = null;
+      let hardenIntrinsicsFn = null;
+      let hardenZodGlobalsFn = null;
+      let inspectIntrinsicFn = null;
+      for (const stmt of hardenAst.body) {
+        const declList =
+          stmt.type === "VariableDeclaration"
+            ? stmt.declarations
+            : stmt.type === "ExportNamedDeclaration" && stmt.declaration?.type === "VariableDeclaration"
+              ? stmt.declaration.declarations
+              : [];
+        for (const decl of declList) {
+          if (decl.id?.type !== "Identifier") {
+            continue;
+          }
+          if (decl.id.name === "lockGlobalThisBindings") {
+            lockHelperFn = decl.init;
+          } else if (decl.id.name === "hardenIntrinsics") {
+            hardenIntrinsicsFn = decl.init;
+          } else if (decl.id.name === "hardenZodGlobals") {
+            hardenZodGlobalsFn = decl.init;
+          } else if (decl.id.name === "inspectIntrinsicFreezeStatus") {
+            inspectIntrinsicFn = decl.init;
+          }
+        }
+      }
+      if (lockHelperFn !== null) {
+        locksGlobalDescriptors = definesLockedGlobalDescriptor(lockHelperFn);
+        lockHelperUsesOwnPropNames = usesOwnPropNamesGlobalThis(lockHelperFn);
+      }
+      if (hardenIntrinsicsFn !== null) {
+        hardenIntrinsicsCallsLockHelper = callsLockHelper(hardenIntrinsicsFn);
+        if (!locksGlobalDescriptors && definesLockedGlobalDescriptor(hardenIntrinsicsFn)) {
+          locksGlobalDescriptors = true;
+          lockHelperUsesOwnPropNames =
+            lockHelperUsesOwnPropNames || usesOwnPropNamesGlobalThis(hardenIntrinsicsFn);
+          hardenIntrinsicsCallsLockHelper = true;
+        }
+      }
+      if (hardenZodGlobalsFn !== null) {
+        hardenZodCallsLockHelper = callsLockHelper(hardenZodGlobalsFn);
+      }
+      if (inspectIntrinsicFn !== null) {
+        inspectUsesOwnPropNames = usesOwnPropNamesGlobalThis(inspectIntrinsicFn);
       }
     } catch {
       locksGlobalDescriptors = false;
+      lockHelperUsesOwnPropNames = false;
+      inspectUsesOwnPropNames = false;
+      hardenIntrinsicsCallsLockHelper = false;
+      hardenZodCallsLockHelper = false;
     }
-    if (!locksGlobalDescriptors) {
+    if (!locksGlobalDescriptors || !hardenIntrinsicsCallsLockHelper || !hardenZodCallsLockHelper) {
       problems.push(
-        "scripts/harden-intrinsics.mjs must redefine globalThis descriptors with writable: false and configurable: false in hardenIntrinsics",
+        "scripts/harden-intrinsics.mjs must redefine globalThis descriptors with writable: false and configurable: false in hardenIntrinsics and hardenZodGlobals via lockGlobalThisBindings",
+      );
+    }
+    if (!lockHelperUsesOwnPropNames) {
+      problems.push(
+        "scripts/harden-intrinsics.mjs must iterate Object.getOwnPropertyNames(globalThis) when locking globalThis bindings",
+      );
+    }
+    if (!inspectUsesOwnPropNames) {
+      problems.push(
+        "scripts/harden-intrinsics.mjs must iterate Object.getOwnPropertyNames(globalThis) in inspectIntrinsicFreezeStatus",
       );
     }
   }

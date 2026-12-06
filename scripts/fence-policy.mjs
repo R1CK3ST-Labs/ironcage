@@ -43,16 +43,37 @@ const freezeReadonlySet = (set) => {
 };
 
 export const BUILTIN_HOST_GLOBAL_NAMES = deepFreeze([
+  "__zod_globalConfig",
+  "__zod_globalRegistry",
+  "atob",
+  "btoa",
+  "clearImmediate",
+  "clearInterval",
   "clearTimeout",
   "console",
   "crypto",
+  "decodeURI",
+  "decodeURIComponent",
+  "encodeURI",
+  "encodeURIComponent",
+  "escape",
+  "eval",
+  "fetch",
   "global",
   "globalThis",
+  "isFinite",
+  "isNaN",
   "navigator",
+  "parseFloat",
+  "parseInt",
   "performance",
   "process",
   "queueMicrotask",
+  "setImmediate",
+  "setInterval",
   "setTimeout",
+  "structuredClone",
+  "unescape",
 ]);
 
 export const BUILTIN_GLOBAL_NAMES = freezeReadonlySet(
