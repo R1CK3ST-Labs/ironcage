@@ -1514,4 +1514,69 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       expect(entry?.protoWriteErrorName).toBe("TypeError");
     }
   }, 60_000);
+
+  it("freezes Intl constructors/prototypes and Iterator helper prototypes and rejects writes with TypeError (H5)", () => {
+    const ReportSchema = z.object({
+      writes: z.record(
+        z.string(),
+        z.object({
+          threw: z.boolean(),
+          errorName: z.string().nullable(),
+        }),
+      ),
+      frozenStatus: z.record(z.string(), z.boolean()),
+    });
+
+    withTempDir((dir) => {
+      const outPath = path.join(dir, "harden-h5-report.json");
+      const res = runIroncage(["--help"], {
+        mode: "harden-probe",
+        env: { IRONCAGE_HARDEN_PROBE_OUT: outPath },
+      });
+      expect(res.status).toBe(0);
+      const report = ReportSchema.parse(JSON.parse(readText(outPath)));
+      const writes = new Map(Object.entries(report.writes));
+
+      for (const writeTarget of [
+        "Intl.DateTimeFormat.prototype.format",
+        "%IteratorHelperPrototype%.next",
+      ]) {
+        expect(writes.get(writeTarget)).toEqual({ threw: true, errorName: "TypeError" });
+      }
+
+      const expectedFrozen = [
+        "Intl",
+        "Intl.Collator",
+        "Intl.Collator.prototype",
+        "Intl.DateTimeFormat",
+        "Intl.DateTimeFormat.prototype",
+        "Intl.DisplayNames",
+        "Intl.DisplayNames.prototype",
+        "Intl.ListFormat",
+        "Intl.ListFormat.prototype",
+        "Intl.Locale",
+        "Intl.Locale.prototype",
+        "Intl.NumberFormat",
+        "Intl.NumberFormat.prototype",
+        "Intl.PluralRules",
+        "Intl.PluralRules.prototype",
+        "Intl.RelativeTimeFormat",
+        "Intl.RelativeTimeFormat.prototype",
+        "Intl.Segmenter",
+        "Intl.Segmenter.prototype",
+        "%IntlSegmentsPrototype%",
+        "%IntlSegmentIteratorPrototype%",
+        "Iterator",
+        "Iterator.prototype",
+        "%IteratorHelperPrototype%",
+        "%WrapForValidIteratorPrototype%",
+      ];
+      if ("DurationFormat" in Intl) {
+        expectedFrozen.push("Intl.DurationFormat", "Intl.DurationFormat.prototype");
+      }
+      for (const label of expectedFrozen) {
+        expect(report.frozenStatus[label], `expected ${label} frozen`).toBe(true);
+      }
+    });
+  }, 60_000);
 });

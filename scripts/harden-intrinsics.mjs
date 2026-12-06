@@ -134,6 +134,19 @@ const freezeIfPresent = (label, target, frozen, failed) => {
   }
 };
 
+const INTL_CONSTRUCTOR_NAMES = [
+  "Collator",
+  "DateTimeFormat",
+  "DisplayNames",
+  "DurationFormat",
+  "ListFormat",
+  "Locale",
+  "NumberFormat",
+  "PluralRules",
+  "RelativeTimeFormat",
+  "Segmenter",
+];
+
 const collectHiddenIntrinsics = () => {
   function* sampleGenerator() {}
   async function sampleAsync() {}
@@ -157,7 +170,7 @@ const collectHiddenIntrinsics = () => {
   const asyncGeneratorProto = asyncGeneratorFnProto.prototype;
   const asyncIteratorProto = Object.getPrototypeOf(asyncGeneratorProto);
 
-  return [
+  const hidden = [
     ["Object.prototype", Object.prototype],
     ["Function.prototype", Function.prototype],
     ["%TypedArray%", typedArrayCtor],
@@ -178,6 +191,51 @@ const collectHiddenIntrinsics = () => {
     ["%AsyncGeneratorPrototype%", asyncGeneratorProto],
     ["%AsyncIteratorPrototype%", asyncIteratorProto],
   ];
+
+  if (typeof Intl === "object" && Intl !== null) {
+    hidden.push(["Intl", Intl]);
+    const intlKeys = new Set([
+      ...INTL_CONSTRUCTOR_NAMES,
+      ...Object.getOwnPropertyNames(Intl),
+    ]);
+    for (const key of [...intlKeys].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))) {
+      const value = Intl[key];
+      if (typeof value === "function") {
+        hidden.push([`Intl.${key}`, value]);
+        if ("prototype" in value && value.prototype !== undefined) {
+          hidden.push([`Intl.${key}.prototype`, value.prototype]);
+        }
+      }
+    }
+    if (typeof Intl.Segmenter === "function") {
+      const sampleSegments = new Intl.Segmenter().segment("a");
+      hidden.push(["%IntlSegmentsPrototype%", Object.getPrototypeOf(sampleSegments)]);
+      hidden.push([
+        "%IntlSegmentIteratorPrototype%",
+        Object.getPrototypeOf(sampleSegments[Symbol.iterator]()),
+      ]);
+    }
+  }
+
+  if (typeof Iterator === "function") {
+    hidden.push(["Iterator", Iterator]);
+    if ("prototype" in Iterator && Iterator.prototype !== undefined) {
+      hidden.push(["Iterator.prototype", Iterator.prototype]);
+    }
+    const sampleValues = [].values();
+    if (typeof sampleValues.map === "function") {
+      hidden.push([
+        "%IteratorHelperPrototype%",
+        Object.getPrototypeOf(sampleValues.map((x) => x)),
+      ]);
+    }
+    if (typeof Iterator.from === "function") {
+      const wrapped = Iterator.from({ next: () => ({ done: true, value: undefined }) });
+      hidden.push(["%WrapForValidIteratorPrototype%", Object.getPrototypeOf(wrapped)]);
+    }
+  }
+
+  return hidden;
 };
 
 export const hardenIntrinsics = () => {

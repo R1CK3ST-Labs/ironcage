@@ -55,6 +55,21 @@ const mutators = [
       Error.prototype.toString = () => "hijacked";
     },
   ],
+  [
+    "Intl.DateTimeFormat.prototype.format",
+    () => {
+      Object.defineProperty(Intl.DateTimeFormat.prototype, "format", {
+        value: () => "hijacked",
+      });
+    },
+  ],
+  [
+    "%IteratorHelperPrototype%.next",
+    () => {
+      const iterHelperProto = Object.getPrototypeOf([].values().map((x) => x));
+      iterHelperProto.next = () => ({ done: true, value: undefined });
+    },
+  ],
 ];
 
 registerHardenProbe({
