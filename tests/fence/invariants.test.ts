@@ -27,6 +27,11 @@ import {
   writeLock,
 } from "../../scripts/fence-invariants.mjs";
 import {
+  CLI_CONTAINMENT_LAYER,
+  silentConsole,
+} from "../../scripts/cli-runtime.mjs";
+import * as fencePolicy from "../../scripts/fence-policy.mjs";
+import {
   ALLOWED_SRC_PACKAGE_IMPORTS,
   BUILTIN_GLOBAL_NAMES,
   BUILTIN_HOST_GLOBAL_NAMES,
@@ -2311,4 +2316,57 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.failedCount).toBe(1);
     expect(parsed.failedLabel).toBe("unfreezable.proxy");
   }, 60_000);
+
+  it("freezes CLI_CONTAINMENT_LAYER, silentConsole, and all exported scripts/fence-policy.mjs constants (R10-10)", () => {
+    expect(Object.isFrozen(CLI_CONTAINMENT_LAYER)).toBe(true);
+    expect(Object.isFrozen(silentConsole)).toBe(true);
+
+    const assertDeepFrozen = (label: string, value: unknown, seen = new Set<unknown>()): void => {
+      if (value === null || typeof value !== "object" || seen.has(value)) {
+        return;
+      }
+      seen.add(value);
+      expect(Object.isFrozen(value), `expected ${label} to be frozen`).toBe(true);
+      if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i += 1) {
+          assertDeepFrozen(`${label}[${String(i)}]`, value[i], seen);
+        }
+        return;
+      }
+      for (const [k, v] of Object.entries(value)) {
+        assertDeepFrozen(`${label}.${k}`, v, seen);
+      }
+    };
+
+    const checkedNames: string[] = [];
+    for (const [exportName, exportValue] of Object.entries<unknown>(fencePolicy)) {
+      if (exportValue !== null && typeof exportValue === "object") {
+        checkedNames.push(exportName);
+        assertDeepFrozen(`fencePolicy.${exportName}`, exportValue);
+      }
+    }
+    expect(checkedNames).toContain("BUILTIN_GLOBAL_NAMES");
+    expect(checkedNames).toContain("CAPABILITY_RUNNER_RESTRICTIONS");
+    expect(checkedNames).toContain("ALLOWED_SRC_PACKAGE_IMPORTS");
+    expect(checkedNames).toContain("fencePlugin");
+
+    expect(BUILTIN_GLOBAL_NAMES.has("URL")).toBe(true);
+    expect(Object.isFrozen(BUILTIN_GLOBAL_NAMES)).toBe(true);
+    const SetMethodSchema = z.custom<(this: unknown, ...args: readonly unknown[]) => unknown>(
+      (v) => typeof v === "function",
+    );
+    const setMutators: readonly string[] = ["add", "delete", "clear"];
+    for (const method of setMutators) {
+      const desc = Object.getOwnPropertyDescriptor(BUILTIN_GLOBAL_NAMES, method);
+      expect(desc, `expected own neutered ${method} on BUILTIN_GLOBAL_NAMES`).toBeDefined();
+      expect(desc?.writable).toBe(false);
+      expect(desc?.configurable).toBe(false);
+      const fn = SetMethodSchema.parse(desc?.value);
+      expect(() => {
+        fn.call(BUILTIN_GLOBAL_NAMES, "x");
+      }).toThrow(TypeError);
+    }
+    expect(BUILTIN_GLOBAL_NAMES.has("x")).toBe(false);
+    expect(BUILTIN_GLOBAL_NAMES.has("URL")).toBe(true);
+  });
 });

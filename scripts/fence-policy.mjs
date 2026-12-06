@@ -6,7 +6,43 @@ import { EXPLICIT_INTRINSIC_NAMES, REGEXP_LEGACY_STATICS } from "./harden-intrin
  * requires the loaded config to still contain it.
  */
 
-export const BUILTIN_HOST_GLOBAL_NAMES = [
+const deepFreeze = (value, seen = new Set()) => {
+  if (value === null || typeof value !== "object" || seen.has(value)) {
+    return value;
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      deepFreeze(item, seen);
+    }
+  } else {
+    for (const key of Reflect.ownKeys(value)) {
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      if (desc !== undefined && "value" in desc) {
+        deepFreeze(desc.value, seen);
+      }
+    }
+  }
+  return Object.freeze(value);
+};
+
+const frozenSetMutator = () => {
+  throw new TypeError("Cannot mutate frozen policy Set");
+};
+
+const freezeReadonlySet = (set) => {
+  for (const method of ["add", "delete", "clear"]) {
+    Object.defineProperty(set, method, {
+      value: frozenSetMutator,
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    });
+  }
+  return Object.freeze(set);
+};
+
+export const BUILTIN_HOST_GLOBAL_NAMES = deepFreeze([
   "clearTimeout",
   "console",
   "crypto",
@@ -17,14 +53,16 @@ export const BUILTIN_HOST_GLOBAL_NAMES = [
   "process",
   "queueMicrotask",
   "setTimeout",
-];
-
-export const BUILTIN_GLOBAL_NAMES = new Set([
-  ...EXPLICIT_INTRINSIC_NAMES,
-  ...BUILTIN_HOST_GLOBAL_NAMES,
 ]);
 
-export const TS_TYPE_FLAGS = {
+export const BUILTIN_GLOBAL_NAMES = freezeReadonlySet(
+  new Set([
+    ...EXPLICIT_INTRINSIC_NAMES,
+    ...BUILTIN_HOST_GLOBAL_NAMES,
+  ]),
+);
+
+export const TS_TYPE_FLAGS = deepFreeze({
   Undefined: 4,
   Null: 8,
   String: 32,
@@ -34,18 +72,18 @@ export const TS_TYPE_FLAGS = {
   NumberLiteral: 2048,
   UniqueESSymbol: 16384,
   Never: 262144,
-};
+});
 
 export const TS_INDEX_KIND_NUMBER = 1;
 
-export const TS_SYMBOL_FLAGS = {
+export const TS_SYMBOL_FLAGS = deepFreeze({
   EnumMember: 8,
   RegularEnum: 256,
   ConstEnum: 128,
   Alias: 2097152,
-};
+});
 
-export const REQUIRED_HOST_ROOTS = [
+export const REQUIRED_HOST_ROOTS = deepFreeze([
   "async_hooks",
   "child_process",
   "cluster",
@@ -72,48 +110,50 @@ export const REQUIRED_HOST_ROOTS = [
   "vm",
   "wasi",
   "worker_threads",
-];
-
-export const hostImportGroups = REQUIRED_HOST_ROOTS.flatMap((name) => [
-  name,
-  `${name}/*`,
-  `node:${name}`,
-  `node:${name}/*`,
 ]);
 
-export const extraHostSpecifiers = [
+export const hostImportGroups = deepFreeze(
+  REQUIRED_HOST_ROOTS.flatMap((name) => [
+    name,
+    `${name}/*`,
+    `node:${name}`,
+    `node:${name}/*`,
+  ]),
+);
+
+export const extraHostSpecifiers = deepFreeze([
   "fs/promises",
   "node:fs/promises",
   "dns/promises",
   "node:dns/promises",
   "readline/promises",
   "node:readline/promises",
-];
+]);
 
-export const requiredHostImportSpecs = [
+export const requiredHostImportSpecs = deepFreeze([
   ...REQUIRED_HOST_ROOTS.flatMap((name) => [name, `node:${name}`]),
   ...extraHostSpecifiers,
-];
+]);
 
-export const NODE_BUILTIN_DEFAULT_DENY = ["node:*", "node:*/*"];
+export const NODE_BUILTIN_DEFAULT_DENY = deepFreeze(["node:*", "node:*/*"]);
 
-export const ALLOWED_CAPABILITY_HOST_MODULES = Object.freeze([
+export const ALLOWED_CAPABILITY_HOST_MODULES = deepFreeze([
   "node:dns",
   "node:http",
   "node:https",
   "node:net",
 ]);
 
-export const SECRET_EXEC_ONLY_HOST_MODULES = Object.freeze(["node:child_process"]);
+export const SECRET_EXEC_ONLY_HOST_MODULES = deepFreeze(["node:child_process"]);
 
-export const ALLOWED_SRC_PACKAGES = ["effect", "zod"];
+export const ALLOWED_SRC_PACKAGES = deepFreeze(["effect", "zod"]);
 
-export const ALLOWED_SRC_PACKAGE_IMPORTS = {
+export const ALLOWED_SRC_PACKAGE_IMPORTS = deepFreeze({
   effect: ["Cause", "Context", "Data", "Effect", "Layer", "Option", "Schema", "SchemaGetter"],
   zod: ["z"],
-};
+});
 
-export const FORBIDDEN_EFFECT_IMPORTS = [
+export const FORBIDDEN_EFFECT_IMPORTS = deepFreeze([
   "cast",
   "Function",
   "Predicate",
@@ -126,9 +166,9 @@ export const FORBIDDEN_EFFECT_IMPORTS = [
   "Terminal",
   "Stdio",
   "Glob",
-];
+]);
 
-export const BANNED_ZOD_NAMED_IMPORTS = [
+export const BANNED_ZOD_NAMED_IMPORTS = deepFreeze([
   "custom",
   "instanceof",
   "function",
@@ -137,7 +177,7 @@ export const BANNED_ZOD_NAMED_IMPORTS = [
   "core",
   "regexes",
   "locales",
-];
+]);
 
 export const isAllowedSrcPackageSpecifier = (
   spec,
@@ -156,7 +196,7 @@ export const isAllowedSrcPackageSpecifier = (
   return allowedPackages.includes(spec);
 };
 
-export const CAPABILITY_RUNNER_RESTRICTIONS = [
+export const CAPABILITY_RUNNER_RESTRICTIONS = deepFreeze([
   {
     modulePath: "src/capabilities/secret-exec",
     regex: "(^|/)capabilities/secret-exec(\\.[cm]?[jt]sx?)?$",
@@ -180,18 +220,18 @@ export const CAPABILITY_RUNNER_RESTRICTIONS = [
     message:
       "Depend on the Reachability service; scripts/ironcage.mjs wires the live layer.",
   },
-];
+]);
 
-export const HTTP_TRANSPORT_WIRING_FILES = [
+export const HTTP_TRANSPORT_WIRING_FILES = deepFreeze([
   "src/decision/provider.ts",
   "src/review/llm-provider.ts",
-];
+]);
 
-export const AUDITED_TYPE_GUARD_FILES = ["src/shared/type-guards.ts"];
+export const AUDITED_TYPE_GUARD_FILES = deepFreeze(["src/shared/type-guards.ts"]);
 
-export const AUDITED_TEST_HARNESS_FILES = ["tests/review/cli-harness.mjs"];
+export const AUDITED_TEST_HARNESS_FILES = deepFreeze(["tests/review/cli-harness.mjs"]);
 
-export const AGENT_GLOBAL_NAMES = [
+export const AGENT_GLOBAL_NAMES = deepFreeze([
   "console",
   "eval",
   "EventSource",
@@ -205,7 +245,7 @@ export const AGENT_GLOBAL_NAMES = [
   "WebSocket",
   "window",
   "XMLHttpRequest",
-];
+]);
 
 export const SYNTAX_DYNAMIC_IMPORT = "ImportExpression";
 export const SYNTAX_TRY = "TryStatement";
@@ -226,26 +266,26 @@ export const SYNTAX_CONSTRUCTOR_DESTRUCTURE =
 export const SYNTAX_PROTOTYPE_CHAIN_MEMBER =
   "MemberExpression[object.type='CallExpression'][object.callee.type='MemberExpression'][object.callee.object.name=/^(Object|Reflect)$/][object.callee.property.name='getPrototypeOf']";
 
-export const SYNTAX_CONSTRUCTOR_SELECTORS = [
+export const SYNTAX_CONSTRUCTOR_SELECTORS = deepFreeze([
   SYNTAX_CONSTRUCTOR_MEMBER,
   SYNTAX_CONSTRUCTOR_COMPUTED,
   SYNTAX_CONSTRUCTOR_TEMPLATE,
   SYNTAX_CONSTRUCTOR_DESTRUCTURE,
   SYNTAX_PROTOTYPE_CHAIN_MEMBER,
-];
+]);
 
 export const SYNTAX_CONSTRUCTOR_LITERAL = "Literal[value='constructor']";
 export const SYNTAX_CONSTRUCTOR_TEMPLATE_LITERAL =
   "TemplateLiteral[expressions.length=0][quasis.0.value.cooked='constructor']";
 
-export const SYNTAX_REFLECTION_TYPE_GUARD_SELECTORS = [
+export const SYNTAX_REFLECTION_TYPE_GUARD_SELECTORS = deepFreeze([
   "MemberExpression[computed=false][property.name=/^(getPrototypeOf|getOwnPropertyDescriptors)$/]",
   "MemberExpression[computed=true][property.value=/^(getPrototypeOf|getOwnPropertyDescriptors)$/]",
   "MemberExpression[computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked=/^(getPrototypeOf|getOwnPropertyDescriptors)$/]",
   "ObjectPattern > Property[key.name=/^(getPrototypeOf|getOwnPropertyDescriptors)$/], ObjectPattern > Property[key.value=/^(getPrototypeOf|getOwnPropertyDescriptors)$/]",
-];
+]);
 
-export const SYNTAX_REFLECTION_STRICT_SELECTORS = [
+export const SYNTAX_REFLECTION_STRICT_SELECTORS = deepFreeze([
   "MemberExpression[computed=false][property.name=/^(getOwnPropertyDescriptor|getOwnPropertyNames|getOwnPropertySymbols)$/]",
   "MemberExpression[computed=true][property.value=/^(getOwnPropertyDescriptor|getOwnPropertyNames|getOwnPropertySymbols)$/]",
   "MemberExpression[computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked=/^(getOwnPropertyDescriptor|getOwnPropertyNames|getOwnPropertySymbols)$/]",
@@ -254,14 +294,14 @@ export const SYNTAX_REFLECTION_STRICT_SELECTORS = [
   "MemberExpression[object.name='Reflect'][computed=true][property.value='get']",
   "MemberExpression[object.name='Reflect'][computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked='get']",
   "VariableDeclarator[init.name='Reflect'] > ObjectPattern > Property[key.name='get'], VariableDeclarator[init.name='Reflect'] > ObjectPattern > Property[key.value='get']",
-];
+]);
 
-export const SYNTAX_REFLECTION_SELECTORS = [
+export const SYNTAX_REFLECTION_SELECTORS = deepFreeze([
   ...SYNTAX_REFLECTION_TYPE_GUARD_SELECTORS,
   ...SYNTAX_REFLECTION_STRICT_SELECTORS,
-];
+]);
 
-export const SYNTAX_SCHEMA_LAUNDERING_SELECTORS = [
+export const SYNTAX_SCHEMA_LAUNDERING_SELECTORS = deepFreeze([
   "MemberExpression[computed=false][property.name=/^(custom|instanceof|instanceOf|function|config|globalRegistry|core|regexes|locales)$/]",
   "MemberExpression[computed=true][property.value=/^(custom|instanceof|instanceOf|function|config|globalRegistry|core|regexes|locales)$/]",
   "MemberExpression[computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked=/^(custom|instanceof|instanceOf|function|config|globalRegistry|core|regexes|locales)$/]",
@@ -270,19 +310,19 @@ export const SYNTAX_SCHEMA_LAUNDERING_SELECTORS = [
   "MemberExpression[computed=true][property.value=/^(declare|declareConstructor|declareRefinement)$/]",
   "MemberExpression[computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked=/^(declare|declareConstructor|declareRefinement)$/]",
   "ObjectPattern > Property[key.name=/^(declare|declareConstructor|declareRefinement)$/], ObjectPattern > Property[key.value=/^(declare|declareConstructor|declareRefinement)$/]",
-];
+]);
 
-export const SYNTAX_UNSAFE_MEMBER_SELECTORS = [
+export const SYNTAX_UNSAFE_MEMBER_SELECTORS = deepFreeze([
   "MemberExpression[computed=false][property.name=/^(cast|unsafe.*|requestUnsafe)$/]",
   "MemberExpression[computed=true][property.value=/^(cast|unsafe.*|requestUnsafe)$/]",
   "MemberExpression[computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked=/^(cast|unsafe.*|requestUnsafe)$/]",
   "ObjectPattern > Property[key.name=/^(cast|unsafe.*|requestUnsafe)$/], ObjectPattern > Property[key.value=/^(cast|unsafe.*|requestUnsafe)$/]",
-];
+]);
 
 const EFFECT_LOG_METHODS_RE =
   "(logInfo|logDebug|logWarning|logError|logFatal|logTrace|logWithLevel|withLogSpan|annotateLogs|annotateLogsScoped|withLogger)";
 
-export const SYNTAX_EFFECT_LOG_SELECTORS = [
+export const SYNTAX_EFFECT_LOG_SELECTORS = deepFreeze([
   `MemberExpression[computed=false][property.name=/^${EFFECT_LOG_METHODS_RE}$/]`,
   `MemberExpression[computed=true][property.value=/^${EFFECT_LOG_METHODS_RE}$/]`,
   `MemberExpression[computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked=/^${EFFECT_LOG_METHODS_RE}$/]`,
@@ -291,44 +331,44 @@ export const SYNTAX_EFFECT_LOG_SELECTORS = [
   "MemberExpression[object.name='Effect'][computed=true][property.value='log']",
   "MemberExpression[object.name='Effect'][computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked='log']",
   "VariableDeclarator[init.name='Effect'] > ObjectPattern > Property[key.name='log'], VariableDeclarator[init.name='Effect'] > ObjectPattern > Property[key.value='log']",
-];
+]);
 
 export const SYNTAX_TYPE_PREDICATE = "TSTypePredicate";
 
-export const SYNTAX_TYPE_GUARD_EXEMPT_SELECTORS = [
+export const SYNTAX_TYPE_GUARD_EXEMPT_SELECTORS = deepFreeze([
   SYNTAX_TYPE_PREDICATE,
   SYNTAX_CONSTRUCTOR_LITERAL,
   ...SYNTAX_REFLECTION_TYPE_GUARD_SELECTORS,
-];
+]);
 
-export const SYNTAX_AMBIENT_DECLARATIONS = [
+export const SYNTAX_AMBIENT_DECLARATIONS = deepFreeze([
   "VariableDeclaration[declare=true]",
   "FunctionDeclaration[declare=true]",
   "TSDeclareFunction[declare=true]",
   "ClassDeclaration[declare=true]",
   "TSModuleDeclaration[declare=true]",
   "TSEnumDeclaration[declare=true]",
-];
+]);
 
-export const SYNTAX_OVERLOAD_AND_IMPORT_EQUALS_SELECTORS = [
+export const SYNTAX_OVERLOAD_AND_IMPORT_EQUALS_SELECTORS = deepFreeze([
   "TSDeclareFunction:not([declare=true])",
   "TSEmptyBodyFunctionExpression",
   "TSDeclareMethod",
   "TSImportEqualsDeclaration",
-];
+]);
 
 export const SYNTAX_SRC_JAVASCRIPT = "Program";
 
-export const REQUIRED_SYNTAX_SELECTORS = [
+export const REQUIRED_SYNTAX_SELECTORS = deepFreeze([
   SYNTAX_DYNAMIC_IMPORT,
   SYNTAX_TRY,
   SYNTAX_REQUIRE,
   SYNTAX_GLOBAL_MEMBER,
   SYNTAX_GLOBAL_COMPUTED,
   ...SYNTAX_CONSTRUCTOR_SELECTORS,
-];
+]);
 
-export const REQUIRED_SRC_SYNTAX_SELECTORS = [
+export const REQUIRED_SRC_SYNTAX_SELECTORS = deepFreeze([
   ...REQUIRED_SYNTAX_SELECTORS,
   SYNTAX_TYPE_PREDICATE,
   SYNTAX_CONSTRUCTOR_LITERAL,
@@ -339,7 +379,7 @@ export const REQUIRED_SRC_SYNTAX_SELECTORS = [
   ...SYNTAX_EFFECT_LOG_SELECTORS,
   ...SYNTAX_AMBIENT_DECLARATIONS,
   ...SYNTAX_OVERLOAD_AND_IMPORT_EQUALS_SELECTORS,
-];
+]);
 
 export const CLASSIFIED_PROPERTY = "__classifiedValue";
 export const CONSTRUCTOR_PROPERTY = "constructor";
@@ -843,7 +883,7 @@ const checkDeferredLocalReexports = (context, pendingExports, boundHttpTransport
   }
 };
 
-export const fencePlugin = {
+export const fencePlugin = deepFreeze({
   rules: {
     "module-boundary": {
       meta: {
@@ -2479,4 +2519,4 @@ export const fencePlugin = {
       },
     },
   },
-};
+});

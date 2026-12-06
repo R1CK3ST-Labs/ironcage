@@ -1,4 +1,4 @@
-import type { Effect, Exit, Layer } from "effect";
+import type { Console, Effect, Exit, Layer } from "effect";
 
 export interface ContainedRuntimeCacheKeys {
   readonly loggers?: string | null;
@@ -15,6 +15,7 @@ export interface ContainedRuntimeDeps {
   };
 }
 
+export const silentConsole: Console.Console;
 export const CLI_CONTAINMENT_LAYER: Layer.Layer<never>;
 
 export function runContainedPromise<A, E>(

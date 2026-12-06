@@ -2,7 +2,7 @@ import { ConfigProvider, Console, Effect, Layer, Logger } from "effect";
 
 const noop = () => {};
 
-const silentConsole = {
+export const silentConsole = Object.freeze({
   assert: noop,
   clear: noop,
   count: noop,
@@ -22,12 +22,14 @@ const silentConsole = {
   timeLog: noop,
   trace: noop,
   warn: noop,
-};
+});
 
-export const CLI_CONTAINMENT_LAYER = Layer.mergeAll(
-  ConfigProvider.layer(ConfigProvider.fromEnvRecord({})),
-  Logger.layer([]),
-  Layer.succeed(Console.Console, silentConsole),
+export const CLI_CONTAINMENT_LAYER = Object.freeze(
+  Layer.mergeAll(
+    ConfigProvider.layer(ConfigProvider.fromEnvRecord({})),
+    Logger.layer([]),
+    Layer.succeed(Console.Console, silentConsole),
+  ),
 );
 
 const DEFAULT_VALUE_CACHE_KEY = "~effect/Context/defaultValue";
