@@ -1464,9 +1464,13 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     });
   });
 
-  it("tames Error.prototype and all 7 native Error subclass prototypes before freezing while killing throwaway receiver mutant (H3)", () => {
+  it("tames Error.prototype and all 7 native Error subclass prototypes for name, message, toString, and constructor while killing mutant M6 (H3, R9-10)", () => {
     const res = probeNativeErrorSubclassesHardened();
     expect(res.status, res.stderr).toBe(0);
+    const ProtoWriteSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+    });
     const parsed = z
       .object({
         failedCount: z.number(),
@@ -1478,12 +1482,27 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
           z.object({
             ctorName: z.string(),
             subOwnName: z.boolean(),
+            subOwnKeys: z.object({
+              name: z.boolean(),
+              message: z.boolean(),
+              toString: z.boolean(),
+              constructor: z.boolean(),
+            }),
             subName: z.string().nullable(),
+            subMessage: z.string().nullable(),
+            subToString: z.string().nullable(),
+            subCtorMatchesMarker: z.boolean(),
             subError: z.string().nullable(),
             plainName: z.string(),
             protoFrozen: z.boolean(),
             protoWriteThrew: z.boolean(),
             protoWriteErrorName: z.string().nullable(),
+            protoWrites: z.object({
+              name: ProtoWriteSchema,
+              message: ProtoWriteSchema,
+              toString: ProtoWriteSchema,
+              constructor: ProtoWriteSchema,
+            }),
           }),
         ),
         taggedTag: z.string(),
@@ -1500,6 +1519,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
 
     const entries = new Map(Object.entries(parsed.subclasses));
     for (const ctorName of [
+      "Error",
       "TypeError",
       "RangeError",
       "SyntaxError",
@@ -1509,14 +1529,26 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       "AggregateError",
     ]) {
       const entry = entries.get(ctorName);
-      expect(entry).toBeDefined();
-      expect(entry?.subError).toBeNull();
-      expect(entry?.subOwnName).toBe(true);
+      expect(entry, `missing subclass entry for ${ctorName}`).toBeDefined();
+      expect(entry?.subError, `${ctorName} subclass assignment failed`).toBeNull();
+      expect(entry?.subOwnKeys).toEqual({
+        name: true,
+        message: true,
+        toString: true,
+        constructor: true,
+      });
       expect(entry?.subName).toBe("Sub");
+      expect(entry?.subMessage).toBe("assigned-msg");
+      expect(entry?.subToString).toBe("Sub: assigned-msg");
+      expect(entry?.subCtorMatchesMarker).toBe(true);
       expect(entry?.plainName).toBe(ctorName);
       expect(entry?.protoFrozen).toBe(true);
-      expect(entry?.protoWriteThrew).toBe(true);
-      expect(entry?.protoWriteErrorName).toBe("TypeError");
+      expect(entry?.protoWrites).toEqual({
+        name: { threw: true, errorName: "TypeError" },
+        message: { threw: true, errorName: "TypeError" },
+        toString: { threw: true, errorName: "TypeError" },
+        constructor: { threw: true, errorName: "TypeError" },
+      });
     }
   }, 60_000);
 
