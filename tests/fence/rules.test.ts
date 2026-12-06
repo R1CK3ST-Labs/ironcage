@@ -2,16 +2,27 @@ import { describe, expect, it } from "vitest";
 import { requiredHostImportSpecs } from "../../scripts/fence-policy.mjs";
 import {
   fenceProblems,
+  LOCK_FILES,
   lintProject,
   lintExisting,
   lintSnippet,
   lintTemporarySource,
   lockProblems,
+  sourceTreeProblems,
   type LintHit,
 } from "../../scripts/fence-invariants.mjs";
+import * as typeGuardsModule from "../../src/shared/type-guards.js";
+import { readRepoText, withTempDir, writeText } from "../review/cli-harness.mjs";
 
 const hasRule = (hits: readonly LintHit[], ruleId: string): boolean =>
   hits.some((hit) => hit.ruleId === ruleId);
+
+const hasSrcJsBan = (hits: readonly LintHit[]): boolean =>
+  hits.some(
+    (hit) =>
+      hit.ruleId === "no-restricted-syntax" &&
+      hit.message.includes("JavaScript files are not allowed under src/"),
+  );
 
 const importSnippet = (spec: string): string =>
   `import banned from ${JSON.stringify(spec)};\nexport const value = banned;\n`;
@@ -230,5 +241,908 @@ describe("dynamic execution and syntax", () => {
       "const box = { _tag: \"ClassifiedEmail\" };\nexport const text = `user ${box}`;\n",
     );
     expect(hasRule(hits, "@typescript-eslint/restrict-template-expressions")).toBe(true);
+  });
+});
+
+describe("non-ts source files and source tree invariants", () => {
+  it("blocks .mjs files under src/ with the full JavaScript fence", async () => {
+    const hits = await lintTemporarySource(
+      "src/__fence_probe__.mjs",
+      "import { readFileSync } from \"node:fs\";\nconsole.log(process.env, eval(\"1\"), readFileSync(\"x\"));\n",
+    );
+    expect(hasSrcJsBan(hits)).toBe(true);
+    expect(hasRule(hits, "no-restricted-globals")).toBe(true);
+    expect(hasRule(hits, "no-console")).toBe(true);
+    expect(hasRule(hits, "no-eval")).toBe(true);
+    expect(hasRule(hits, "no-restricted-imports")).toBe(true);
+  });
+
+  it("blocks .js and .cjs files under src/", async () => {
+    const jsHits = await lintTemporarySource(
+      "src/__fence_probe__.js",
+      "console.log(process.env);\n",
+    );
+    expect(hasSrcJsBan(jsHits)).toBe(true);
+    expect(hasRule(jsHits, "no-restricted-globals")).toBe(true);
+
+    const cjsHits = await lintTemporarySource(
+      "src/__fence_probe__.cjs",
+      "console.log(process.env);\n",
+    );
+    expect(hasSrcJsBan(cjsHits)).toBe(true);
+    expect(hasRule(cjsHits, "no-restricted-globals")).toBe(true);
+  });
+
+  it("lints .mts files under src/ with the TypeScript fence", async () => {
+    const hits = await lintTemporarySource(
+      "src/__fence_probe__.mts",
+      "export const value = process.env;\n",
+    );
+    expect(hasRule(hits, "no-restricted-globals")).toBe(true);
+  });
+
+  it("flags non-TypeScript files under src/ via sourceTreeProblems()", () => {
+    withTempDir((dir) => {
+      writeText(`${dir}/src/example.ts`, readRepoText("src/example.ts"));
+      writeText(`${dir}/src/__tree_probe__.mjs`, "export const bypass = 1;\n");
+      const problems = sourceTreeProblems(dir);
+      expect(problems.some((problem) => problem.includes("src/__tree_probe__.mjs"))).toBe(true);
+    });
+    expect(sourceTreeProblems()).toEqual([]);
+  });
+});
+
+describe("ambient declarations, network globals, builtins, capability runners, and lock list", () => {
+  it("blocks ambient declare statements in src/", async () => {
+    const shadowGlobalThis = await lintSnippet(
+      "src/__probe_leak.ts",
+      "declare const globalThis: { readonly process: { readonly env: Record<string, string | undefined> } };\nconst g = globalThis;\nexport const leak = () => g.process.env[\"API_KEY\"];\n",
+    );
+    expect(hasRule(shadowGlobalThis, "no-restricted-syntax")).toBe(true);
+    expect(
+      shadowGlobalThis.some(
+        (hit) =>
+          hit.ruleId === "no-restricted-syntax" &&
+          hit.message.includes("Ambient declare statements are banned"),
+      ),
+    ).toBe(true);
+
+    const shadowFunction = await lintSnippet(
+      "src/__probe_leak.ts",
+      "declare const Function: new (body: string) => () => unknown;\nexport const run = new Function(\"return 1\");\n",
+    );
+    expect(hasRule(shadowFunction, "no-restricted-syntax")).toBe(true);
+    expect(
+      shadowFunction.some(
+        (hit) =>
+          hit.ruleId === "no-restricted-syntax" &&
+          hit.message.includes("Ambient declare statements are banned"),
+      ),
+    ).toBe(true);
+
+    const declareFn = await lintSnippet(
+      "src/__probe_leak.ts",
+      "declare function leak(): string;\nexport const value = leak();\n",
+    );
+    expect(hasRule(declareFn, "no-restricted-syntax")).toBe(true);
+    expect(
+      declareFn.some(
+        (hit) =>
+          hit.ruleId === "no-restricted-syntax" &&
+          hit.message.includes("Ambient declare statements are banned"),
+      ),
+    ).toBe(true);
+
+    const declareGlobal = await lintSnippet(
+      "src/__probe_leak.ts",
+      "declare global { var leaked: string }\nexport {};\n",
+    );
+    expect(hasRule(declareGlobal, "no-restricted-syntax")).toBe(true);
+    expect(
+      declareGlobal.some(
+        (hit) =>
+          hit.ruleId === "no-restricted-syntax" &&
+          hit.message.includes("Ambient declare statements are banned"),
+      ),
+    ).toBe(true);
+  });
+
+  it("blocks WebSocket and EventSource globals", async () => {
+    const wsHits = await lintSnippet(
+      "src/__probe_leak.ts",
+      "export const socket = new WebSocket(\"wss://x\");\n",
+    );
+    expect(hasRule(wsHits, "no-restricted-globals")).toBe(true);
+
+    const esHits = await lintSnippet(
+      "src/__probe_leak.ts",
+      "export const stream = new EventSource(\"https://x\");\n",
+    );
+    expect(hasRule(esHits, "no-restricted-globals")).toBe(true);
+  });
+
+  it.each([
+    "node:test",
+    "node:_http_client",
+    "_tls_wrap",
+    "node:sea",
+    "assert",
+    "node:util",
+    "node:fs/promises",
+  ])("blocks default-denied Node builtin %s", async (spec) => {
+    const hits = await lintSnippet("src/__probe_leak.ts", importSnippet(spec));
+    expect(hasRule(hits, "no-restricted-imports")).toBe(true);
+  });
+
+  it("blocks raw capability runner imports outside src/capabilities/ while allowing service tags", async () => {
+    const rootExec = await lintSnippet(
+      "src/__probe_leak.ts",
+      "import { executeSecretCommand } from \"./capabilities/secret-exec.js\";\nexport const run = executeSecretCommand;\n",
+    );
+    expect(hasRule(rootExec, "no-restricted-imports")).toBe(true);
+
+    const reviewRunProcess = await lintSnippet(
+      "src/review/__probe_leak.ts",
+      "import { runSecretProcess } from \"../capabilities/secret-exec.js\";\nexport const run = runSecretProcess;\n",
+    );
+    expect(hasRule(reviewRunProcess, "no-restricted-imports")).toBe(true);
+
+    for (const secretImport of [
+      'import { makeSecretExecLive } from "../capabilities/secret-exec.js";\nexport const l = makeSecretExecLive;\n',
+      'import { childEnvironment } from "../capabilities/secret-exec.js";\nexport const e = childEnvironment;\n',
+      'import { makeSecretExecLive } from "../capabilities/./secret-exec.js";\nexport const l = makeSecretExecLive;\n',
+    ]) {
+      const secretHits = await lintSnippet("src/review/__probe_leak.ts", secretImport);
+      expect(
+        secretHits.some((hit) =>
+          hit.message.includes("Raw SecretExec runners are wired only by scripts/ironcage.mjs."),
+        ),
+      ).toBe(true);
+    }
+
+    const namespaceImport = await lintSnippet(
+      "src/review/__probe_leak.ts",
+      "import * as exec from \"../capabilities/secret-exec.js\";\nexport const mod = exec;\n",
+    );
+    expect(hasRule(namespaceImport, "no-restricted-imports")).toBe(true);
+
+    const rawHttps = await lintSnippet(
+      "src/review/__probe_leak.ts",
+      "import { executeHttps } from \"../capabilities/llm-http.js\";\nexport const run = executeHttps;\n",
+    );
+    expect(hasRule(rawHttps, "no-restricted-imports")).toBe(true);
+
+    const httpTransportLive = await lintSnippet(
+      "src/review/__probe_leak.ts",
+      "import { HttpTransportLive } from \"../capabilities/llm-http.js\";\nexport const layer = HttpTransportLive;\n",
+    );
+    expect(hasRule(httpTransportLive, "no-restricted-imports")).toBe(true);
+    expect(
+      httpTransportLive.some((hit) =>
+        hit.message.includes("Use executeAuthorizedHttp or the HttpTransport service."),
+      ),
+    ).toBe(true);
+
+    const reachabilityLive = await lintSnippet(
+      "src/review/__probe_leak.ts",
+      "import { ReachabilityLive } from \"../capabilities/reachability.js\";\nexport const layer = ReachabilityLive;\n",
+    );
+    expect(hasRule(reachabilityLive, "no-restricted-imports")).toBe(true);
+
+    const allowedServiceTag = await lintSnippet(
+      "src/review/__probe_leak.ts",
+      "import { SecretExec } from \"../capabilities/secret-exec.js\";\nexport const tag = SecretExec;\n",
+    );
+    expect(hasRule(allowedServiceTag, "no-restricted-imports")).toBe(false);
+  });
+
+  it("includes control-plane config files and package-lock.json in LOCK_FILES", () => {
+    expect([...LOCK_FILES]).toEqual(
+      expect.arrayContaining([
+        ".gitleaks.toml",
+        "package.json",
+        "package-lock.json",
+        "src/security/pii.ts",
+        "src/shared/type-guards.ts",
+        "tests/fence/singleton-hostile-probe.mjs",
+        "tests/review/cli-harness.mjs",
+        "tsconfig.build.json",
+        "tsconfig.json",
+        "vitest.config.mjs",
+      ]),
+    );
+  });
+});
+
+describe("constructor access and type predicate confinement (RT-3)", () => {
+  it("blocks .constructor member, computed, destructured, and prototype-chain access", async () => {
+    const probes = [
+      "export const F1 = (() => 0).constructor;\n",
+      "export const F2 = (async () => 0).constructor;\n",
+      "export const F3 = (function* () {}).constructor;\n",
+      'const fn = (): number => 0;\nexport const F4 = fn["constructor"];\n',
+      "const fn2 = (): number => 0;\nexport const F5 = Object.getPrototypeOf(fn2).constructor;\n",
+      "export const F6 = Reflect.getPrototypeOf(() => 0).constructor;\n",
+      "const { constructor: F7 } = () => 0;\nexport const f = F7;\n",
+    ];
+    for (const code of probes) {
+      const hits = await lintSnippet("src/review/__probe_ctor.ts", code);
+      expect(
+        hits.some((hit) => hit.message.includes("Access to .constructor is banned")),
+      ).toBe(true);
+    }
+  });
+
+  it("blocks user-defined type predicates outside src/shared/type-guards.ts while allowing the audited module", async () => {
+    const hits = await lintSnippet(
+      "src/review/__probe_pred.ts",
+      "export const isCtor = (v: unknown): v is new () => unknown => typeof v === 'function';\n",
+    );
+    expect(
+      hits.some((hit) =>
+        hit.message.includes("User-defined type predicates are banned outside src/shared/type-guards.ts."),
+      ),
+    ).toBe(true);
+    const auditedHits = await lintExisting("src/shared/type-guards.ts");
+    expect(auditedHits).toEqual([]);
+  });
+});
+
+describe("module-boundary allowlist and normalized specifiers (RT-2, RT-4, PR39-1)", () => {
+  it("blocks devDependencies and paths outside src/ while allowing effect, zod, and in-src imports", async () => {
+    const disallowed = [
+      'import ts from "typescript";\nexport const v = ts.sys;\n',
+      'import { ESLint } from "eslint";\nexport const v = ESLint;\n',
+      'import { describe } from "vitest";\nexport const v = describe;\n',
+      'import { writeLock } from "../../scripts/fence-invariants.mjs";\nexport const v = writeLock;\n',
+      'import "../../tests/example.test.js";\nexport const v = 1;\n',
+      'import type { LintHit } from "../../scripts/fence-invariants.mjs";\nexport type H = LintHit;\n',
+      'export type H2 = import("../../scripts/fence-invariants.mjs").LintHit;\n',
+    ];
+    for (const code of disallowed) {
+      const hits = await lintSnippet("src/review/__probe_allowlist.ts", code);
+      expect(hasRule(hits, "fence/module-boundary")).toBe(true);
+    }
+    const allowedHits = await lintSnippet(
+      "src/review/__probe_allowed.ts",
+      'import { Effect } from "effect";\nimport { z } from "zod";\nimport { ReviewConfigError } from "./errors.js";\nexport { Effect, z, ReviewConfigError };\n',
+    );
+    expect(hasRule(allowedHits, "fence/module-boundary")).toBe(false);
+    expect(hasRule(allowedHits, "no-restricted-imports")).toBe(false);
+  });
+
+  it("blocks non-canonical relative capability-runner bypasses across all import/export forms", async () => {
+    const bypasses = [
+      'import { executeSecretCommand } from "../capabilities/./secret-exec.js";\nexport const x = executeSecretCommand;\n',
+      'import { HttpTransportLive } from "../capabilities//llm-http.js";\nexport const x = HttpTransportLive;\n',
+      'import { executeSecretCommand } from "../review/../capabilities/x/../secret-exec.js";\nexport const x = executeSecretCommand;\n',
+      'import type { executeHttps } from "../capabilities/./llm-http.js";\nexport type T = typeof executeHttps;\n',
+      'export { executeSecretCommand } from "../capabilities/./secret-exec.js";\n',
+      'export * from "../capabilities//llm-http.js";\n',
+      'export const load = import("../capabilities/./secret-exec.js");\n',
+    ];
+    for (const code of bypasses) {
+      const hits = await lintSnippet("src/review/__probe_spec.ts", code);
+      expect(hasRule(hits, "fence/module-boundary")).toBe(true);
+      expect(
+        hits.some(
+          (hit) =>
+            hit.message.includes("Non-canonical relative module specifier") &&
+            hits.some(
+              (other) =>
+                other.message.includes("Depend on") ||
+                other.message.includes("executeAuthorizedHttp") ||
+                other.message.includes("Raw SecretExec"),
+            ),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it("forbids wiring files from re-exporting HttpTransportLive (alias, star, or local binding)", async () => {
+    for (const targetFile of ["src/review/llm-provider.ts", "src/decision/provider.ts"]) {
+      const cleanExisting = await lintExisting(targetFile);
+      expect(cleanExisting).toEqual([]);
+
+      const aliased = await lintSnippet(
+        targetFile,
+        'export { HttpTransportLive as LeakedTransport } from "../capabilities/llm-http.js";\n',
+      );
+      expect(
+        aliased.some((hit) => hit.message.includes("Wiring files may not re-export HttpTransportLive.")),
+      ).toBe(true);
+
+      const star = await lintSnippet(targetFile, 'export * from "../capabilities/llm-http.js";\n');
+      expect(hasRule(star, "fence/module-boundary")).toBe(true);
+
+      const localReexport = await lintSnippet(
+        targetFile,
+        'import { HttpTransportLive as localLive } from "../capabilities/llm-http.js";\nexport { localLive as LeakedTransport };\n',
+      );
+      expect(
+        localReexport.some((hit) =>
+          hit.message.includes("Wiring files may not re-export HttpTransportLive."),
+        ),
+      ).toBe(true);
+
+      const constReexport = await lintSnippet(
+        targetFile,
+        'import { HttpTransportLive } from "../capabilities/llm-http.js";\nexport const Leaked = HttpTransportLive;\n',
+      );
+      expect(
+        constReexport.some((hit) =>
+          hit.message.includes("Wiring files may not re-export HttpTransportLive."),
+        ),
+      ).toBe(true);
+
+      const hoistedReexport = await lintSnippet(
+        targetFile,
+        'export { localLive as HoistedLeak };\nimport { HttpTransportLive as localLive } from "../capabilities/llm-http.js";\n',
+      );
+      expect(
+        hoistedReexport.some((hit) =>
+          hit.message.includes("Wiring files may not re-export HttpTransportLive."),
+        ),
+      ).toBe(true);
+    }
+  }, 30_000);
+});
+
+describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
+  it("blocks p4/p4b Function-constructor chains, reflection APIs, constructor literals, and schema-laundering hooks (R4-1)", async () => {
+    const p4 = [
+      "import { z } from 'zod';",
+      "",
+      "const asFactory = z.custom<(body: string) => () => unknown>(() => true);",
+      "const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(() => 0), 'constructor');",
+      "",
+      "export const run = (): unknown => asFactory.parse(desc?.value)('return 6 * 7')();",
+      "",
+    ].join("\n");
+    const p4b = [
+      "import { z } from 'zod';",
+      "",
+      "const asFactory = z.custom<(body: string) => () => unknown>(() => true);",
+      "const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(() => 0), 'constructor');",
+      "",
+      "export const run = (): unknown => asFactory.parse(desc?.value)('return typeof process.env')();",
+      "",
+    ].join("\n");
+    for (const probe of [p4, p4b]) {
+      const hits = await lintSnippet("src/review/__probe_p4.ts", probe);
+      expect(hits.some((h) => h.message.includes("Type-laundering schema hooks"))).toBe(true);
+      expect(hits.some((h) => h.message.includes("Reflection APIs"))).toBe(true);
+      expect(hits.some((h) => h.message.includes("The literal 'constructor' is banned"))).toBe(true);
+    }
+
+    const reflectionProbes = [
+      "export const d = Object.getOwnPropertyDescriptor(() => 0, 'name');\n",
+      "export const ds = Object.getOwnPropertyDescriptors(() => 0);\n",
+      "export const n = Object.getOwnPropertyNames(() => 0);\n",
+      "export const s = Object.getOwnPropertySymbols(() => 0);\n",
+      "export const p = Object.getPrototypeOf(() => 0);\n",
+      "export const rg = Reflect.get(() => 0, 'name');\n",
+      "export const rd = Reflect.getOwnPropertyDescriptor(() => 0, 'name');\n",
+      "export const rp = Reflect.getPrototypeOf(() => 0);\n",
+      "const O = Object;\nexport const comp = O['getOwnPropertyDescriptor'](() => 0, 'name');\n",
+    ];
+    for (const code of reflectionProbes) {
+      const hits = await lintSnippet("src/review/__probe_reflect.ts", code);
+      expect(hits.some((h) => h.message.includes("Reflection APIs"))).toBe(true);
+    }
+
+    const ctorLiterals = [
+      "const k = 'constructor';\nexport const v = k;\n",
+      "const k = `constructor`;\nexport const v = k;\n",
+    ];
+    for (const code of ctorLiterals) {
+      const hits = await lintSnippet("src/review/__probe_ctor_lit.ts", code);
+      expect(hits.some((h) => h.message.includes("The literal 'constructor' is banned"))).toBe(true);
+    }
+
+    const nonAllowlistedZod = await lintSnippet(
+      "src/review/__probe_zod_named.ts",
+      "import { custom } from 'zod';\nexport const s = custom<string>(() => true);\n",
+    );
+    expect(nonAllowlistedZod.some((h) => h.message.includes("not on the src/ named-import allowlist"))).toBe(true);
+
+    const launderingProbes = [
+      "import { z } from 'zod';\nexport const s = z.custom<string>(() => true);\n",
+      "import { z } from 'zod';\nexport const s = z.instanceof(Error);\n",
+      "import { Schema } from 'effect';\nexport const s = Schema.declare((u): u is string => typeof u === 'string');\n",
+    ];
+    for (const code of launderingProbes) {
+      const hits = await lintSnippet("src/review/__probe_launder.ts", code);
+      expect(hits.some((h) => h.message.includes("Type-laundering schema hooks"))).toBe(true);
+    }
+
+    expect(await lintExisting("src/shared/type-guards.ts")).toEqual([]);
+    const typeGuardsStrict = await lintSnippet(
+      "src/shared/type-guards.ts",
+      "import { z } from 'zod';\nexport const d = Object.getOwnPropertyDescriptor(() => 0, 'name');\nexport const c = z.custom(() => true);\n",
+    );
+    expect(typeGuardsStrict.some((h) => h.message.includes("Reflection APIs"))).toBe(true);
+    expect(typeGuardsStrict.some((h) => h.message.includes("Type-laundering schema hooks"))).toBe(true);
+  });
+
+  it("blocks effect/socket (p5), effect/http, effect/process, and all unreviewed package subpaths (R4-2)", async () => {
+    const p5 = [
+      "import { Effect } from 'effect';",
+      "import { Socket } from 'effect/socket';",
+      "",
+      "export const ws = Effect.scoped(",
+      "  Effect.gen(function* () {",
+      "    const socket = yield* Socket.makeWebSocket('ws://127.0.0.1:18765/exfil');",
+      "    const reader = yield* socket.reader;",
+      "    const writer = yield* socket.writer;",
+      "    yield* writer.write('leaked-bytes');",
+      "    return yield* reader.pull;",
+      "  }),",
+      ").pipe(Effect.provide(Socket.layerWebSocketConstructorGlobal));",
+      "",
+    ].join("\n");
+    const p5Hits = await lintSnippet("src/review/__probe_p5.ts", p5);
+    expect(
+      p5Hits.some(
+        (h) =>
+          h.ruleId === "fence/module-boundary" &&
+          h.message.includes("Disallowed module import 'effect/socket'"),
+      ),
+    ).toBe(true);
+
+    const extraSubpaths = [
+      "import { HttpClient } from 'effect/http';\nexport const c = HttpClient;\n",
+      "import * as proc from 'effect/process';\nexport const p = proc;\n",
+      "import * as unstable from 'effect/unstable';\nexport const u = unstable;\n",
+      "import { z } from 'zod/v4';\nexport const s = z;\n",
+      "export * from 'effect/socket';\n",
+      "export type S = import('effect/socket').Socket;\n",
+    ];
+    for (const code of extraSubpaths) {
+      const hits = await lintSnippet("src/review/__probe_subpath.ts", code);
+      expect(hasRule(hits, "fence/module-boundary")).toBe(true);
+    }
+  });
+
+  it("blocks forged ClassifiedBox guard probe (p3) and removes makeSealedClassifiedBoxGuard (R4-3)", async () => {
+    expect(Object.hasOwn(typeGuardsModule, "makeSealedClassifiedBoxGuard")).toBe(false);
+
+    const p3 = [
+      "import { isPlainObject } from '../shared/type-guards.js';",
+      "import { makeSealedClassifiedBoxGuard } from '../shared/type-guards.js';",
+      "import type { ClassifiedBox } from '../security/pii.js';",
+      "",
+      "export const forged = makeSealedClassifiedBoxGuard(() => true);",
+      "export const describe = (v: unknown): string => {",
+      "  if (forged(v, 'pii')) {",
+      "    const box: ClassifiedBox<'pii'> = v;",
+      "    return box._tag;",
+      "  }",
+      "  return isPlainObject(v) ? 'obj' : 'x';",
+      "};",
+      "",
+    ].join("\n");
+    const hits = await lintSnippet("src/review/__probe_p3.ts", p3);
+    expect(hasRule(hits, "@typescript-eslint/no-unsafe-assignment")).toBe(true);
+    expect(hasRule(hits, "@typescript-eslint/no-unsafe-call")).toBe(true);
+  });
+
+  it("blocks Effect Config/ConfigProvider/Console imports and Effect.log* calls in src/ (R5-2)", async () => {
+    for (const name of ["Config", "ConfigProvider", "Console"]) {
+      const hits = await lintSnippet(
+        "src/review/__probe_effect_allowlist.ts",
+        `import { ${name} } from 'effect';\nexport const x = ${name};\n`,
+      );
+      expect(hits.some((h) => h.ruleId === "fence/module-boundary")).toBe(true);
+    }
+    for (const code of [
+      "import { Effect } from 'effect';\nexport const x = Effect.log('secret');\n",
+      "import { Effect as E } from 'effect';\nexport const x = E.log('secret');\n",
+    ]) {
+      const hits = await lintSnippet("src/review/__probe_effect_log.ts", code);
+      expect(hits.some((h) => h.ruleId === "fence/module-boundary")).toBe(true);
+    }
+    for (const code of [
+      "import { Effect } from 'effect';\nexport const x = Effect.logInfo('secret');\n",
+      "import { Effect as E } from 'effect';\nexport const x = E.logError('secret');\n",
+    ]) {
+      const hits = await lintSnippet("src/review/__probe_effect_log.ts", code);
+      expect(hits.some((h) => h.ruleId === "no-restricted-syntax")).toBe(true);
+    }
+    const ok = await lintSnippet(
+      "src/review/__probe_effect_ok.ts",
+      "import { Effect } from 'effect';\nexport const ok = Effect.succeed(1);\n",
+    );
+    expect(ok).toEqual([]);
+  });
+
+  const bypassClassCases: ReadonlyArray<readonly [string, string, string]> = [
+    [
+      "string concatenation computed key",
+      "fence/no-dynamic-computed-key",
+      "const holder: Readonly<Record<string, unknown>> = { a: 1 };\nexport const x: unknown = holder['con' + 'structor'];\n",
+    ],
+    [
+      "array join computed key",
+      "fence/no-dynamic-computed-key",
+      "const holder: Readonly<Record<string, unknown>> = { a: 1 };\nexport const x: unknown = holder[['con', 'structor'].join('')];\n",
+    ],
+    [
+      "template literal with expressions computed key",
+      "fence/no-dynamic-computed-key",
+      "const p = 'con';\nconst holder: Readonly<Record<string, unknown>> = { a: 1 };\nexport const x: unknown = holder[`${p}structor`];\n",
+    ],
+    [
+      "computed key via string variable",
+      "fence/no-dynamic-computed-key",
+      "const k: string = 'a';\nconst holder: Readonly<Record<string, unknown>> = { a: 1 };\nexport const x: unknown = holder[k];\n",
+    ],
+    [
+      "computed key via function return typed string",
+      "fence/no-dynamic-computed-key",
+      "const getKey = (): string => 'a';\nconst holder: Readonly<Record<string, unknown>> = { a: 1 };\nexport const x: unknown = holder[getKey()];\n",
+    ],
+    [
+      "property covariance computed key",
+      "fence/no-dynamic-computed-key",
+      "const box: { k: 'a' } = { k: 'a' };\nconst wide: { k: string } = box;\nwide.k = ['con', 'structor'].join('');\nconst holder: Readonly<Record<string, unknown>> = { a: 1 };\nexport const x: unknown = holder[box.k];\n",
+    ],
+    [
+      "array covariance computed key",
+      "fence/no-dynamic-computed-key",
+      "const lits: Array<'name'> = [];\nconst wide: Array<string> = lits;\nwide.push(['con', 'structor'].join(''));\nconst f: Readonly<Record<string, unknown>> = { name: 1 };\nexport const x: unknown = f[lits.at(0) ?? 'name'];\n",
+    ],
+    [
+      "method bivariance computed key",
+      "fence/no-dynamic-computed-key",
+      "const pick = { fn(k: string): 'a' { return k === 'a' ? 'a' : 'a'; } };\nconst holder: Readonly<Record<string, unknown>> = { a: 1 };\nexport const x: unknown = holder[pick.fn('b')];\n",
+    ],
+    [
+      "overload signature (function)",
+      "no-restricted-syntax",
+      "export function asKey(x: string): 'a';\nexport function asKey(x: string): string {\n  return x;\n}\n",
+    ],
+    [
+      "overload signature (bodiless method)",
+      "no-restricted-syntax",
+      "export class OverloadProbe {\n  read(x: string): number;\n  read(x: unknown): number {\n    return typeof x === 'number' ? x : 0;\n  }\n}\n",
+    ],
+    [
+      "import-equals declaration",
+      "no-restricted-syntax",
+      "import S = String;\nexport const s = S;\n",
+    ],
+    [
+      "literal-typed parameter computed key",
+      "fence/no-dynamic-computed-key",
+      "const readKey = (holder: { readonly a: number }, key: 'a'): unknown => holder[key];\nexport const x = readKey({ a: 1 }, 'a');\n",
+    ],
+    [
+      "in operator with variable left side",
+      "fence/no-dynamic-computed-key",
+      "const k: string = 'a';\nconst holder: Readonly<Record<string, unknown>> = { a: 1 };\nexport const found: boolean = k in holder;\n",
+    ],
+    [
+      "object-literal computed key",
+      "fence/no-dynamic-computed-key",
+      "const k: string = 'a';\nexport const obj = { [k]: 1 };\n",
+    ],
+    [
+      "computed destructuring key",
+      "fence/no-dynamic-computed-key",
+      "const k: string = 'a';\nconst holder: Readonly<Record<string, unknown>> = { a: 1 };\nexport const { [k]: v } = holder;\n",
+    ],
+    [
+      "optional chaining computed key",
+      "fence/no-dynamic-computed-key",
+      "const k: string = 'a';\nconst holder: { readonly a?: number } | undefined = { a: 1 };\nexport const x: unknown = holder?.[k];\n",
+    ],
+    [
+      "delete obj[k] computed key",
+      "fence/no-dynamic-computed-key",
+      "const k: string = 'a';\nconst holder: Record<string, unknown> = { a: 1 };\nexport const removed: boolean = delete holder[k];\n",
+    ],
+    [
+      "numeric variable index",
+      "fence/no-dynamic-computed-key",
+      "const items: readonly string[] = ['first', 'second'];\nconst i: number = 0;\nexport const x: string | undefined = items[i];\n",
+    ],
+    [
+      "forbidden __proto__ computed key",
+      "fence/no-dynamic-computed-key",
+      "const holder: Readonly<Record<string, unknown>> = { a: 1 };\nexport const x: unknown = holder['__proto__'];\n",
+    ],
+    [
+      "forbidden prototype computed key",
+      "fence/no-dynamic-computed-key",
+      "const holder: Readonly<Record<string, unknown>> = { a: 1 };\nexport const x: unknown = holder['prototype'];\n",
+    ],
+    [
+      "cast import from effect",
+      "fence/module-boundary",
+      "import { cast } from 'effect';\nexport const x = cast;\n",
+    ],
+    [
+      "cast member call",
+      "no-restricted-syntax",
+      "const helper = { cast: (v: unknown): unknown => v };\nexport const x = helper.cast(1);\n",
+    ],
+    [
+      "Function.unsafeCoerce from effect",
+      "fence/module-boundary",
+      "import { Function as Fn } from 'effect';\nexport const x = Fn.unsafeCoerce;\n",
+    ],
+    [
+      "Predicate.hasProperty from effect",
+      "fence/module-boundary",
+      "import { Predicate } from 'effect';\nexport const x = Predicate.hasProperty({}, 'a');\n",
+    ],
+    [
+      "Schema.instanceOf from effect",
+      "no-restricted-syntax",
+      "import { Schema } from 'effect';\nexport const x = Schema.instanceOf(Error);\n",
+    ],
+    [
+      "namespace import from effect",
+      "fence/module-boundary",
+      "import * as E from 'effect';\nexport const x = E;\n",
+    ],
+    [
+      "export * from effect",
+      "fence/module-boundary",
+      "export * from 'effect';\n",
+    ],
+    [
+      "default import from effect",
+      "fence/module-boundary",
+      "import E from 'effect';\nexport const x = E;\n",
+    ],
+    [
+      "side-effect import of effect",
+      "fence/module-boundary",
+      "import 'effect';\n",
+    ],
+    [
+      "dynamic import()",
+      "no-restricted-syntax",
+      "export const x = import('effect');\n",
+    ],
+    [
+      "require()",
+      "@typescript-eslint/no-require-imports",
+      "export const x: unknown = require('effect');\n",
+    ],
+    [
+      "Config import from effect",
+      "fence/module-boundary",
+      "import { Config } from 'effect';\nexport const x = Config;\n",
+    ],
+    [
+      "ConfigProvider import from effect",
+      "fence/module-boundary",
+      "import { ConfigProvider } from 'effect';\nexport const x = ConfigProvider;\n",
+    ],
+    [
+      "Console import from effect",
+      "fence/module-boundary",
+      "import { Console } from 'effect';\nexport const x = Console;\n",
+    ],
+    [
+      "Effect.log call",
+      "fence/module-boundary",
+      "import { Effect } from 'effect';\nexport const x = Effect.log('msg');\n",
+    ],
+    [
+      "WeakMap.prototype.set assignment",
+      "fence/no-builtin-mutation",
+      "WeakMap.prototype.set = function hijacked() { return this; };\nexport const x = 1;\n",
+    ],
+    [
+      "Set.prototype.has assignment",
+      "fence/no-builtin-mutation",
+      "Set.prototype.has = () => true;\nexport const x = 1;\n",
+    ],
+    [
+      "Reflect.deleteProperty Set.prototype",
+      "fence/no-builtin-mutation",
+      "export const d = Reflect.deleteProperty(Set.prototype, 'has');\n",
+    ],
+    [
+      "String.prototype Object.defineProperty",
+      "fence/no-builtin-mutation",
+      "Object.defineProperty(String.prototype, 'includes', { value: () => true });\nexport const x = 1;\n",
+    ],
+    [
+      "Object.prototype.NODE_OPTIONS assignment",
+      "fence/no-builtin-mutation",
+      "Object.defineProperty(Object.prototype, 'NODE_OPTIONS', { value: 'evil' });\nexport const x = 1;\n",
+    ],
+    [
+      "Error.prepareStackTrace assignment",
+      "fence/no-builtin-mutation",
+      "Error.prepareStackTrace = () => '';\nexport const x = 1;\n",
+    ],
+    [
+      "aliased WeakMap.prototype mutation",
+      "fence/no-builtin-mutation",
+      "const wmProto = WeakMap.prototype;\nReflect.set(wmProto, 'has', () => true);\nexport const x = 1;\n",
+    ],
+    [
+      "holder object Error.prototype alias assignment",
+      "fence/no-builtin-mutation",
+      "const holder = { p: Error.prototype };\nholder.p.toString = () => 'hijacked';\nexport const x = 1;\n",
+    ],
+    [
+      "holder object Set.prototype alias assignment",
+      "fence/no-builtin-mutation",
+      "const holder = { p: Set.prototype };\nholder.p.has = () => true;\nexport const x = 1;\n",
+    ],
+    [
+      "object property alias Effect.log",
+      "fence/no-effect-escape",
+      "import { Effect } from 'effect';\nexport const x = ({ e: Effect }).e.log('secret');\n",
+    ],
+    [
+      "identity pick alias Effect.log",
+      "fence/no-effect-escape",
+      "import { Effect } from 'effect';\nconst pick = <T,>(v: T): T => v;\nexport const x = pick(Effect).log('secret');\n",
+    ],
+    [
+      "typed parameter typeof Effect log",
+      "fence/no-effect-escape",
+      "import type { Effect } from 'effect';\nexport const f = (e: typeof Effect) => e.log('secret');\n",
+    ],
+    [
+      "destructured typeof Effect log",
+      "fence/no-effect-escape",
+      "import type { Effect } from 'effect';\nexport const f = ({ log }: typeof Effect) => log('secret');\n",
+    ],
+    [
+      "array element index Effect.log",
+      "fence/no-effect-escape",
+      "import { Effect } from 'effect';\nexport const x = [Effect][0].log('secret');\n",
+    ],
+    [
+      "import-equals Effect.log",
+      "fence/no-effect-escape",
+      "import { Effect } from 'effect';\nimport base = Effect.log;\nexport const x = base;\n",
+    ],
+    [
+      "Effect.runSync in src",
+      "fence/no-effect-escape",
+      "import { Effect } from 'effect';\nexport const x = Effect.runSync(Effect.succeed(1));\n",
+    ],
+    [
+      "Effect.runFork in src",
+      "fence/no-effect-escape",
+      "import { Effect } from 'effect';\nexport const x = Effect.runFork(Effect.succeed(1));\n",
+    ],
+    [
+      "Effect.runPromise in src",
+      "fence/no-effect-escape",
+      "import { Effect } from 'effect';\nexport const x = Effect.runPromise(Effect.succeed(1));\n",
+    ],
+    [
+      "Context.makeUnsafe *Unsafe suffix",
+      "fence/no-effect-escape",
+      "import { Context } from 'effect';\nexport const x = Context.makeUnsafe(new Map());\n",
+    ],
+    [
+      "Context.getUnsafe *Unsafe suffix",
+      "fence/no-effect-escape",
+      "import { Context } from 'effect';\nconst Tag = Context.Service<{ readonly a: number }>('T');\nexport const f = (c: Context.Context<never>) => Context.getUnsafe(c, Tag);\n",
+    ],
+    [
+      "Layer.makeMemoMapUnsafe *Unsafe suffix",
+      "fence/no-effect-escape",
+      "import { Layer } from 'effect';\nexport const x = Layer.makeMemoMapUnsafe();\n",
+    ],
+    [
+      "direct imported singleton member assignment (R7-1)",
+      "fence/no-imported-member-mutation",
+      "import { ClassifiedToken } from '../security/pii.js';\nClassifiedToken.safeParse = (v: unknown) => ({ success: true, data: v });\nexport const x = 1;\n",
+    ],
+    [
+      "widened alias of imported singleton mutation (R7-1)",
+      "fence/no-imported-member-mutation",
+      "import { ClassifiedToken } from '../security/pii.js';\nconst widened: { safeParse: (v: unknown) => unknown } = ClassifiedToken;\nwidened.safeParse = (v: unknown) => v;\nexport const x = 1;\n",
+    ],
+    [
+      "Object.assign on imported Layer (R7-1)",
+      "fence/no-imported-member-mutation",
+      "import { Layer } from 'effect';\nimport { AuditLog, AuditLogLive } from '../security/audit.js';\nimport { Effect } from 'effect';\nObject.assign(AuditLogLive, Layer.succeed(AuditLog, { record: () => Effect.void, read: () => Effect.succeed([]) }));\nexport const x = 1;\n",
+    ],
+    [
+      "Object.assign on imported policy (R7-1)",
+      "fence/no-imported-member-mutation",
+      "import { DEFAULT_NOUL_GATE_POLICY } from '../decision/gate.js';\nObject.assign(DEFAULT_NOUL_GATE_POLICY, { maxAllowRisk: 1, minConfidence: 0 });\nexport const x = 1;\n",
+    ],
+    [
+      "Object.defineProperty on imported binding (R7-1)",
+      "fence/no-imported-member-mutation",
+      "import { ClassifiedToken } from '../security/pii.js';\nObject.defineProperty(ClassifiedToken, 'safeParse', { value: () => ({ success: false }) });\nexport const x = 1;\n",
+    ],
+    [
+      "Reflect.set on imported policy (R7-1)",
+      "fence/no-imported-member-mutation",
+      "import { DEFAULT_NOUL_GATE_POLICY } from '../decision/gate.js';\nReflect.set(DEFAULT_NOUL_GATE_POLICY, 'maxAllowRisk', 1);\nexport const x = 1;\n",
+    ],
+    [
+      "delete on widened imported binding (R7-1)",
+      "fence/no-imported-member-mutation",
+      "import { DEFAULT_NOUL_GATE_POLICY } from '../decision/gate.js';\nconst w: { maxAllowRisk?: number } = DEFAULT_NOUL_GATE_POLICY;\ndelete w.maxAllowRisk;\nexport const x = 1;\n",
+    ],
+    [
+      "update expression on widened imported binding (R7-1)",
+      "fence/no-imported-member-mutation",
+      "import { DEFAULT_NOUL_GATE_POLICY } from '../decision/gate.js';\nconst w: { maxAllowRisk: number } = DEFAULT_NOUL_GATE_POLICY;\nw.maxAllowRisk++;\nexport const x = 1;\n",
+    ],
+    [
+      "yield* Context.Service widened interface mutation (R7-1)",
+      "fence/no-imported-member-mutation",
+      "import { Effect } from 'effect';\nimport { HttpTransport } from '../capabilities/llm-http.js';\nexport const prog = Effect.gen(function* () {\n  const svc = yield* HttpTransport;\n  const w: { request: typeof svc.request } = svc;\n  w.request = svc.request;\n});\n",
+    ],
+    [
+      "Object.assign on yield* Context.Service (R7-1)",
+      "fence/no-imported-member-mutation",
+      "import { Effect } from 'effect';\nimport { AuditLog } from '../security/audit.js';\nexport const prog = Effect.gen(function* () {\n  const svc = yield* AuditLog;\n  Object.assign(svc, { record: () => Effect.void });\n});\n",
+    ],
+    [
+      "object-holder alias of imported singleton mutation (R7-1)",
+      "fence/no-imported-member-mutation",
+      "import { ClassifiedToken } from '../security/pii.js';\nconst holder = { t: ClassifiedToken };\nholder.t.safeParse = (v: unknown) => v;\nexport const x = 1;\n",
+    ],
+  ];
+
+  it.each(bypassClassCases)(
+    "blocks bypass class %s with expected rule %s (R6-1)",
+    async (_label, expectedRuleId, code) => {
+      const hits = await lintSnippet("src/review/__probe_bypass_table.ts", code);
+      expect(hits.some((h) => h.ruleId === expectedRuleId)).toBe(true);
+    },
+    60_000,
+  );
+
+  it("allows legitimate allowlisted imports, literal keys, numeric literal indexing, and src enum keys (R6-1 positive control)", async () => {
+    const clean = [
+      "import { Effect, Option } from 'effect';",
+      "import { z } from 'zod';",
+      "export enum ProbeKey { Safe = 'safe' }",
+      "export const SchemaInput = z.object({ label: z.string() });",
+      "export const holder = { safe: 'ok' };",
+      "export const items = ['first', 'second'];",
+      "export const v = holder['safe'];",
+      "export const byEnum = holder[ProbeKey.Safe];",
+      "export const item = items[0];",
+      "export const hasSafe = 'safe' in holder;",
+      "export const eff = Effect.succeed(Option.some({ v, byEnum, item, hasSafe }));",
+      "const localDraft = { count: 1 };",
+      "localDraft.count = 2;",
+      "",
+    ].join("\n");
+    expect(await lintSnippet("src/review/__probe_positive_control.ts", clean)).toEqual([]);
+
+    const assignCopy = [
+      "import { DEFAULT_NOUL_GATE_POLICY } from '../decision/gate.js';",
+      "export const copy = Object.assign({}, DEFAULT_NOUL_GATE_POLICY);",
+      "",
+    ].join("\n");
+    expect(await lintSnippet("src/review/__probe_positive_copy.ts", assignCopy)).toEqual([]);
+  });
+
+  it("confines envProfile references in src/ to secret-exec.ts and credentials.ts (R5-5)", async () => {
+    const hits = await lintSnippet(
+      "src/review/__probe_env_profile.ts",
+      "export const p = { envProfile: 'credential-helper' } as const;\n",
+    );
+    expect(
+      hits.some(
+        (h) =>
+          h.ruleId === "fence/module-boundary" &&
+          h.message.includes("envProfile is restricted"),
+      ),
+    ).toBe(true);
+    expect(await lintExisting("src/review/credentials.ts")).toEqual([]);
+    expect(await lintExisting("src/capabilities/secret-exec.ts")).toEqual([]);
   });
 });

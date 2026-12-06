@@ -11,6 +11,8 @@ import {
   type SecretExecResult,
 } from "../../src/capabilities/secret-exec.js";
 import type { AuthorRecord } from "../../src/review/author-manifest.js";
+import { SYSTEM_ROOT_ENV, WINDIR_ENV } from "../../src/review/env-names.js";
+import { resolveCredentialForCli } from "../../src/review/credentials.js";
 import {
   doctorExitCode,
   renderDoctorJson,
@@ -19,6 +21,7 @@ import {
   type DoctorReport,
 } from "../../src/review/doctor.js";
 import { inspectKeyFormat, reachabilityUrl } from "../../src/review/key-format.js";
+import { readRepoText } from "./cli-harness.mjs";
 import {
   helperRequestStdin,
   planKeychainRead,
@@ -44,6 +47,9 @@ const openAi: LlmEndpoint = {
 };
 
 const author: AuthorRecord = { source: "none", model: "", sessionId: "" };
+
+const defaultWin32Powershell =
+  "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
 
 const base = (overrides: Partial<DoctorInput> = {}): DoctorInput => ({
   mode: "auto",
@@ -233,17 +239,19 @@ describe("doctor network probe and helper fallback", () => {
       }),
       (request) => {
         commands.push(request.command);
-        if (request.command === "powershell.exe") {
+        if (request.command === defaultWin32Powershell) {
+          expect(request.envProfile).toBeUndefined();
           return Effect.succeed({ exitCode: 1, stdout: "" });
         }
         expect(request.command).toBe("/usr/local/bin/ironcage-secret");
         expect(request.args).toEqual([]);
+        expect(request.envProfile).toBe("credential-helper");
         expect(request.stdin.includes(helperSample)).toBe(false);
         expect(request.stdin.includes("protocol=ironcage.credential/v1")).toBe(true);
         return Effect.succeed({ exitCode: 0, stdout: `secret=${helperSample}\n` });
       },
     );
-    expect(commands).toEqual(["powershell.exe", "/usr/local/bin/ironcage-secret"]);
+    expect(commands).toEqual([defaultWin32Powershell, "/usr/local/bin/ironcage-secret"]);
     expect(seen?.result.report.key.source).toBe("helper");
     expect(seen?.result.report.key.presence).toBe("set");
     expect(seen?.result.report.sources[0]).toEqual({ id: "keychain", presence: "unavailable" });
@@ -312,7 +320,28 @@ describe("credential plans", () => {
     expect(planKeychainRead("linux").command).toBe("secret-tool");
     const win32 = planKeychainRead("win32");
     expect(win32.supported).toBe(true);
-    expect(win32.command).toBe("powershell.exe");
+    expect(win32.command).toBe(defaultWin32Powershell);
+    expect(planKeychainRead("win32", "api-key", "C:\\WINNT", "c:\\winnt").command).toBe(
+      "C:\\WINNT\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    );
+    expect(planKeychainRead("win32", "api-key", "C:\\WINNT", "C:\\Windows").command).toBe(
+      defaultWin32Powershell,
+    );
+    for (const badRoot of [
+      "D:\\Win",
+      "\\\\evil\\share\\Windows",
+      "\\\\?\\C:\\WINNT",
+      "C:\\Windows\\..\\Evil",
+      "C:\\WINNT\\",
+      "C:/WINNT",
+      ".\\evil",
+      'C:\\x"y',
+      "",
+    ]) {
+      expect(planKeychainRead("win32", "api-key", badRoot, badRoot).command).toBe(
+        defaultWin32Powershell,
+      );
+    }
     expect(win32.args).toContain("-NoProfile");
     expect(win32.args).toContain("-NonInteractive");
     expect(win32.args).toContain("-Command");
@@ -337,7 +366,7 @@ describe("win32 keychain and gemini doctor", () => {
     const seen = await jsonOf(
       base({ platform: "win32", envSecret: envSample }),
       (request) => {
-        expect(request.command).toBe("powershell.exe");
+        expect(request.command).toBe(defaultWin32Powershell);
         expect(request.args.join(" ").includes(keychainSample)).toBe(false);
         return Effect.succeed({ exitCode: 0, stdout: `${keychainSample}\r\n` });
       },
@@ -383,5 +412,80 @@ describe("win32 keychain and gemini doctor", () => {
     );
     expect(bad?.result.report.key.formatReason).toBe("unexpected-prefix");
     expect(doctorExitCode(bad?.result.report ?? baseReport())).toBe(2);
+  });
+
+  it("plumbs validated systemRoot and windir through runDoctor and resolveCredentialForCli", async () => {
+    const doctorCommands: string[] = [];
+    for (const [systemRoot, windir] of [
+      ["C:\\WINNT", "c:\\winnt"],
+      ["D:\\Win", "D:\\Win"],
+      ["C:\\Windows\\..\\Evil", "C:\\Windows\\..\\Evil"],
+      ["\\\\evil\\share\\Win", "\\\\evil\\share\\Win"],
+      ["C:\\WINNT\\", "C:\\WINNT\\"],
+    ] as const) {
+      await jsonOf(
+        base({ platform: "win32", mode: "keychain", systemRoot, windir }),
+        (req) => {
+          doctorCommands.push(req.command);
+          return Effect.succeed({ exitCode: 0, stdout: `${keychainSample}\n` });
+        },
+      );
+    }
+    expect(doctorCommands).toEqual([
+      "C:\\WINNT\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      defaultWin32Powershell,
+      defaultWin32Powershell,
+      defaultWin32Powershell,
+      defaultWin32Powershell,
+    ]);
+
+    const cliCommands: string[] = [];
+    const cliExec = Layer.succeed(SecretExec, {
+      run: (req: SecretExecRequest) => {
+        cliCommands.push(req.command);
+        return Effect.succeed({ exitCode: 0, stdout: `${keychainSample}\n` });
+      },
+    });
+    await Effect.runPromise(
+      resolveCredentialForCli({
+        mode: "keychain",
+        platform: "win32",
+        helperPath: "",
+        envSecret: "",
+        systemRoot: "C:\\CustomWin",
+        windir: "c:\\customwin",
+      }).pipe(Effect.provide(cliExec)),
+    );
+    expect(cliCommands).toEqual([
+      "C:\\CustomWin\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    ]);
+    expect(SYSTEM_ROOT_ENV).toBe("SystemRoot");
+    expect(WINDIR_ENV).toBe("windir");
+  });
+
+  it("documents helper env allowlist accurately in walkthrough.md and deduplicates CHANGELOG.md (R5-6)", () => {
+    const walkthrough = readRepoText("docs/walkthrough.md");
+    expect(walkthrough).not.toContain("A wrapper around `op`, `pass`, or a cloud secret manager");
+    for (const allowedVar of [
+      "SSH_AUTH_SOCK",
+      "GNUPGHOME",
+      "GPG_AGENT_INFO",
+      "PASSWORD_STORE_DIR",
+      "XDG_CONFIG_HOME",
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "NO_PROXY",
+    ]) {
+      expect(walkthrough).toContain(allowedVar);
+    }
+    expect(walkthrough).toContain("read them itself");
+
+    const changelog = readRepoText("CHANGELOG.md");
+    expect(changelog).toContain("hasSealedClassifiedBox");
+    expect(changelog).toContain("--disallow-code-generation-from-strings");
+    const allowlistMentions = changelog.match(/PASSWORD_STORE_DIR/g) ?? [];
+    expect(allowlistMentions.length).toBe(1);
+    const removedHeaderMatches = changelog.match(/### Removed \(breaking\)/g) ?? [];
+    expect(removedHeaderMatches.length).toBe(1);
   });
 });

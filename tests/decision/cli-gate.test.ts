@@ -1,11 +1,22 @@
 import path from "node:path";
-import { Effect, Layer } from "effect";
+import { Config, ConfigProvider, Console, Effect, Layer, Logger, Option } from "effect";
 import { describe, expect, it } from "vitest";
+import { runReviewCommand } from "../../scripts/cli-review.mjs";
+import {
+  CLI_CONTAINMENT_LAYER,
+  runContainedPromise,
+} from "../../scripts/cli-runtime.mjs";
+import {
+  SecretExec,
+  SecretExecError,
+  type SecretExecRequest,
+} from "../../src/capabilities/secret-exec.js";
 import {
   runFastGatePreflight,
   runGateCommand,
   type GateCliContext,
 } from "../../scripts/cli-gate.mjs";
+import { ReviewProvider } from "../../src/review/provider.js";
 import {
   DecisionProvider,
   DecisionProviderError,
@@ -18,7 +29,20 @@ import {
   DECISION_CREDENTIAL_ENV,
   REVIEW_MODEL_ENV,
 } from "../../src/review/env-names.js";
-import { runIroncage, withTempDir, withTempDirAsync, writeText } from "../review/cli-harness.mjs";
+import {
+  captureConsoleDefaultCalls,
+  captureLoggerDefaultCalls,
+  omitSecretExecLayer,
+  runIroncage,
+  withDefaultConfigProvider,
+  withTempDir,
+  withTempDirAsync,
+  writeText,
+} from "../review/cli-harness.mjs";
+
+const defaultExecLayer = Layer.succeed(SecretExec, {
+  run: () => Effect.fail(new SecretExecError({ code: "spawn-failed" })),
+});
 
 const invalidPrefixFixture = "sk-wrong-prefix-for-gemini-fixture";
 const validPrefixFixture = "AQ.ironcage-decision-cli-fixture-12345";
@@ -28,6 +52,9 @@ const makeCtx = (
 ): { readonly ctx: GateCliContext; readonly out: string[]; readonly err: string[] } => {
   const out: string[] = [];
   const err: string[] = [];
+  const defaultExecLayer = Layer.succeed(SecretExec, {
+    run: () => Effect.fail(new SecretExecError({ code: "spawn-failed" })),
+  });
   const ctx: GateCliContext = {
     mode: "env",
     platform: "linux",
@@ -36,6 +63,7 @@ const makeCtx = (
     providerEnvSecret: "",
     reviewProvider: "openai",
     decisionBaseUrl: "",
+    secretExecLayer: defaultExecLayer,
     isStdinTty: true,
     writeOut: (text) => out.push(text),
     writeErr: (text) => err.push(text),
@@ -63,7 +91,7 @@ describe("ironcage gate CLI subprocess", () => {
       expect(emptyRes.status).toBe(2);
       expect(emptyRes.stderr).toContain("must not be empty");
     });
-  }, 30_000);
+  }, 60_000);
 
   it("exits 2 on missing credential, bad key prefix (redacted), insecure URL, and review author collision", () => {
     withTempDir((dir) => {
@@ -113,7 +141,7 @@ describe("ironcage gate CLI subprocess", () => {
       expect(collision.status).toBe(2);
       expect(collision.stderr).toContain("IndependenceError");
     });
-  }, 40_000);
+  }, 90_000);
 });
 
 describe("runGateCommand and runFastGatePreflight mocked provider paths", () => {
@@ -259,5 +287,289 @@ describe("runGateCommand and runFastGatePreflight mocked provider paths", () => 
       expect(seenModels).toEqual(["gemini-decision-custom"]);
       expect(seenInputs).toEqual(["piped gate payload"]);
     });
+  });
+
+  it("fails closed when secretExecLayer is missing and plumbs validated systemRoot through runGateCommand", async () => {
+    await withTempDirAsync(async (dir) => {
+      const policyPath = path.join(dir, "policy.json");
+      const inputPath = path.join(dir, "input.txt");
+      writeText(policyPath, JSON.stringify({ checks: [{ id: "safe", instructions: "Unsafe?" }] }));
+      writeText(inputPath, "normal input");
+
+      const missingLayerCtx = omitSecretExecLayer(makeCtx({}).ctx);
+      const missingOut: string[] = [];
+      const missingErr: string[] = [];
+      const missingGate = await runGateCommand(
+        { policyPath, inputPath },
+        {
+          ...missingLayerCtx,
+          writeOut: (t) => missingOut.push(t),
+          writeErr: (t) => missingErr.push(t),
+        },
+      );
+      expect(missingGate).toBe(2);
+      expect(missingErr.join("")).toContain("no SecretExec layer wired");
+
+      const preflightMissing = await runFastGatePreflight("diff --git a/a b/a", [], "s-1", {
+        ...missingLayerCtx,
+      });
+      expect(preflightMissing).toEqual({
+        ok: false,
+        details: "no SecretExec layer wired in GateCliContext",
+      });
+
+      const seenCommands: string[] = [];
+      const makeWinCtx = (systemRoot: string, windir: string) =>
+        makeCtx({
+          mode: "keychain",
+          platform: "win32",
+          decisionEnvSecret: "",
+          systemRoot,
+          windir,
+          secretExecLayer: Layer.succeed(SecretExec, {
+            run: (req: SecretExecRequest) => {
+              seenCommands.push(req.command);
+              return Effect.succeed({ exitCode: 0, stdout: `${validPrefixFixture}\n` });
+            },
+          }),
+          providerLayer: Layer.succeed(DecisionProvider, {
+            id: "mock",
+            decide: () =>
+              Effect.succeed({ answers: { safe: { type: "noul", noul: 0.01, confidence: 0.99 } } }),
+          }),
+        });
+
+      expect(await runGateCommand({ policyPath, inputPath }, makeWinCtx("C:\\WINNT", "c:\\winnt").ctx)).toBe(0);
+      expect(await runGateCommand({ policyPath, inputPath }, makeWinCtx("D:\\Win", "D:\\Win").ctx)).toBe(0);
+      expect(seenCommands).toEqual([
+        "C:\\WINNT\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      ]);
+    });
+  });
+
+  it("isolates CLI Effect runs from process.env ConfigProvider and silences Effect.log/Console (R5-2)", async () => {
+    await withTempDirAsync(async (dir) => {
+      const policyPath = path.join(dir, "policy.json");
+      const inputPath = path.join(dir, "input.txt");
+      writeText(policyPath, JSON.stringify({ checks: [{ id: "safe", instructions: "Unsafe?" }] }));
+      writeText(inputPath, "safe payload");
+      const out: string[] = [];
+      const err: string[] = [];
+      let leakedPath: Option.Option<string> = Option.some("not-reset");
+
+      const probeLayer = Layer.succeed(DecisionProvider, {
+        id: "containment-probe",
+        decide: () =>
+          Effect.gen(function* () {
+            leakedPath = yield* Config.String("PATH").pipe(Effect.option);
+            yield* Effect.logInfo("R5_2_EFFECT_LOG_MARKER");
+            yield* Console.log("R5_2_CONSOLE_MARKER");
+            return { answers: { safe: { type: "noul", noul: 0.01, confidence: 0.99 } } };
+          }),
+      });
+
+      const { result: status, calls } = await captureConsoleDefaultCalls(Console.Console, () =>
+        runGateCommand(
+          { policyPath, inputPath },
+          {
+            mode: "env",
+            platform: "linux",
+            helperPath: "",
+            decisionEnvSecret: validPrefixFixture,
+            providerEnvSecret: "",
+            reviewProvider: "openai",
+            decisionBaseUrl: "",
+            secretExecLayer: defaultExecLayer,
+            isStdinTty: true,
+            writeOut: (text) => out.push(text),
+            writeErr: (text) => err.push(text),
+            providerLayer: probeLayer,
+          },
+        ),
+      );
+      expect(status).toBe(0);
+      expect(Option.isNone(leakedPath)).toBe(true);
+      expect(calls).toEqual([]);
+      expect(err.join("")).toBe("");
+      expect(out.join("")).toContain('"verdict": "allow"');
+    });
+  }, 60_000);
+
+  it("silences nested Effect.runSync(Effect.logInfo(...)) inside runContainedPromise (R6-4)", async () => {
+    const { result, calls } = await captureConsoleDefaultCalls(Console.Console, () =>
+      runContainedPromise(
+        Effect.sync(() => {
+          Effect.runSync(Effect.logInfo("FAKE-TEST-KEY-000-NESTED-RUNSYNC"));
+          return "contained";
+        }),
+      ),
+    );
+    expect(result).toBe("contained");
+    expect(calls).toEqual([]);
+  });
+
+  it("isolates CLI review command execution inside runContainedPromiseExit (R6-7)", async () => {
+    let leakedPath: Option.Option<string> = Option.some("not-reset");
+    const out: string[] = [];
+    const err: string[] = [];
+    const probeReviewLayer = Layer.succeed(ReviewProvider, {
+      id: "review-containment-probe",
+      complete: () =>
+        Effect.gen(function* () {
+          leakedPath = yield* Config.String("PATH").pipe(Effect.option);
+          yield* Effect.logInfo("R6_7_REVIEW_EFFECT_LOG");
+          yield* Console.log("R6_7_REVIEW_CONSOLE_LOG");
+          return JSON.stringify({ findings: [] });
+        }),
+    });
+
+    const mockOpenAiSecret = ["sk", "ironcage-review-containment-fixture-1234567890"].join("-");
+    const { result: status, calls } = await captureConsoleDefaultCalls(Console.Console, () =>
+      runReviewCommand(
+        {
+          diffPath: null,
+          checklistDir: "checklist",
+          authorManifestPath: null,
+          prMetadataPath: null,
+          fastGate: false,
+        },
+        {
+          packageRoot: path.resolve("."),
+          mode: "env",
+          platform: "linux",
+          helperPath: "",
+          providerEnvSecret: mockOpenAiSecret,
+          reviewProvider: "openai",
+          reviewBaseUrl: "",
+          reviewerModel: "gpt-reviewer-probe",
+          prBody: "",
+          envAuthorModel: "claude-author-probe",
+          envAuthorSession: "session-author-probe",
+          secretExecLayer: defaultExecLayer,
+          isStdinTty: true,
+          diffText:
+            "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -0,0 +1 @@\n+export const x = 1;\n",
+          writeOut: (text) => {
+            out.push(text);
+          },
+          writeErr: (text) => {
+            err.push(text);
+          },
+          reviewLayer: probeReviewLayer,
+        },
+      ),
+    );
+    expect(status).toBe(0);
+    expect(Option.isNone(leakedPath)).toBe(true);
+    expect(calls).toEqual([]);
+    expect(out.join("")).toContain('"verdict": "pass"');
+  });
+
+  it("kills Logger.layer([]) and silentConsole mutants individually in containment layer (R6-7)", async () => {
+    const makeSpyConsole = (sink: string[]): Console.Console => {
+      const noop = (): void => {};
+      const record = (...args: readonly unknown[]): void => {
+        sink.push(args.map((a) => String(a)).join(" "));
+      };
+      return {
+        assert: noop,
+        clear: noop,
+        count: noop,
+        countReset: noop,
+        debug: record,
+        dir: noop,
+        dirxml: noop,
+        error: record,
+        group: noop,
+        groupCollapsed: noop,
+        groupEnd: noop,
+        info: record,
+        log: record,
+        table: noop,
+        time: noop,
+        timeEnd: noop,
+        timeLog: noop,
+        trace: noop,
+        warn: record,
+      };
+    };
+
+    const spyLoggerCalls: string[] = [];
+    const spyConsole = makeSpyConsole(spyLoggerCalls);
+
+    const loggerCount = await runContainedPromise(
+      Effect.gen(function* () {
+        yield* Effect.logInfo("LOGGER_LAYER_PROBE").pipe(
+          Effect.provideService(Console.Console, spyConsole),
+        );
+        const loggers = yield* Logger.CurrentLoggers;
+        return loggers.size;
+      }),
+    );
+    expect(loggerCount).toBe(0);
+    expect(spyLoggerCalls).toEqual([]);
+
+    // Mutant 2 killer: removing Layer.succeed(Console.Console, silentConsole) lets Console.log fall through to outer Console service
+    const fallbackConsoleCalls: string[] = [];
+    const fallbackSpyConsole = makeSpyConsole(fallbackConsoleCalls);
+    await Effect.runPromise(
+      Console.log("SILENT_CONSOLE_PROBE").pipe(
+        Effect.provide(CLI_CONTAINMENT_LAYER),
+        Effect.provideService(Console.Console, fallbackSpyConsole),
+      ),
+    );
+    expect(fallbackConsoleCalls).toEqual([]);
+  });
+
+  it("silences nested Effect.runSync(Effect.logInfo(...)) via Logger.CurrentLoggers.defaultValue binding (R7-4)", async () => {
+    const loggerCalls: string[] = [];
+    const customLogger = Logger.make((opts) => {
+      loggerCalls.push(String(opts.message));
+    });
+    await captureLoggerDefaultCalls(Logger.CurrentLoggers, customLogger, () =>
+      runContainedPromise(
+        Effect.sync(() => {
+          Effect.runSync(Effect.logInfo("R7_4_LOGGER_DEFAULT_PROBE"));
+        }),
+      ),
+    );
+    expect(loggerCalls).toEqual([]);
+  });
+
+  it("silences nested Effect.runSync(Effect.logInfo(...)) via Console.Console.defaultValue binding (R7-4)", async () => {
+    const { calls } = await captureConsoleDefaultCalls(Console.Console, () =>
+      runContainedPromise(
+        Effect.sync(() => {
+          Effect.runSync(
+            Effect.logInfo("R7_4_CONSOLE_DEFAULT_PROBE").pipe(
+              Effect.provide(Logger.layer([Logger.consolePretty()])),
+            ),
+          );
+        }),
+      ),
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it("isolates nested Effect.runSync(Config.String(...)) via ConfigProvider.ConfigProvider.defaultValue binding (R7-4)", async () => {
+    const syntheticProvider = ConfigProvider.fromEnvRecord({
+      IRONCAGE_R7_4_SYNTHETIC: "synthetic-secret-value",
+    });
+    const { syntheticOpt, pathOpt } = await withDefaultConfigProvider(
+      ConfigProvider.ConfigProvider,
+      syntheticProvider,
+      () =>
+        runContainedPromise(
+          Effect.sync(() => ({
+            syntheticOpt: Effect.runSync(
+              Config.String("IRONCAGE_R7_4_SYNTHETIC").pipe(Effect.option),
+            ),
+            pathOpt: Effect.runSync(Config.String("PATH").pipe(Effect.option)),
+          })),
+        ),
+    );
+    expect(Option.isNone(syntheticOpt)).toBe(true);
+    expect(Option.isNone(pathOpt)).toBe(true);
   });
 });

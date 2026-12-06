@@ -37,7 +37,7 @@ A bug that escaped review becomes a YAML rule. [docs/incidents/silent-catch.md](
 
 ## Fence lock
 
-`fence.lock.json` checksums the fence, the verifier, `CODEOWNERS`, and `ci.yml`. If you change one of those on purpose:
+`fence.lock.json` checksums the fence, the verifier, `package.json`, `package-lock.json`, `CODEOWNERS`, and `ci.yml`. If you change one of those (including dependency bumps) on purpose, follow [Updating the lock](docs/fence-lock.md#updating-the-lock):
 
 ```bash
 node scripts/verify-fence.mjs --update

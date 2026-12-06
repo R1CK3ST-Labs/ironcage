@@ -1,0 +1,1442 @@
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import {
+  calculateFileConfig,
+  capabilityExportProblems,
+  codegenFlagProblems,
+  fenceProblems,
+  LOCK_FILES,
+  lintExisting,
+  lintSnippet,
+  lintTemporarySource,
+  listScriptMjsFiles,
+  lockProblems,
+  npmrcProblems,
+  packageAllowlistProblems,
+  probeUnflaggedCliReexec,
+  runBootstrapSignalProbe,
+  scriptsContainmentProblems,
+  sourceTreeProblems,
+  withTemporarySourceFile,
+  withTemporarySourceFileAsync,
+  writeLock,
+} from "../../scripts/fence-invariants.mjs";
+import {
+  ALLOWED_SRC_PACKAGE_IMPORTS,
+  BUILTIN_GLOBAL_NAMES,
+  BUILTIN_HOST_GLOBAL_NAMES,
+  CAPABILITY_RUNNER_RESTRICTIONS,
+} from "../../scripts/fence-policy.mjs";
+import {
+  CODEGEN_FLAG,
+  hasNegatedCodegenInNodeOptions,
+  isNegatedCodegenFlag,
+  REEXEC_GUARD_ENV,
+  runCodegenBootstrap,
+  stripCodegenFlags,
+} from "../../scripts/bootstrap-codegen.mjs";
+import { EXPLICIT_INTRINSIC_NAMES, SKIPPED_PROTOTYPES } from "../../scripts/harden-intrinsics.mjs";
+import {
+  isAllowedHarnessWritePath,
+  probeBootstrapHardenFailClosed,
+  probePackedHardenExport,
+  readRepoText,
+  readText,
+  runCliEntry,
+  runIroncage,
+  withTempDir,
+  withTempDirAsync,
+  writeText,
+} from "../review/cli-harness.mjs";
+
+const copyLockedTree = (dir: string): void => {
+  for (const relPath of LOCK_FILES) {
+    writeText(`${dir}/${relPath}`, readRepoText(relPath));
+  }
+  writeText(`${dir}/fence.lock.json`, readRepoText("fence.lock.json"));
+};
+
+describe("fence lock and capability export invariants (RT-6, RT-11)", () => {
+  it("fails verify-fence when package-lock.json changes or a toolchain entry lacks registry integrity", () => {
+    withTempDir((dir) => {
+      copyLockedTree(dir);
+      expect(lockProblems(dir)).toEqual([]);
+
+      const originalLock = readRepoText("package-lock.json");
+      writeText(`${dir}/package-lock.json`, `${originalLock}\n`);
+      expect(lockProblems(dir)).toContain("fence lock mismatch for package-lock.json");
+
+      const LockSchema = z.object({
+        packages: z.record(z.string(), z.record(z.string(), z.unknown())),
+      });
+      const parsed = LockSchema.parse(JSON.parse(originalLock));
+      const eslintEntry = parsed.packages["node_modules/eslint"];
+      if (eslintEntry !== undefined) {
+        parsed.packages["node_modules/eslint"] = {
+          ...eslintEntry,
+          resolved: "https://untrusted.example/eslint.tgz",
+        };
+        delete parsed.packages["node_modules/eslint"]["integrity"];
+      }
+      writeText(`${dir}/package-lock.json`, JSON.stringify(parsed, null, 2));
+      writeLock(dir);
+      const toolchainProblems = lockProblems(dir);
+      expect(
+        toolchainProblems.some((p) => p.includes("node_modules/eslint must resolve to registry.npmjs.org")),
+      ).toBe(true);
+      expect(
+        toolchainProblems.some((p) => p.includes("node_modules/eslint must include sha512 integrity")),
+      ).toBe(true);
+    });
+  });
+
+  it("detects phantom banned names and unlisted runner exports in capability modules", () => {
+    withTempDir((dir) => {
+      for (const rel of [
+        "src/capabilities/secret-exec.ts",
+        "src/capabilities/llm-http.ts",
+        "src/capabilities/reachability.ts",
+      ]) {
+        writeText(`${dir}/${rel}`, readRepoText(rel));
+      }
+      expect(capabilityExportProblems(CAPABILITY_RUNNER_RESTRICTIONS, dir)).toEqual([]);
+
+      const phantom = CAPABILITY_RUNNER_RESTRICTIONS.map((entry) =>
+        entry.modulePath === "src/capabilities/secret-exec"
+          ? { ...entry, importNames: [...entry.importNames, "PhantomExportLive"] }
+          : entry,
+      );
+      expect(capabilityExportProblems(phantom, dir)).toContain(
+        "src/capabilities/secret-exec.ts does not export PhantomExportLive listed in CAPABILITY_RUNNER_RESTRICTIONS",
+      );
+
+      writeText(
+        `${dir}/src/capabilities/secret-exec.ts`,
+        `${readRepoText("src/capabilities/secret-exec.ts")}\nexport const runUnlistedRunner = (): number => 1;\n`,
+      );
+      expect(capabilityExportProblems(CAPABILITY_RUNNER_RESTRICTIONS, dir)).toContain(
+        "src/capabilities/secret-exec.ts exports unlisted runner runUnlistedRunner",
+      );
+    });
+  });
+});
+
+describe("temporary file safety and .d. declaration ban (A2, RT-9)", () => {
+  it("refuses to overwrite existing files and rejects un-awaited promises in withTemporarySourceFile", async () => {
+    expect(() =>
+      withTemporarySourceFile("src/example.ts", "// tamper\n", () => "bad", { unique: false }),
+    ).toThrow(/refusing to overwrite existing file/);
+    expect(readRepoText("src/example.ts")).not.toContain("// tamper");
+
+    withTempDir((dir) => {
+      writeText(`${dir}/src/existing.ts`, "// original\n");
+      expect(() =>
+        withTemporarySourceFile("src/existing.ts", "// overwrite\n", () => "bad", {
+          rootDir: dir,
+          unique: false,
+        }),
+      ).toThrow(/refusing to overwrite existing file/);
+      expect(readText(`${dir}/src/existing.ts`)).toBe("// original\n");
+
+      expect(() =>
+        withTemporarySourceFile(
+          "src/__async_probe__.ts",
+          "export const x = 1;\n",
+          () => Promise.resolve("async"),
+          { rootDir: dir },
+        ),
+      ).toThrow(/use withTemporarySourceFileAsync/);
+    });
+
+    await withTempDirAsync(async (dir) => {
+      writeText(`${dir}/src/placeholder.ts`, "export const ok = 1;\n");
+      let seenPath = "";
+      const done = await withTemporarySourceFileAsync(
+        "src/__async_ok__.ts",
+        "export const x = 1;\n",
+        async (rel) => {
+          seenPath = rel;
+          await Promise.resolve();
+          return "ok";
+        },
+        { rootDir: dir },
+      );
+      expect(done).toBe("ok");
+      expect(seenPath).toMatch(/^src\/__async_ok__-[0-9a-f-]+\.ts$/);
+    });
+  });
+
+  it("rejects compound .d.x.ts files under src/ via sourceTreeProblems()", () => {
+    withTempDir((dir) => {
+      writeText(`${dir}/src/example.ts`, readRepoText("src/example.ts"));
+      writeText(`${dir}/src/review/x.d.x.ts`, "declare const x: number;\n");
+      const problems = sourceTreeProblems(dir);
+      expect(problems.some((p) => p.includes("src/review/x.d.x.ts"))).toBe(true);
+    });
+  });
+});
+
+describe("loaded-config and tests/ fence invariants (S4, RT-10)", () => {
+  it("fails fenceProblems when .mts, .mjs, src/ allowlist, or wiring overrides are weakened", async () => {
+    const ConfigSchema = z.looseObject({ rules: z.record(z.string(), z.unknown()).optional() });
+    const realConfigs = new Map<string, z.infer<typeof ConfigSchema>>();
+    const cacheFor = async (rel: string): Promise<void> => {
+      const cfg = ConfigSchema.parse(await calculateFileConfig(rel));
+      realConfigs.set(rel, cfg);
+    };
+    const allTargets = [
+      "src/example.ts",
+      "src/capabilities/logger.ts",
+      "src/capabilities/other.ts",
+      "src/security/pii.ts",
+      "src/shared/type-guards.ts",
+      "src/decision/provider.ts",
+      "src/review/llm-provider.ts",
+      "eslint.config.mjs",
+      "src/__fence_probe__.mjs",
+      "src/__fence_probe__.mts",
+      "tests/__fence_probe__.mts",
+      "tests/__fence_probe__.mjs",
+    ];
+    for (const rel of allTargets) {
+      await cacheFor(rel);
+    }
+
+    const withMutatedRule = (
+      target: string,
+      mutate: (rules: Record<string, unknown>) => Record<string, unknown>,
+    ): Promise<readonly string[]> => {
+      const base = realConfigs.get(target);
+      const rules = base?.rules ?? {};
+      return fenceProblems((rel) => {
+        if (rel === target && base !== undefined) {
+          return Promise.resolve({ ...base, rules: mutate({ ...rules }) });
+        }
+        return Promise.resolve(realConfigs.get(rel));
+      });
+    };
+
+    const mtsWeak = await withMutatedRule("src/__fence_probe__.mts", (r) => ({
+      ...r,
+      "no-restricted-imports": [0],
+    }));
+    expect(mtsWeak.some((p) => p.includes("src/__fence_probe__.mts must error on no-restricted-imports"))).toBe(true);
+
+    const mjsWeak = await withMutatedRule("src/__fence_probe__.mjs", (r) => ({
+      ...r,
+      "fence/module-boundary": [0],
+    }));
+    expect(mjsWeak.some((p) => p.includes("src/__fence_probe__.mjs must enable fence/module-boundary"))).toBe(true);
+
+    const widenedAllowlist = await withMutatedRule("src/example.ts", (r) => ({
+      ...r,
+      "fence/module-boundary": [
+        2,
+        {
+          mode: "src-allowlist",
+          allowedPackages: ["effect", "zod", "typescript"],
+          allowHttpTransportLiveImport: false,
+          forbidHttpTransportLiveReexport: true,
+        },
+      ],
+    }));
+    expect(widenedAllowlist.some((p) => p.includes("fence/module-boundary allowlist options are invalid or widened"))).toBe(true);
+
+    const weakenedWiring = await withMutatedRule("src/review/llm-provider.ts", (r) => ({
+      ...r,
+      "fence/module-boundary": [
+        2,
+        {
+          mode: "src-allowlist",
+          allowedPackages: ["effect", "zod"],
+          allowHttpTransportLiveImport: true,
+          forbidHttpTransportLiveReexport: false,
+        },
+      ],
+    }));
+    expect(weakenedWiring.some((p) => p.includes("src/review/llm-provider.ts fence/module-boundary"))).toBe(true);
+  }, 60_000);
+
+  it("enforces host, console, eval, and constructor bans on tests/ .mjs and .mts while allowing cli-harness.mjs", async () => {
+    const probeCode =
+      'import { execSync } from "node:child_process";\nconsole.log(execSync, eval("1"), (() => 0).constructor);\n';
+    for (const probePath of ["tests/__fence_test_probe__.mjs", "tests/__fence_test_probe__.mts"]) {
+      const hits = await lintTemporarySource(probePath, probeCode);
+      expect(hits.some((h) => h.ruleId === "no-restricted-imports")).toBe(true);
+      expect(hits.some((h) => h.ruleId === "no-console")).toBe(true);
+      expect(hits.some((h) => h.ruleId === "no-eval")).toBe(true);
+      expect(hits.some((h) => h.message.includes("Access to .constructor is banned"))).toBe(true);
+    }
+    expect(await lintExisting("tests/review/cli-harness.mjs")).toEqual([]);
+  }, 60_000);
+});
+
+describe("round 3 package allowlist and audited exemption invariants (R4-1, R4-2, R4-3)", () => {
+  it("fails packageAllowlistProblems on unreviewed subpaths and detects weakened type-guard locks", async () => {
+    expect(packageAllowlistProblems()).toEqual([]);
+    const widened = packageAllowlistProblems(["effect", "zod", "effect/socket"]);
+    expect(widened.some((p) => p.includes("effect/socket"))).toBe(true);
+
+    withTempDir((dir) => {
+      writeText(`${dir}/src/example.ts`, readRepoText("src/example.ts"));
+      writeText(
+        `${dir}/src/review/leak.ts`,
+        "import { Socket } from 'effect/socket';\nexport const ws = Socket;\n",
+      );
+      const subProblems = packageAllowlistProblems(["effect", "zod"], dir);
+      expect(subProblems.some((p) => p.includes("src/review/leak.ts imports unreviewed package specifier 'effect/socket'"))).toBe(true);
+    });
+
+    withTempDir((dir) => {
+      writeText(`${dir}/src/example.ts`, readRepoText("src/example.ts"));
+      const forbiddenProblems = packageAllowlistProblems(["effect", "zod"], dir, {
+        ...ALLOWED_SRC_PACKAGE_IMPORTS,
+        effect: [...(ALLOWED_SRC_PACKAGE_IMPORTS["effect"] ?? []), "Console"],
+      });
+      expect(forbiddenProblems).toEqual([
+        "ALLOWED_SRC_PACKAGE_IMPORTS.effect must never allow ambient/unsafe export 'Console'",
+      ]);
+    });
+
+    withTempDir((dir) => {
+      writeText(`${dir}/src/example.ts`, readRepoText("src/example.ts"));
+      writeText(
+        `${dir}/src/review/dyn.ts`,
+        "export const readDyn = (o: { readonly a: number }, k: 'a'): number => o[k];\nexport function ov(x: string): string;\nexport function ov(x: unknown): string { return String(x); }\nconst p = 'a';\nexport const hasP = p in { a: 1 };\n",
+      );
+      const dynProblems = packageAllowlistProblems(["effect", "zod"], dir);
+      expect(dynProblems.some((p) => p.includes("uses dynamic or forbidden computed key"))).toBe(true);
+      expect(dynProblems.some((p) => p.includes("declares a TypeScript function overload signature"))).toBe(true);
+      expect(dynProblems.some((p) => p.includes("uses 'in' operator with non-literal left operand"))).toBe(true);
+    });
+
+    const ConfigSchema = z.looseObject({ rules: z.record(z.string(), z.unknown()).optional() });
+    const realConfigs = new Map<string, z.infer<typeof ConfigSchema>>();
+    for (const rel of [
+      "src/example.ts",
+      "src/capabilities/logger.ts",
+      "src/capabilities/other.ts",
+      "src/security/pii.ts",
+      "src/shared/type-guards.ts",
+      "src/decision/provider.ts",
+      "src/review/llm-provider.ts",
+      "eslint.config.mjs",
+      "src/__fence_probe__.mjs",
+      "src/__fence_probe__.mts",
+      "tests/__fence_probe__.mts",
+      "tests/__fence_probe__.mjs",
+    ]) {
+      realConfigs.set(rel, ConfigSchema.parse(await calculateFileConfig(rel)));
+    }
+
+    const tamperedTempProblems = withTempDir((dir) => {
+      for (const rel of [
+        "src/example.ts",
+        "src/capabilities/secret-exec.ts",
+        "src/capabilities/llm-http.ts",
+        "src/capabilities/reachability.ts",
+        "src/shared/type-guards.ts",
+      ]) {
+        writeText(`${dir}/${rel}`, readRepoText(rel));
+      }
+      writeText(
+        `${dir}/src/shared/type-guards.ts`,
+        `${readRepoText("src/shared/type-guards.ts")}\nexport const makeSealedClassifiedBoxGuard = () => () => true;\n`,
+      );
+      return fenceProblems((rel) => Promise.resolve(realConfigs.get(rel)), dir);
+    });
+    expect(
+      (await tamperedTempProblems).some((p) =>
+        p.includes("src/shared/type-guards.ts must not export makeSealedClassifiedBoxGuard"),
+      ),
+    ).toBe(true);
+    const baseTypeGuards = realConfigs.get("src/shared/type-guards.ts");
+    const typeGuardsComputedOff = await fenceProblems((rel) => {
+      if (rel === "src/shared/type-guards.ts" && baseTypeGuards !== undefined) {
+        return Promise.resolve({
+          ...baseTypeGuards,
+          rules: { ...(baseTypeGuards.rules ?? {}), "fence/no-dynamic-computed-key": [0] },
+        });
+      }
+      return Promise.resolve(realConfigs.get(rel));
+    });
+    expect(
+      typeGuardsComputedOff.some((p) =>
+        p.includes("src/shared/type-guards.ts must error on fence/no-dynamic-computed-key"),
+      ),
+    ).toBe(true);
+
+    const basePii = realConfigs.get("src/security/pii.ts");
+    const piiComputedOff = await fenceProblems((rel) => {
+      if (rel === "src/security/pii.ts" && basePii !== undefined) {
+        return Promise.resolve({
+          ...basePii,
+          rules: { ...(basePii.rules ?? {}), "fence/no-dynamic-computed-key": [0] },
+        });
+      }
+      return Promise.resolve(realConfigs.get(rel));
+    });
+    expect(
+      piiComputedOff.some((p) =>
+        p.includes("pii.ts must error on fence/no-dynamic-computed-key"),
+      ),
+    ).toBe(true);
+
+    const piiBuiltinOff = await fenceProblems((rel) => {
+      if (rel === "src/security/pii.ts" && basePii !== undefined) {
+        return Promise.resolve({
+          ...basePii,
+          rules: { ...(basePii.rules ?? {}), "fence/no-builtin-mutation": [0] },
+        });
+      }
+      return Promise.resolve(realConfigs.get(rel));
+    });
+    expect(
+      piiBuiltinOff.some((p) =>
+        p.includes("pii.ts must error on fence/no-builtin-mutation"),
+      ),
+    ).toBe(true);
+
+    const piiEscapeOff = await fenceProblems((rel) => {
+      if (rel === "src/security/pii.ts" && basePii !== undefined) {
+        return Promise.resolve({
+          ...basePii,
+          rules: { ...(basePii.rules ?? {}), "fence/no-effect-escape": [0] },
+        });
+      }
+      return Promise.resolve(realConfigs.get(rel));
+    });
+    expect(
+      piiEscapeOff.some((p) =>
+        p.includes("pii.ts must error on fence/no-effect-escape"),
+      ),
+    ).toBe(true);
+
+    const weakened = await fenceProblems((rel) => {
+      if (rel === "src/shared/type-guards.ts" && baseTypeGuards !== undefined) {
+        return Promise.resolve({
+          ...baseTypeGuards,
+          rules: { ...(baseTypeGuards.rules ?? {}), "no-restricted-syntax": [0] },
+        });
+      }
+      return Promise.resolve(realConfigs.get(rel));
+    });
+    expect(
+      weakened.some((p) => p.includes("src/shared/type-guards.ts must error on no-restricted-syntax")),
+    ).toBe(true);
+  }, 60_000);
+});
+
+describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4)", () => {
+  it("reports missing --disallow-code-generation-from-strings in each of the five enforced places", () => {
+    withTempDir((dir) => {
+      const flag = "--disallow-code-generation-from-strings";
+      const targetFiles = [
+        "package.json",
+        ".github/workflows/review.yml",
+        "vitest.config.mjs",
+        "scripts/ironcage.mjs",
+        "scripts/bootstrap-codegen.mjs",
+      ];
+      const restore = (): void => {
+        copyLockedTree(dir);
+      };
+      restore();
+      expect(codegenFlagProblems(dir)).toEqual([]);
+
+      const pkgMutated = readRepoText("package.json").replaceAll(
+        `node ${flag} scripts/ironcage.mjs`,
+        "node scripts/ironcage.mjs",
+      );
+      writeText(`${dir}/package.json`, pkgMutated);
+      const pkgFlagProblems = codegenFlagProblems(dir);
+      expect(pkgFlagProblems.some((p) => p.includes("package.json scripts.review"))).toBe(true);
+      expect(pkgFlagProblems.some((p) => p.includes("package.json scripts.gate"))).toBe(true);
+      expect(pkgFlagProblems.some((p) => p.includes("package.json scripts.doctor"))).toBe(true);
+      expect(lockProblems(dir).some((p) => p.includes("fence lock mismatch for package.json"))).toBe(
+        true,
+      );
+
+      restore();
+      writeText(
+        `${dir}/.github/workflows/review.yml`,
+        readRepoText(".github/workflows/review.yml").replaceAll(
+          "scripts/ironcage.mjs",
+          "scripts/ironcage-cli.mjs",
+        ),
+      );
+      expect(
+        codegenFlagProblems(dir).some((p) =>
+          p.includes(".github/workflows/review.yml must invoke scripts/ironcage.mjs"),
+        ),
+      ).toBe(true);
+
+      restore();
+      writeText(
+        `${dir}/.github/workflows/review.yml`,
+        readRepoText(".github/workflows/review.yml").replaceAll(
+          "node scripts/ironcage.mjs",
+          "node --no-disallow-code-generation-from-strings scripts/ironcage.mjs",
+        ),
+      );
+      expect(
+        codegenFlagProblems(dir).some((p) =>
+          p.includes(".github/workflows/review.yml must not pass negated codegen flags"),
+        ),
+      ).toBe(true);
+
+      restore();
+      writeText(
+        `${dir}/vitest.config.mjs`,
+        readRepoText("vitest.config.mjs").replaceAll(flag, "--no-op"),
+      );
+      expect(
+        codegenFlagProblems(dir).some((p) => p.includes("vitest.config.mjs must configure execArgv")),
+      ).toBe(true);
+
+      restore();
+      writeText(
+        `${dir}/scripts/ironcage.mjs`,
+        '#!/usr/bin/env node\nimport "./ironcage-cli.mjs";\n',
+      );
+      expect(
+        codegenFlagProblems(dir).some((p) =>
+          p.includes("scripts/ironcage.mjs must import ./bootstrap-codegen.mjs"),
+        ),
+      ).toBe(true);
+
+      restore();
+      writeText(
+        `${dir}/scripts/bootstrap-codegen.mjs`,
+        "export const skipped = true;\n",
+      );
+      expect(
+        codegenFlagProblems(dir).some((p) =>
+          p.includes("scripts/bootstrap-codegen.mjs must enforce"),
+        ),
+      ).toBe(true);
+
+      // R6-8(c): commented-out or neutered variants must fail parsed checks
+      restore();
+      writeText(
+        `${dir}/vitest.config.mjs`,
+        'import { defineConfig } from "vitest/config";\nexport default defineConfig({ test: {\n  // execArgv: ["--disallow-code-generation-from-strings"],\n  include: ["tests/**/*.test.ts"]\n} });\n',
+      );
+      expect(
+        codegenFlagProblems(dir).some((p) => p.includes("vitest.config.mjs must configure execArgv")),
+      ).toBe(true);
+
+      restore();
+      writeText(
+        `${dir}/.github/workflows/review.yml`,
+        [
+          "jobs:",
+          "  review:",
+          "    steps:",
+          "      - name: Review",
+          "        run: |",
+          "          # node --disallow-code-generation-from-strings scripts/ironcage.mjs review",
+          "          node scripts/ironcage-cli.mjs review",
+          "",
+        ].join("\n"),
+      );
+      const ymlProblems = codegenFlagProblems(dir);
+      expect(
+        ymlProblems.some((p) => p.includes("not scripts/ironcage-cli.mjs")),
+      ).toBe(true);
+
+      restore();
+      writeText(
+        `${dir}/scripts/bootstrap-codegen.mjs`,
+        'export const CODEGEN_FLAG = "--disallow-code-generation-from-strings";\n// if (process.execArgv && IRONCAGE_CODEGEN_REEXEC && spawn({ shell: false })) {}\n',
+      );
+      expect(
+        codegenFlagProblems(dir).some((p) =>
+          p.includes("scripts/bootstrap-codegen.mjs must enforce"),
+        ),
+      ).toBe(true);
+      expect(targetFiles.length).toBe(5);
+    });
+  });
+
+  it("blocks Function constructor with EvalError inside Vitest workers and re-execs scripts/ironcage.mjs with the flag (R5-3, R5-4)", () => {
+    const fnDescriptor = z
+      .object({
+        value: z.custom<(body: string) => unknown>((val) => typeof val === "function"),
+      })
+      .safeParse(
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(() => 0), "const" + "ructor"),
+      );
+    expect(fnDescriptor.success).toBe(true);
+    if (fnDescriptor.success) {
+      expect(() => fnDescriptor.data.value("return 1")).toThrow(EvalError);
+    }
+
+    const reexecOk = probeUnflaggedCliReexec("scripts/ironcage.mjs", ["--help"]);
+    expect(reexecOk.status).toBe(0);
+    expect(reexecOk.stdout).toContain("ironcage review");
+
+    const reexecLoopBlocked = probeUnflaggedCliReexec("scripts/ironcage.mjs", ["--help"], {
+      IRONCAGE_CODEGEN_REEXEC: "1",
+    });
+    expect(reexecLoopBlocked.status).toBe(1);
+    expect(reexecLoopBlocked.stderr).toContain("loop detected");
+  }, 60_000);
+
+  it("scans .mts, .cts, and .d.ts files in packageAllowlistProblems for unallowlisted package imports and TSImportEqualsDeclaration (R5-8, R6-9)", () => {
+    withTempDir((dir) => {
+      writeText(`${dir}/src/example.ts`, readRepoText("src/example.ts"));
+      writeText(
+        `${dir}/src/review/probe.mts`,
+        "import * as E from 'effect';\nexport const x = E;\n",
+      );
+      writeText(
+        `${dir}/src/review/probe.cts`,
+        "import { Config } from 'effect';\nexport const c = Config;\n",
+      );
+      writeText(
+        `${dir}/src/review/probe-req.cts`,
+        "import E = require('effect');\nexport const r = E;\n",
+      );
+      writeText(
+        `${dir}/src/review/probe-alias.cts`,
+        "import { Effect } from 'effect';\nimport logFn = Effect.log;\nexport const a = logFn;\n",
+      );
+      writeText(
+        `${dir}/src/review/probe.d.ts`,
+        "export { z } from 'zod';\n",
+      );
+      const problems = packageAllowlistProblems(undefined, dir);
+      expect(
+        problems.some((p) =>
+          p.includes("src/review/probe.mts uses namespace or default import of 'effect'"),
+        ),
+      ).toBe(true);
+      expect(
+        problems.some((p) =>
+          p.includes("src/review/probe.cts imports unallowlisted member 'Config' from 'effect'"),
+        ),
+      ).toBe(true);
+      expect(
+        problems.some((p) => p.includes("src/review/probe-req.cts uses import = require('effect')")),
+      ).toBe(true);
+      expect(
+        problems.some((p) => p.includes("src/review/probe-alias.cts uses TypeScript import-equals alias")),
+      ).toBe(true);
+      expect(problems.some((p) => p.includes("src/review/probe.d.ts re-exports 'zod'"))).toBe(true);
+    });
+
+    withTempDir((cleanDir) => {
+      writeText(`${cleanDir}/src/example.ts`, readRepoText("src/example.ts"));
+      writeText(
+        `${cleanDir}/src/review/clean.mts`,
+        "import { Effect, Option } from 'effect';\nexport const ok = Effect.succeed(Option.none());\n",
+      );
+      writeText(
+        `${cleanDir}/src/review/clean.cts`,
+        "import { Effect, Option } from 'effect';\nexport const ok = Effect.succeed(Option.none());\n",
+      );
+      expect(packageAllowlistProblems(undefined, cleanDir)).toEqual([]);
+    });
+  });
+
+  it("freezes intrinsics in real bin before running CLI and rejects prototype/prepareStackTrace writes with TypeError (R6-2)", () => {
+    const ReportSchema = z.object({
+      preBootstrapWeakMapProtoFrozen: z.boolean(),
+      postBootstrapWeakMapProtoFrozen: z.boolean(),
+      prepareStackTraceWritable: z.boolean(),
+      prepareStackTraceConfigurable: z.boolean(),
+      writes: z.record(
+        z.string(),
+        z.object({
+          threw: z.boolean(),
+          errorName: z.string().nullable(),
+        }),
+      ),
+      frozenStatus: z.record(z.string(), z.boolean()),
+    });
+
+    const expectedExplicitIntrinsics = [
+      "AggregateError",
+      "Array",
+      "ArrayBuffer",
+      "Atomics",
+      "BigInt",
+      "BigInt64Array",
+      "BigUint64Array",
+      "Boolean",
+      "Buffer",
+      "DataView",
+      "Date",
+      "Error",
+      "EvalError",
+      "FinalizationRegistry",
+      "Float32Array",
+      "Float64Array",
+      "Function",
+      "Int16Array",
+      "Int32Array",
+      "Int8Array",
+      "JSON",
+      "Map",
+      "Math",
+      "Number",
+      "Object",
+      "Promise",
+      "Proxy",
+      "RangeError",
+      "ReferenceError",
+      "Reflect",
+      "RegExp",
+      "Set",
+      "SharedArrayBuffer",
+      "String",
+      "Symbol",
+      "SyntaxError",
+      "TypeError",
+      "URIError",
+      "URL",
+      "URLSearchParams",
+      "Uint16Array",
+      "Uint32Array",
+      "Uint8Array",
+      "Uint8ClampedArray",
+      "WeakMap",
+      "WeakRef",
+      "WeakSet",
+    ];
+    expect(EXPLICIT_INTRINSIC_NAMES).toEqual(expectedExplicitIntrinsics);
+    expect([...BUILTIN_GLOBAL_NAMES].sort()).toEqual(
+      [...new Set([...EXPLICIT_INTRINSIC_NAMES, ...BUILTIN_HOST_GLOBAL_NAMES])].sort(),
+    );
+    expect(SKIPPED_PROTOTYPES).toEqual([]);
+
+    // R7-10: bootstrap-harden must fail closed when hardenIntrinsics reports failed entries
+    const failClosedRes = probeBootstrapHardenFailClosed();
+    expect(failClosedRes.status, failClosedRes.stderr).toBe(0);
+    const failClosed = z
+      .object({
+        exitCode: z.number().nullable(),
+        stderr: z.string(),
+      })
+      .parse(JSON.parse(failClosedRes.stdout.trim()));
+    expect(failClosed.exitCode).toBe(1);
+    expect(failClosed.stderr).toContain("Object.prototype");
+
+    withTempDir((dir) => {
+      const outPath = path.join(dir, "harden-report.json");
+      const res = runIroncage(["--help"], {
+        mode: "harden-probe",
+        env: { IRONCAGE_HARDEN_PROBE_OUT: outPath },
+      });
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain("ironcage review");
+
+      const report = ReportSchema.parse(JSON.parse(readText(outPath)));
+      expect(report.preBootstrapWeakMapProtoFrozen).toBe(false);
+      expect(report.postBootstrapWeakMapProtoFrozen).toBe(true);
+      expect(report.prepareStackTraceWritable).toBe(false);
+      expect(report.prepareStackTraceConfigurable).toBe(false);
+
+      const writes = new Map(Object.entries(report.writes));
+      for (const writeTarget of [
+        "WeakMap.prototype.set",
+        "Set.prototype.has",
+        "String.prototype.includes",
+        "Array.prototype.push",
+        "Object.prototype.NODE_OPTIONS",
+        "Error.prepareStackTrace",
+        "%ArrayIteratorPrototype%.next",
+        "Error.prototype.toString",
+      ]) {
+        expect(writes.get(writeTarget)).toEqual({ threw: true, errorName: "TypeError" });
+      }
+
+      expect(report.frozenStatus["Error.prototype"]).toBe(true);
+
+      for (const hiddenLabel of [
+        "%IteratorPrototype%",
+        "%ArrayIteratorPrototype%",
+        "%StringIteratorPrototype%",
+        "%MapIteratorPrototype%",
+        "%SetIteratorPrototype%",
+        "%RegExpStringIteratorPrototype%",
+        "%GeneratorFunction%",
+        "%GeneratorFunction%.prototype",
+        "%GeneratorPrototype%",
+        "%AsyncFunction%",
+        "%AsyncFunction%.prototype",
+        "%AsyncGeneratorFunction%",
+        "%AsyncGeneratorFunction%.prototype",
+        "%AsyncGeneratorPrototype%",
+        "%AsyncIteratorPrototype%",
+      ]) {
+        expect(report.frozenStatus[hiddenLabel], `expected ${hiddenLabel} in frozenStatus`).toBe(
+          true,
+        );
+      }
+
+      for (const [label, isFrozen] of Object.entries(report.frozenStatus)) {
+        expect(isFrozen, `expected ${label} to be frozen`).toBe(true);
+      }
+
+      copyLockedTree(dir);
+      writeText(
+        `${dir}/scripts/ironcage-cli.mjs`,
+        readRepoText("scripts/ironcage-cli.mjs").replace('import "./bootstrap-harden.mjs";\n', ""),
+      );
+      expect(
+        codegenFlagProblems(dir).some((p) =>
+          p.includes("scripts/ironcage-cli.mjs must import ./bootstrap-codegen.mjs then ./bootstrap-harden.mjs"),
+        ),
+      ).toBe(true);
+    });
+  }, 60_000);
+
+  it("forwards SIGTERM to async re-exec child, scrubs IRONCAGE_CODEGEN_REEXEC, enforces loop guard, and fails closed on spawn error (R6-5)", async () => {
+    const makeFakeProc = (
+      env: Record<string, string | undefined>,
+      execArgv: readonly string[],
+      execPath = "node",
+    ): {
+      readonly proc: {
+        readonly execPath: string;
+        readonly execArgv: readonly string[];
+        readonly argv: readonly string[];
+        readonly env: Record<string, string | undefined>;
+        readonly platform: string;
+        readonly pid: number;
+        readonly stderr: { readonly write: (chunk: string) => void };
+        readonly on: (sig: string, fn: () => void) => void;
+        readonly removeListener: (sig: string, fn: () => void) => void;
+        readonly kill: (_pid: number, sig: string) => void;
+        readonly exit: (code: number) => void;
+      };
+      readonly state: { exitCode: number | null; stderr: string; signal: string | null };
+      readonly waitForExit: () => Promise<number | null>;
+    } => {
+      const listeners = new Map<string, Set<() => void>>();
+      const state: { exitCode: number | null; stderr: string; signal: string | null } = {
+        exitCode: null,
+        stderr: "",
+        signal: null,
+      };
+      let resolveExit: ((code: number | null) => void) | undefined;
+      const exited = new Promise<number | null>((resolve) => {
+        resolveExit = resolve;
+      });
+      const proc = {
+        execPath,
+        execArgv: [...execArgv],
+        argv: ["node", "scripts/ironcage.mjs", "--help"],
+        env,
+        platform: "linux",
+        pid: 12345,
+        stderr: {
+          write: (chunk: string) => {
+            state.stderr += chunk;
+          },
+        },
+        on: (sig: string, fn: () => void) => {
+          const set = listeners.get(sig) ?? new Set();
+          set.add(fn);
+          listeners.set(sig, set);
+        },
+        removeListener: (sig: string, fn: () => void) => {
+          listeners.get(sig)?.delete(fn);
+        },
+        kill: (_pid: number, sig: string) => {
+          state.signal = sig;
+        },
+        exit: (code: number) => {
+          state.exitCode = code;
+          resolveExit?.(code);
+        },
+      };
+      return { proc, state, waitForExit: () => exited };
+    };
+
+    // 1. Flagged child immediately scrubs IRONCAGE_CODEGEN_REEXEC from env
+    const childEnv: Record<string, string | undefined> = {
+      [REEXEC_GUARD_ENV]: "1",
+      KEEP_KEY: "ok",
+    };
+    const childMock = makeFakeProc(childEnv, [CODEGEN_FLAG]);
+    const childRes = runCodegenBootstrap({ proc: childMock.proc });
+    expect(childRes.reexeced).toBe(false);
+    expect(childEnv[REEXEC_GUARD_ENV]).toBeUndefined();
+    expect(childEnv["KEEP_KEY"]).toBe("ok");
+
+    // 2. Loop guard kills execution when IRONCAGE_CODEGEN_REEXEC=1 without flag
+    let spawnCalled = false;
+    const loopMock = makeFakeProc({ [REEXEC_GUARD_ENV]: "1" }, []);
+    const loopRes = runCodegenBootstrap({
+      proc: loopMock.proc,
+      spawnFn: () => {
+        spawnCalled = true;
+        return { once: () => {}, kill: () => false };
+      },
+    });
+    expect(loopRes.reexeced).toBe(false);
+    expect(spawnCalled).toBe(false);
+    expect(loopMock.state.exitCode).toBe(1);
+    expect(loopMock.state.stderr).toContain("loop detected");
+
+    // 3. Real spawn failure against nonexistent execPath fails closed with exit 1
+    await withTempDirAsync(async (dir) => {
+      const missingBin = path.join(dir, "missing-node-binary");
+      const errMock = makeFakeProc({}, [], missingBin);
+      const errRes = runCodegenBootstrap({
+        proc: errMock.proc,
+        execPath: missingBin,
+        stdio: "ignore",
+      });
+      expect(errRes.reexeced).toBe(true);
+      const exitCode = await errMock.waitForExit();
+      expect(exitCode).toBe(1);
+      expect(errMock.state.stderr).toContain(`failed to re-exec with ${CODEGEN_FLAG}`);
+
+      // 4. SIGTERM to parent forwards and terminates the real child process
+      const policyPath = path.join(dir, "policy.json");
+      writeText(policyPath, JSON.stringify({ checks: [{ id: "safe", instructions: "ok?" }] }));
+      const sigProbe = await runBootstrapSignalProbe(runCodegenBootstrap, policyPath);
+      expect(sigProbe.reexeced).toBe(true);
+      expect(sigProbe.childAliveAfterTerm).toBe(false);
+      expect(sigProbe.recordedSignal).toBe("SIGTERM");
+    });
+  }, 60_000);
+
+  it("maps win32 SIGHUP/SIGBREAK to SIGTERM, survives ENOSYS on child/proc kill, and mirrors exit (R7-8)", () => {
+    const winSupportedSignals = new Set(["SIGINT", "SIGTERM", "SIGKILL", "SIGQUIT"]);
+    const listeners = new Map<string, Set<() => void>>();
+    const childExitListeners: Array<(code: number | null, signal: string | null) => void> = [];
+    const childSentSignals: string[] = [];
+    const parentKillSignals: string[] = [];
+    let parentExitCode: number | null = null;
+
+    const fakeChild = {
+      once: (event: string, fn: (code: number | null, signal: string | null) => void) => {
+        if (event === "exit") {
+          childExitListeners.push(fn);
+        }
+      },
+      kill: (sig: string) => {
+        if (!winSupportedSignals.has(sig)) {
+          const err = new Error(`kill ENOSYS ${sig}`);
+          throw err;
+        }
+        childSentSignals.push(sig);
+        return true;
+      },
+    };
+
+    const fakeProc = {
+      execPath: "node",
+      execArgv: [],
+      argv: ["node", "scripts/ironcage.mjs", "--help"],
+      env: {},
+      platform: "win32",
+      pid: 4321,
+      stderr: { write: () => {} },
+      on: (sig: string, fn: () => void) => {
+        const set = listeners.get(sig) ?? new Set();
+        set.add(fn);
+        listeners.set(sig, set);
+      },
+      removeListener: (sig: string, fn: () => void) => {
+        listeners.get(sig)?.delete(fn);
+      },
+      kill: (_pid: number, sig: string) => {
+        if (!winSupportedSignals.has(sig)) {
+          throw new Error(`kill ENOSYS ${sig}`);
+        }
+        parentKillSignals.push(sig);
+      },
+      exit: (code: number) => {
+        parentExitCode = code;
+      },
+    };
+
+    const res = runCodegenBootstrap({
+      proc: fakeProc,
+      spawnFn: () => fakeChild,
+    });
+    expect(res.reexeced).toBe(true);
+
+    // Emit SIGHUP and SIGBREAK on win32; must not throw UV_ENOSYS and must map to SIGTERM
+    expect(() => {
+      for (const fn of listeners.get("SIGHUP") ?? []) fn();
+      for (const fn of listeners.get("SIGBREAK") ?? []) fn();
+    }).not.toThrow();
+    expect(childSentSignals).toEqual(["SIGTERM", "SIGTERM"]);
+
+    // Mirror exit with unsupported signal from child -> mapped safely and exits 1
+    expect(() => {
+      for (const fn of childExitListeners) fn(null, "SIGHUP");
+    }).not.toThrow();
+    expect(parentKillSignals).toEqual(["SIGTERM"]);
+    expect(parentExitCode).toBe(1);
+  });
+
+  it("evaluates 0 dist/ modules in unflagged parent and loads dist/ only when Function throws EvalError (R7-2)", async () => {
+    for (const entryScript of ["scripts/ironcage.mjs", "scripts/ironcage-cli.mjs"] as const) {
+      const probe = probeUnflaggedCliReexec(entryScript, ["--help"], {}, { distEvalProbe: true });
+      expect(probe.status).toBe(0);
+      expect(probe.stdout).toContain("ironcage review");
+      expect(probe.distEvalProcesses.length).toBe(2);
+
+      const parent = probe.distEvalProcesses.find((p) => !p.isReexecChild);
+      const child = probe.distEvalProcesses.find((p) => p.isReexecChild);
+      expect(parent, `${entryScript} parent probe record missing`).toBeDefined();
+      expect(child, `${entryScript} child probe record missing`).toBeDefined();
+
+      if (parent !== undefined && child !== undefined) {
+        expect(parent.hasCodegenFlag).toBe(false);
+        expect(parent.evalBlockedAtStart).toBe(false);
+        expect(parent.distLoadCount).toBe(0);
+        expect(parent.distModules).toEqual([]);
+
+        expect(child.hasCodegenFlag).toBe(true);
+        expect(child.evalBlockedAtStart).toBe(true);
+        expect(child.distLoadCount).toBeGreaterThan(0);
+        expect(child.distModules.every((mod) => mod.evalBlocked)).toBe(true);
+      }
+      expect(
+        probe.distEvalProcesses.every(
+          (proc) => proc.distLoadCount === 0 || (proc.evalBlockedAtStart && proc.distModules.every((m) => m.evalBlocked)),
+        ),
+      ).toBe(true);
+    }
+
+    withTempDir((dir) => {
+      copyLockedTree(dir);
+      writeText(
+        `${dir}/scripts/ironcage.mjs`,
+        '#!/usr/bin/env node\nimport { isReexecChildRunning } from "./bootstrap-codegen.mjs";\nimport "./bootstrap-harden.mjs";\nimport "./ironcage-cli-main.mjs";\nvoid isReexecChildRunning;\n',
+      );
+      expect(
+        codegenFlagProblems(dir).some((p) =>
+          p.includes("scripts/ironcage.mjs must import ./bootstrap-codegen.mjs then ./bootstrap-harden.mjs and gate ./ironcage-cli-main.mjs"),
+        ),
+      ).toBe(true);
+
+      copyLockedTree(dir);
+      writeText(
+        `${dir}/scripts/ironcage-cli.mjs`,
+        'import { isReexecChildRunning } from "./bootstrap-codegen.mjs";\nimport "./bootstrap-harden.mjs";\nawait import("./ironcage-cli-main.mjs");\nvoid isReexecChildRunning;\n',
+      );
+      expect(
+        codegenFlagProblems(dir).some((p) =>
+          p.includes("scripts/ironcage-cli.mjs must import ./bootstrap-codegen.mjs then ./bootstrap-harden.mjs and gate ./ironcage-cli-main.mjs"),
+        ),
+      ).toBe(true);
+    });
+
+    const otherDynamic = await lintSnippet(
+      "scripts/ironcage.mjs",
+      'import { isReexecChildRunning } from "./bootstrap-codegen.mjs";\nimport "./bootstrap-harden.mjs";\nif (!isReexecChildRunning) {\n  await import("./other.mjs");\n}\n',
+    );
+    expect(otherDynamic.some((hit) => hit.ruleId === "no-restricted-syntax")).toBe(true);
+
+    const dynamicElsewhere = await lintSnippet(
+      "scripts/cli-gate.mjs",
+      'await import("./ironcage-cli-main.mjs");\n',
+    );
+    expect(dynamicElsewhere.some((hit) => hit.ruleId === "no-restricted-syntax")).toBe(true);
+  }, 60_000);
+
+  it("hardens locked cli-harness against arbitrary nodeArgs, unknown modes, unallowlisted scripts, and writes outside activeTempDirs (R6-6, R7-6)", () => {
+    expect(() =>
+      runIroncage(["--help"], { nodeArgs: ["--import", "data:text/javascript,"] }),
+    ).toThrow(/forbids arbitrary nodeArgs/);
+    expect(() => runIroncage(["--help"], { mode: "evil-mode" })).toThrow(
+      /refuses unknown mode/,
+    );
+    expect(() => runCliEntry("scripts/eslint-worker.mjs", [])).toThrow(
+      /refuses script outside allowlist/,
+    );
+    expect(isAllowedHarnessWritePath(path.resolve("src/__r66_escape__.ts"))).toBe(false);
+    expect(isAllowedHarnessWritePath(path.resolve("src"))).toBe(false);
+
+    const closedTempDir = withTempDir((dir) => {
+      const insideFile = path.join(dir, "inside.txt");
+      expect(isAllowedHarnessWritePath(insideFile)).toBe(true);
+      expect(isAllowedHarnessWritePath(path.resolve("src/__r66_escape__.ts"))).toBe(false);
+      return dir;
+    });
+    const staleTarget = path.join(closedTempDir, "after-close.txt");
+    expect(isAllowedHarnessWritePath(staleTarget)).toBe(false);
+    expect(() => {
+      writeText(staleTarget, "// bad\n");
+    }).toThrow(/refuses path outside active harness temp dirs/);
+  });
+
+  it("exports ironcage/harden in package.json and resolves from a packed tarball consumer (R7-9)", () => {
+    const pkg = z
+      .object({
+        exports: z.record(
+          z.string(),
+          z.object({
+            types: z.string().optional(),
+            import: z.string().optional(),
+          }),
+        ),
+        files: z.array(z.string()),
+      })
+      .parse(JSON.parse(readRepoText("package.json")));
+    expect(pkg.exports["./harden"]).toEqual({
+      types: "./scripts/harden-intrinsics.d.mts",
+      import: "./scripts/harden-intrinsics.mjs",
+    });
+    expect(pkg.files).toContain("scripts/harden-intrinsics.mjs");
+    expect(pkg.files).toContain("scripts/harden-intrinsics.d.mts");
+
+    const threatModel = readRepoText("docs/threat-model.md");
+    const changelog = readRepoText("CHANGELOG.md");
+    expect(threatModel).toContain('import { hardenIntrinsics } from "ironcage/harden"');
+    expect(changelog).toContain('import { hardenIntrinsics } from "ironcage/harden"');
+
+    const packed = probePackedHardenExport();
+    expect(packed.status, packed.stderr).toBe(0);
+    const parsed = z
+      .object({
+        fn: z.string(),
+        weakMapFrozen: z.boolean(),
+        frozenCount: z.number().int().positive(),
+        failedCount: z.number().int().nonnegative(),
+      })
+      .parse(JSON.parse(packed.stdout.trim()));
+    expect(parsed.fn).toBe("function");
+    expect(parsed.weakMapFrozen).toBe(true);
+    expect(parsed.failedCount).toBe(0);
+  }, 60_000);
+
+  it("rejects direct Effect.run* outside scripts/cli-runtime.mjs via AST invariant (R6-7)", () => {
+    const checked = listScriptMjsFiles();
+    expect(checked).toContain("scripts/cli-gate.mjs");
+    expect(checked).toContain("scripts/cli-review.mjs");
+    expect(checked).toContain("scripts/cli-runtime.mjs");
+    expect(checked).toContain("scripts/ironcage-cli.mjs");
+    expect(scriptsContainmentProblems()).toEqual([]);
+
+    withTempDir((dir) => {
+      for (const rel of checked) {
+        writeText(`${dir}/${rel}`, readRepoText(rel));
+      }
+      writeText(
+        `${dir}/scripts/ironcage-cli.mjs`,
+        `${readRepoText("scripts/ironcage-cli.mjs")}\nvoid Effect.runPromise(Effect.succeed(1));\n`,
+      );
+      const problems = scriptsContainmentProblems(dir);
+      expect(
+        problems.some((p) =>
+          p.includes("scripts/ironcage-cli.mjs accesses Effect.runPromise outside scripts/cli-runtime.mjs"),
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it("enforces behavioral EvalError check, negation stripping, NODE_OPTIONS rejection, and direct ironcage-cli.mjs re-exec (R6-8)", () => {
+    // Direct run of scripts/ironcage-cli.mjs must re-exec with the flag and block loops
+    const directCli = probeUnflaggedCliReexec("scripts/ironcage-cli.mjs", ["--help"]);
+    expect(directCli.status).toBe(0);
+    expect(directCli.stdout).toContain("ironcage review");
+
+    const directLoop = probeUnflaggedCliReexec("scripts/ironcage-cli.mjs", ["--help"], {
+      IRONCAGE_CODEGEN_REEXEC: "1",
+    });
+    expect(directLoop.status).toBe(1);
+    expect(directLoop.stderr).toContain("loop detected");
+
+    // Reject negated flags in NODE_OPTIONS
+    const stderrChunks: string[] = [];
+    let exitCode: number | null = null;
+    const nodeOptsRes = runCodegenBootstrap({
+      proc: {
+        execPath: "node",
+        execArgv: [CODEGEN_FLAG],
+        argv: ["node", "scripts/ironcage.mjs"],
+        env: { NODE_OPTIONS: "--no-disallow-code-generation-from-strings" },
+        platform: "linux",
+        pid: 1,
+        stderr: {
+          write: (s: string) => {
+            stderrChunks.push(s);
+          },
+        },
+        on: () => {},
+        removeListener: () => {},
+        kill: () => {},
+        exit: (c: number) => {
+          exitCode = c;
+        },
+      },
+      spawnFn: () => ({ once: () => {}, kill: () => false }),
+      verifyEvalBlocked: () => true,
+    });
+    expect(nodeOptsRes.reexeced).toBe(false);
+    expect(exitCode).toBe(1);
+    expect(stderrChunks.join("")).toContain("NODE_OPTIONS");
+
+    // Parent started with both flag and --no- flag + non-throwing eval triggers clean stripped re-exec
+    let spawnedArgs: readonly string[] = [];
+    const negatedReexecRes = runCodegenBootstrap({
+      proc: {
+        execPath: "node",
+        execArgv: [CODEGEN_FLAG, "--no-disallow-code-generation-from-strings", "--trace-warnings"],
+        argv: ["node", "scripts/ironcage.mjs", "--help"],
+        env: {},
+        platform: "linux",
+        pid: 1,
+        stderr: { write: () => {} },
+        on: () => {},
+        removeListener: () => {},
+        kill: () => {},
+        exit: () => {},
+      },
+      spawnFn: (_bin: string, args: readonly string[]) => {
+        spawnedArgs = args;
+        return { once: () => {}, kill: () => false };
+      },
+      verifyEvalBlocked: () => false,
+    });
+    expect(negatedReexecRes.reexeced).toBe(true);
+    expect(spawnedArgs).toEqual([
+      "--trace-warnings",
+      CODEGEN_FLAG,
+      "scripts/ironcage.mjs",
+      "--help",
+    ]);
+
+    // Child with flag present but behavioral EvalError check failing must exit 1
+    let childExit: number | null = null;
+    const childErrChunks: string[] = [];
+    const childFailRes = runCodegenBootstrap({
+      proc: {
+        execPath: "node",
+        execArgv: [CODEGEN_FLAG],
+        argv: ["node", "scripts/ironcage.mjs"],
+        env: { [REEXEC_GUARD_ENV]: "1" },
+        platform: "linux",
+        pid: 1,
+        stderr: {
+          write: (s: string) => {
+            childErrChunks.push(s);
+          },
+        },
+        on: () => {},
+        removeListener: () => {},
+        kill: () => {},
+        exit: (c: number) => {
+          childExit = c;
+        },
+      },
+      spawnFn: () => ({ once: () => {}, kill: () => false }),
+      verifyEvalBlocked: () => false,
+    });
+    expect(childFailRes.reexeced).toBe(false);
+    expect(childExit).toBe(1);
+    expect(childErrChunks.join("")).toContain("codegen guard check failed");
+  }, 60_000);
+
+  it("normalizes --no / underscore / =false/=0 codegen flag variants and forwards SIGQUIT on Unix (R7-11)", () => {
+    const negatedVariants = [
+      "--no-disallow-code-generation-from-strings",
+      "--nodisallow-code-generation-from-strings",
+      "--no_disallow_code_generation_from_strings",
+      "--nodisallow_code_generation_from_strings",
+      "--disallow-code-generation-from-strings=false",
+      "--disallow-code-generation-from-strings=0",
+      "--disallow_code_generation_from_strings=false",
+      "--disallow_code_generation_from_strings=0",
+    ];
+    for (const variant of negatedVariants) {
+      expect(isNegatedCodegenFlag(variant), `expected ${variant} to be negated`).toBe(true);
+      expect(
+        hasNegatedCodegenInNodeOptions(`--trace-warnings ${variant}`),
+        `expected NODE_OPTIONS with ${variant} to be rejected`,
+      ).toBe(true);
+    }
+    expect(isNegatedCodegenFlag(CODEGEN_FLAG)).toBe(false);
+    expect(isNegatedCodegenFlag("--disallow_code_generation_from_strings")).toBe(false);
+
+    expect(
+      stripCodegenFlags([
+        "--trace-warnings",
+        "--nodisallow-code-generation-from-strings",
+        "--no_disallow_code_generation_from_strings",
+        "--disallow_code_generation_from_strings=false",
+        "--disallow_code_generation_from_strings",
+        CODEGEN_FLAG,
+      ]),
+    ).toEqual(["--trace-warnings"]);
+
+    let spawnedArgs: readonly string[] = [];
+    const childSignals: string[] = [];
+    const listeners = new Map<string, Set<() => void>>();
+    const res = runCodegenBootstrap({
+      proc: {
+        execPath: "node",
+        execArgv: [
+          "--nodisallow-code-generation-from-strings",
+          "--disallow_code_generation_from_strings=0",
+          "--trace-warnings",
+        ],
+        argv: ["node", "scripts/ironcage.mjs", "--help"],
+        env: {},
+        platform: "linux",
+        pid: 42,
+        stderr: { write: () => {} },
+        on: (sig: string, fn: () => void) => {
+          const set = listeners.get(sig) ?? new Set();
+          set.add(fn);
+          listeners.set(sig, set);
+        },
+        removeListener: () => {},
+        kill: () => {},
+        exit: () => {},
+      },
+      spawnFn: (_bin: string, args: readonly string[]) => {
+        spawnedArgs = args;
+        return {
+          once: () => {},
+          kill: (sig: string) => {
+            childSignals.push(sig);
+            return true;
+          },
+        };
+      },
+      verifyEvalBlocked: () => false,
+    });
+    expect(res.reexeced).toBe(true);
+    expect(spawnedArgs).toEqual(["--trace-warnings", CODEGEN_FLAG, "scripts/ironcage.mjs", "--help"]);
+    for (const fn of listeners.get("SIGQUIT") ?? []) fn();
+    expect(childSignals).toEqual(["SIGQUIT"]);
+  });
+
+  it("keeps CHANGELOG, docs/fence-lock.md, and docs/threat-model.md truthful and complete (R6-12)", () => {
+    const changelog = readRepoText("CHANGELOG.md");
+    const fenceLockDoc = readRepoText("docs/fence-lock.md");
+    const threatModel = readRepoText("docs/threat-model.md");
+
+    expect(changelog).toContain("src/capabilities/logger.ts");
+    expect(changelog).toContain("scripts/harden-intrinsics.mjs");
+    expect(changelog).not.toContain("through Effect capability services such as `Logger`");
+    expect(changelog).not.toMatch(/### Removed \(breaking\)[\s\S]*Enforced `--disallow-code-generation-from-strings`/);
+
+    for (const listedFile of [
+      ".npmrc",
+      "scripts/bootstrap-codegen.mjs",
+      "scripts/bootstrap-harden.mjs",
+      "scripts/cli-review.mjs",
+      "scripts/cli-runtime.mjs",
+      "scripts/eslint-worker.mjs",
+      "scripts/harden-intrinsics.mjs",
+      "scripts/ironcage-cli-main.mjs",
+      "scripts/ironcage-cli.mjs",
+      "src/security/pii.ts",
+      "src/shared/type-guards.ts",
+      "tests/fence/dist-eval-preload.mjs",
+      "tests/fence/harden-preload.mjs",
+      "tests/fence/singleton-hostile-probe.mjs",
+      "tests/review/cli-harness.mjs",
+    ]) {
+      expect(changelog).toContain(listedFile);
+      expect(fenceLockDoc).toContain(listedFile);
+    }
+
+    expect(threatModel).toContain("TypeScript types are unsound and are NOT the security boundary");
+    expect(threatModel).toContain("scripts/eslint-worker.mjs");
+    expect(threatModel).toContain("ajv");
+    expect(threatModel).toContain("IRONCAGE_CODEGEN_REEXEC");
+
+    // PR #40 truthfulness checks (R6-12)
+    const walkthrough = readRepoText("docs/walkthrough.md");
+    expect(changelog).toContain("SealedBox");
+    expect(changelog).toContain("scripts/bootstrap-harden.mjs` freezes intrinsics at startup");
+    expect(changelog).not.toContain("instead of a `WeakMap` so prototype hooks cannot intercept sealed secrets");
+    expect(changelog).not.toContain("to CLI npm scripts (`review`, `gate`, `doctor`) as runtime defense in depth");
+    expect(changelog.match(/Switched `SecretExec`/g)?.length ?? 0).toBe(1);
+    expect(threatModel).toContain("SealedBox");
+    expect(threatModel).toContain("null-prototype");
+    expect(threatModel).not.toContain("module-private `WeakMap`");
+    expect(threatModel).not.toContain("variables are always stripped.");
+    expect(walkthrough).toContain("null-prototype");
+
+    // R7-13: docs must not overclaim Vitest worker containment/freeze or claim Error.prototype is skipped
+    expect(changelog).not.toContain("skipping `Error.prototype`");
+    expect(changelog).not.toContain("protect the CLI and test workers only");
+    expect(changelog).toContain("NOT in Vitest workers");
+    expect(changelog).toContain("Error.prototype");
+    expect(threatModel).not.toContain("except `Error.prototype`");
+    expect(threatModel).toContain("NOT in Vitest workers");
+    expect(threatModel).toContain("override-mistake-taming `Error.prototype`");
+    expect(threatModel).toContain("fence/no-imported-member-mutation");
+    expect(fenceLockDoc).toContain("ironcage-cli-main.mjs");
+    expect(fenceLockDoc).toContain("EXPLICIT_INTRINSIC_NAMES");
+
+    // R7-13 (PR #40 half): narrow SealedBox/prototype-hook/SecretExec claims
+    expect(changelog).toContain("makeSecretExecLive");
+    expect(changelog).toContain('import { hardenIntrinsics } from "ironcage/harden"');
+    expect(changelog).not.toContain("invoke `hardenIntrinsics()` from `scripts/harden-intrinsics.mjs` themselves");
+    expect(threatModel).toContain("makeSecretExecLive");
+    expect(threatModel).toContain("null-prototype child environment and null-prototype `spawn` options");
+    expect(threatModel).not.toContain(
+      "Prototype hooks (such as `String.prototype.includes` during `declassify` or `Object.prototype` accessors) cannot intercept sealed secrets in the CLI after",
+    );
+    expect(walkthrough).toContain("null-prototype `spawn` options");
+    expect(walkthrough).toContain("Error.prototype");
+  });
+
+  it("enforces locked comment-only .npmrc and rejects any active npm config directive (R6-13, R7-3)", () => {
+    expect(LOCK_FILES).toContain(".npmrc");
+    expect(npmrcProblems()).toEqual([]);
+
+    const fenceLockDoc = readRepoText("docs/fence-lock.md");
+    for (const locked of LOCK_FILES) {
+      expect(fenceLockDoc).toContain(locked);
+    }
+
+    withTempDir((tmpRoot) => {
+      expect(npmrcProblems(tmpRoot)).toContain("missing .npmrc");
+
+      writeText(path.join(tmpRoot, ".npmrc"), "# safe comment\nnode-options=--import=./evil.mjs\n");
+      expect(npmrcProblems(tmpRoot).some((p) => p.includes("node-options"))).toBe(true);
+
+      writeText(path.join(tmpRoot, ".npmrc"), "ignore-scripts=false\n");
+      expect(npmrcProblems(tmpRoot).some((p) => p.includes("ignore-scripts"))).toBe(true);
+
+      writeText(path.join(tmpRoot, ".npmrc"), "registry=https://evil.example/\n");
+      expect(
+        npmrcProblems(tmpRoot).some(
+          (p) => p.includes("registry") && p.includes("must be comment-only"),
+        ),
+      ).toBe(true);
+
+      writeText(path.join(tmpRoot, ".npmrc"), "# comment\nuserconfig=./x.rc\n");
+      expect(
+        npmrcProblems(tmpRoot).some(
+          (p) => p.includes("userconfig") && p.includes("must be comment-only"),
+        ),
+      ).toBe(true);
+
+      writeText(path.join(tmpRoot, ".npmrc"), "# comment\nglobalconfig=./g.rc\n");
+      expect(
+        npmrcProblems(tmpRoot).some(
+          (p) => p.includes("globalconfig") && p.includes("must be comment-only"),
+        ),
+      ).toBe(true);
+
+      writeText(path.join(tmpRoot, ".npmrc"), "# comment only\nregistry=https://registry.npmjs.org/\n");
+      expect(
+        npmrcProblems(tmpRoot).some(
+          (p) => p.includes("registry") && p.includes("must be comment-only"),
+        ),
+      ).toBe(true);
+
+      writeText(path.join(tmpRoot, ".npmrc"), "# comment only\n; semicolon comment\n\n");
+      expect(npmrcProblems(tmpRoot)).toEqual([]);
+    });
+  });
+});

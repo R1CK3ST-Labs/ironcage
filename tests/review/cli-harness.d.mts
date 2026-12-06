@@ -4,23 +4,114 @@ export interface CliResult {
   readonly stderr: string;
 }
 
+export type HarnessMode = "plain" | "harden-probe" | "singleton-probe";
+
+export type AllowedCliEntry = "scripts/ironcage.mjs" | "scripts/ironcage-cli.mjs";
+
 export interface CliOptions {
   readonly cwd?: string;
   readonly env?: Readonly<Record<string, string>>;
+  readonly mode?: HarnessMode;
 }
 
 export function withTempDir<T>(fn: (dir: string) => T): T;
 
 export function withTempDirAsync<T>(fn: (dir: string) => Promise<T>): Promise<T>;
 
-export function runIroncage(args: readonly string[], options?: CliOptions): CliResult;
+export function runIroncage(
+  args: readonly string[],
+  options?: CliOptions | Readonly<Record<string, unknown>>,
+): CliResult;
+
+export function runCliEntry(
+  scriptPath: AllowedCliEntry | string,
+  args?: readonly string[],
+  options?: CliOptions | Readonly<Record<string, unknown>>,
+): CliResult;
 
 export function readRepoText(relPath: string): string;
 
 export function readText(filePath: string): string;
 
+export function isAllowedHarnessWritePath(filePath: string): boolean;
+
 export function writeText(filePath: string, content: string): void;
 
 export function fileExists(filePath: string): boolean;
 
+export interface HostNodeRuntime {
+  readonly execPath: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+}
+
+export function hostNodeRuntime(): HostNodeRuntime;
+
+export function withSyntheticHostSecret<T>(
+  key: string,
+  value: string,
+  fn: () => Promise<T>,
+): Promise<T>;
+
+export function omitSecretExecLayer<T extends object>(ctx: T): T;
+
 export function listChecklistYaml(targetRoot?: string): readonly string[];
+
+export function probeBootstrapHardenFailClosed(): CliResult;
+
+export function probePackedHardenExport(): {
+  readonly status: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly packedTgz: string;
+};
+
+export function captureConsoleDefaultCalls<T>(
+  consoleServiceRef: unknown,
+  fn: () => Promise<T>,
+): Promise<{
+  readonly result: T;
+  readonly calls: readonly string[];
+}>;
+
+export function captureLoggerDefaultCalls<T>(
+  currentLoggersRef: unknown,
+  customLogger: unknown,
+  fn: () => Promise<T>,
+): Promise<T>;
+
+export function withDefaultConfigProvider<T>(
+  configProviderRef: unknown,
+  provider: unknown,
+  fn: () => Promise<T>,
+): Promise<T>;
+
+export function registerHardenProbe(config: {
+  readonly preBootstrapWeakMapProtoFrozen: boolean;
+  readonly mutators: ReadonlyArray<readonly [string, () => void]>;
+  readonly inspectStatus: () => {
+    readonly weakMapProtoFrozen: boolean;
+    readonly prepareStackTraceWritable: boolean;
+    readonly prepareStackTraceConfigurable: boolean;
+    readonly frozenStatus: Readonly<Record<string, boolean>>;
+  };
+}): void;
+
+export function createSyntheticCredentialHelper(
+  dir: string,
+  secretValue: string,
+): {
+  readonly helperPath: string;
+  readonly envOutPath: string;
+};
+
+export interface PatchAttemptResult {
+  readonly threw: boolean;
+  readonly errorName: string | null;
+  readonly message: string | null;
+}
+
+export function attemptPatch(fn: () => void): PatchAttemptResult;
+
+export function registerAsyncHardenProbe(runFn: () => Promise<unknown>): void;
+
+export function registerDistEvalPreload(): void;

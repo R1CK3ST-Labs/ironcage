@@ -77,10 +77,13 @@ describe("validateDecisionRequest multimodal and format rules", () => {
     expect(Object.isFrozen(valid.questions)).toBe(true);
     expect(valid.questions["injected"]).toBeUndefined();
 
-    const forbiddenKeyQuestions: Record<string, DecisionQuestion> = {};
-    forbiddenKeyQuestions["constructor"] = { type: "noul", instructions: "ok?" };
-    const forbiddenCriteria: Record<string, string> = { ok: "good" };
-    forbiddenCriteria["constructor"] = "bad";
+    const forbiddenKeyQuestions: Record<string, DecisionQuestion> = Object.fromEntries([
+      ["constructor", { type: "noul", instructions: "ok?" }],
+    ]);
+    const forbiddenCriteria: Record<string, string> = Object.fromEntries([
+      ["ok", "good"],
+      ["constructor", "bad"],
+    ]);
     const baseImagePart: DecisionInputPart = {
       type: "image",
       uri: "https://example.com/a.png",
@@ -162,6 +165,18 @@ describe("validateDecisionRequest multimodal and format rules", () => {
       },
       {
         input: [{ type: "image", uri: "https://router.home.arpa/a.png", mime_type: "image/png" }],
+        questions: { ok: { type: "noul", instructions: "ok?" } },
+      },
+      {
+        input: [{ type: "image", uri: "https://192.0.2.1/a.png", mime_type: "image/png" }],
+        questions: { ok: { type: "noul", instructions: "ok?" } },
+      },
+      {
+        input: [{ type: "image", uri: "https://198.51.100.1/a.png", mime_type: "image/png" }],
+        questions: { ok: { type: "noul", instructions: "ok?" } },
+      },
+      {
+        input: [{ type: "image", uri: "https://203.0.113.1/a.png", mime_type: "image/png" }],
         questions: { ok: { type: "noul", instructions: "ok?" } },
       },
       {

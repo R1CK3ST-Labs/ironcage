@@ -21,7 +21,7 @@ import {
   SecretExecError,
 } from "../../src/capabilities/secret-exec.js";
 import { AuditLog, Clock, makeMemoryAuditLog } from "../../src/security/audit.js";
-import { ClassifiedToken, redactSealedText } from "../../src/security/pii.js";
+import { ClassifiedToken } from "../../src/security/pii.js";
 import { REDACTED_TOKEN } from "../../src/security/redact.js";
 
 const sampleCredential = "ironcage-review-test-key";
@@ -142,13 +142,9 @@ describe("capabilities/llm-http redaction and custom auth", () => {
     expect(details.includes(encoded64)).toBe(false);
   });
 
-  it("redacts a sealed value when declassify fails before the request", async () => {
+  it("returns a fixed tagged refusal message without revealing the token when declassify fails", async () => {
     const echoed = "ironcage-plus+slash/pad=end";
     const sealed = ClassifiedToken.parse(echoed);
-    const hex = Buffer.from(echoed, "utf8").toString("hex");
-    const redacted = redactSealedText(sealed, `see ${echoed} ${hex}`);
-    expect(redacted.includes(echoed)).toBe(false);
-    expect(redacted.includes(hex)).toBe(false);
 
     const audit = makeMemoryAuditLog();
     const layer = Layer.mergeAll(
@@ -163,7 +159,7 @@ describe("capabilities/llm-http redaction and custom auth", () => {
     );
     const details = failureDetails(exit);
     expect(details.includes(echoed)).toBe(false);
-    expect(details.includes("classified value")).toBe(true);
+    expect(details).toBe("credential declassification refused (AuditError)");
     expect(await Effect.runPromise(audit.read())).toHaveLength(0);
   });
 
@@ -232,11 +228,15 @@ describe("capabilities/llm-http redaction and custom auth", () => {
           executeHttps(
             {
               method: "POST",
-              url: "https://192.0.2.1/v1beta/decisions",
+              url: "https://api.example.com/v1beta/decisions",
               headers: { "content-type": "application/json" },
               body: "{}",
             },
-            { timeoutMs: 5_000, maxResponseBytes: 1024 },
+            {
+              timeoutMs: 5_000,
+              maxResponseBytes: 1024,
+              lookup: () => new Promise(() => undefined),
+            },
           ),
         );
         yield* Fiber.interrupt(fiber);
@@ -244,6 +244,72 @@ describe("capabilities/llm-http redaction and custom auth", () => {
       }),
     );
     expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+  });
+
+  it("blocks internal literals, documentation CIDRs, and private DNS answers in executeHttps", async () => {
+    let lookupCalled = 0;
+    for (const blockedUrl of [
+      "https://[::ffff:127.0.0.1]/v1",
+      "https://0.0.0.0/v1",
+      "https://localhost./v1",
+      "https://[fd00::1]/v1",
+      "https://192.0.2.1/v1",
+      "https://198.51.100.1/v1",
+      "https://203.0.113.1/v1",
+    ]) {
+      const exit = await Effect.runPromiseExit(
+        executeHttps(
+          {
+            method: "POST",
+            url: blockedUrl,
+            headers: { "content-type": "application/json" },
+            body: "{}",
+          },
+          {
+            lookup: () => {
+              lookupCalled += 1;
+              return Promise.resolve([{ address: "93.184.216.34", family: 4 }]);
+            },
+          },
+        ),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(failureDetails(exit)).toContain("public host");
+    }
+    expect(lookupCalled).toBe(0);
+
+    for (const [host, resolved] of [
+      ["127.0.0.1.nip.io", [{ address: "127.0.0.1", family: 4 }] as const],
+      ["localtest.me", [{ address: "0.0.0.0", family: 4 }] as const],
+      ["169.254.169.254.sslip.io", [{ address: "169.254.169.254", family: 4 }] as const],
+      ["cgnat.example.com", [{ address: "100.64.0.10", family: 4 }] as const],
+      ["doc1.example.com", [{ address: "192.0.2.5", family: 4 }] as const],
+      ["doc2.example.com", [{ address: "198.51.100.5", family: 4 }] as const],
+      ["doc3.example.com", [{ address: "203.0.113.5", family: 4 }] as const],
+      ["mapped.example.com", [{ address: "::ffff:127.0.0.1", family: 6 }] as const],
+      ["ula.example.com", [{ address: "fd12:3456::1", family: 6 }] as const],
+      [
+        "mixed.example.com",
+        [
+          { address: "93.184.216.34", family: 4 },
+          { address: "10.0.0.5", family: 4 },
+        ] as const,
+      ],
+    ] as const) {
+      const exit = await Effect.runPromiseExit(
+        executeHttps(
+          {
+            method: "POST",
+            url: `https://${host}/v1`,
+            headers: { "content-type": "application/json" },
+            body: "{}",
+          },
+          { lookup: () => Promise.resolve(resolved) },
+        ),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(failureDetails(exit)).toContain("non-public address");
+    }
   });
 });
 

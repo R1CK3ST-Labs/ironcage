@@ -128,6 +128,15 @@ describe("decision endpoint resolution", () => {
       "https://proxy.example.com/v1beta#frag",
       "https://proxy.example.com/v1beta#",
       "https://proxy.example.com/v1beta\r\nX-Injected: 1",
+      "https://127.0.0.1/v1",
+      "https://169.254.169.254/v1",
+      "https://metadata.google.internal/v1",
+      "https://[::1]/v1",
+      "https://0.0.0.0/v1",
+      "https://192.0.2.1/v1",
+      "https://198.51.100.1/v1",
+      "https://203.0.113.1/v1",
+      "https://localhost/v1",
       "not-a-url",
     ]) {
       const exit = await Effect.runPromiseExit(resolveDecisionEndpoint(badUrl));

@@ -1,47 +1,101 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const ironcageScript = path.join(repoRoot, "scripts", "ironcage.mjs");
+const CODEGEN_FLAG = "--disallow-code-generation-from-strings";
+const ALLOWED_CLI_SCRIPTS = new Map([
+  ["scripts/ironcage.mjs", path.join(repoRoot, "scripts", "ironcage.mjs")],
+  ["scripts/ironcage-cli.mjs", path.join(repoRoot, "scripts", "ironcage-cli.mjs")],
+]);
+const LOCKED_HARDEN_PRELOAD = path.join(repoRoot, "tests", "fence", "harden-preload.mjs");
+const LOCKED_SINGLETON_PROBE = path.join(repoRoot, "tests", "fence", "singleton-hostile-probe.mjs");
 
 const cleanEnv = (overrides) => {
   const base = { ...process.env };
   for (const key of Object.keys(base)) {
-    if (key.startsWith("IRONCAGE_")) {
+    if (key.startsWith("IRONCAGE_") || key === "NODE_OPTIONS") {
       delete base[key];
     }
+  }
+  if (overrides !== null && typeof overrides === "object" && "NODE_OPTIONS" in overrides) {
+    throw new Error("cli-harness forbids setting NODE_OPTIONS in child env");
   }
   return { ...base, ...overrides };
 };
 
+const activeTempDirs = new Set();
+
+const normalizePathForCheck = (target) => {
+  const resolved = path.resolve(target);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+};
+
+const isInsideDir = (target, base) => {
+  const rel = path.relative(normalizePathForCheck(base), normalizePathForCheck(target));
+  return !rel.startsWith("..") && !path.isAbsolute(rel) && rel.length > 0;
+};
+
+const isInsideOrEqualDir = (target, base) => {
+  const rel = path.relative(normalizePathForCheck(base), normalizePathForCheck(target));
+  return !rel.startsWith("..") && !path.isAbsolute(rel);
+};
+
 export const withTempDir = (fn) => {
   const dir = mkdtempSync(path.join(tmpdir(), "ironcage-cli-"));
+  const normalized = normalizePathForCheck(dir);
+  activeTempDirs.add(normalized);
   try {
     return fn(dir);
   } finally {
+    activeTempDirs.delete(normalized);
     rmSync(dir, { recursive: true, force: true });
   }
 };
 
 export const withTempDirAsync = async (fn) => {
   const dir = mkdtempSync(path.join(tmpdir(), "ironcage-cli-"));
+  const normalized = normalizePathForCheck(dir);
+  activeTempDirs.add(normalized);
   try {
     return await fn(dir);
   } finally {
+    activeTempDirs.delete(normalized);
     rmSync(dir, { recursive: true, force: true });
   }
 };
 
-export const runIroncage = (args, options = {}) => {
-  const result = spawnSync(process.execPath, [ironcageScript, ...args], {
-    cwd: options.cwd ?? repoRoot,
-    env: cleanEnv(options.env ?? {}),
-    encoding: "utf8",
-    shell: false,
-  });
+export const runCliEntry = (scriptRel, args = [], options = {}) => {
+  if (options !== null && typeof options === "object" && "nodeArgs" in options) {
+    throw new Error("cli-harness forbids arbitrary nodeArgs; pass a named mode instead");
+  }
+  const resolvedScript = ALLOWED_CLI_SCRIPTS.get(scriptRel);
+  if (resolvedScript === undefined) {
+    throw new Error(`cli-harness refuses script outside allowlist: ${String(scriptRel)}`);
+  }
+  const mode = options.mode ?? "plain";
+  if (mode !== "plain" && mode !== "harden-probe" && mode !== "singleton-probe") {
+    throw new Error(`cli-harness refuses unknown mode: ${String(mode)}`);
+  }
+  const modeArgs =
+    mode === "harden-probe"
+      ? ["--import", pathToFileURL(LOCKED_HARDEN_PRELOAD).href]
+      : mode === "singleton-probe"
+        ? ["--import", pathToFileURL(LOCKED_SINGLETON_PROBE).href]
+        : [];
+  const result = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, ...modeArgs, resolvedScript, ...args],
+    {
+      cwd: options.cwd ?? repoRoot,
+      env: cleanEnv(options.env ?? {}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
   return {
     status: result.status ?? 1,
     stdout: result.stdout ?? "",
@@ -49,20 +103,526 @@ export const runIroncage = (args, options = {}) => {
   };
 };
 
+export const runIroncage = (args, options = {}) =>
+  runCliEntry("scripts/ironcage.mjs", args, options);
+
+const TEMP_OUT_ENV = "IRONCAGE_HARDEN_PROBE_OUT";
+const DIST_EVAL_DIR_ENV = "IRONCAGE_DIST_EVAL_DIR";
+
+const resolveTmpOutPath = (rawPath) => {
+  if (typeof rawPath !== "string" || rawPath.length === 0) {
+    return null;
+  }
+  const resolved = path.resolve(rawPath);
+  if (!isInsideDir(resolved, tmpdir()) || isInsideOrEqualDir(resolved, repoRoot)) {
+    throw new Error(`harden probe output path must be inside OS tmpdir outside repo: ${rawPath}`);
+  }
+  return resolved;
+};
+
+const resolveTmpDirPath = (rawPath) => {
+  if (typeof rawPath !== "string" || rawPath.length === 0) {
+    return null;
+  }
+  const resolved = path.resolve(rawPath);
+  if (!isInsideDir(resolved, tmpdir()) || isInsideOrEqualDir(resolved, repoRoot)) {
+    throw new Error(`dist eval probe dir must be inside OS tmpdir outside repo: ${rawPath}`);
+  }
+  return resolved;
+};
+
+const writePreloadOutText = (filePath, content) => {
+  const resolved = path.resolve(filePath);
+  if (!isInsideDir(resolved, tmpdir()) || isInsideOrEqualDir(resolved, repoRoot)) {
+    throw new Error(`preload output refuses path outside tmpdir/repo boundary: ${filePath}`);
+  }
+  mkdirSync(path.dirname(resolved), { recursive: true });
+  writeFileSync(resolved, content, "utf8");
+};
+
+const isEvalBlockedInProcess = () => {
+  const fnProto = Object.getPrototypeOf(() => 0);
+  const ctorDesc = Object.getOwnPropertyDescriptor(fnProto, "const" + "ructor");
+  if (typeof ctorDesc?.value !== "function") {
+    return false;
+  }
+  try {
+    ctorDesc.value("return 1");
+    return false;
+  } catch (error) {
+    return error instanceof EvalError;
+  }
+};
+
+export const registerDistEvalPreload = () => {
+  const outDir = resolveTmpDirPath(process.env[DIST_EVAL_DIR_ENV]);
+  if (outDir === null) {
+    return;
+  }
+  const isReexecChild = process.env.IRONCAGE_CODEGEN_REEXEC === "1";
+  const hasCodegenFlag = process.execArgv.includes(CODEGEN_FLAG);
+  const evalBlockedAtStart = isEvalBlockedInProcess();
+  const distPrefixUrl = `${pathToFileURL(path.join(repoRoot, "dist")).href}/`;
+  const normalizedDistPrefix =
+    process.platform === "win32" ? distPrefixUrl.toLowerCase() : distPrefixUrl;
+  const distModules = [];
+  registerHooks({
+    load(url, context, nextLoad) {
+      const checkUrl = process.platform === "win32" ? url.toLowerCase() : url;
+      if (checkUrl.startsWith(normalizedDistPrefix)) {
+        distModules.push({ url, evalBlocked: isEvalBlockedInProcess() });
+      }
+      return nextLoad(url, context);
+    },
+  });
+  let written = false;
+  const flush = (code) => {
+    if (written) {
+      return;
+    }
+    written = true;
+    writePreloadOutText(
+      path.join(outDir, `proc-${process.pid}.json`),
+      `${JSON.stringify(
+        {
+          pid: process.pid,
+          ppid: process.ppid,
+          isReexecChild,
+          hasCodegenFlag,
+          evalBlockedAtStart,
+          evalBlockedAtExit: isEvalBlockedInProcess(),
+          exitCode: typeof code === "number" ? code : (process.exitCode ?? null),
+          distLoadCount: distModules.length,
+          distModules,
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+  };
+  process.once("exit", flush);
+};
+
+export const registerHardenProbe = ({
+  preBootstrapWeakMapProtoFrozen,
+  mutators,
+  inspectStatus,
+}) => {
+  const outPath = resolveTmpOutPath(process.env[TEMP_OUT_ENV]);
+  if (outPath === null) {
+    return;
+  }
+  let flushed = false;
+  const flush = () => {
+    if (flushed) {
+      return;
+    }
+    flushed = true;
+    const writes = {};
+    for (const [label, fn] of mutators) {
+      try {
+        fn();
+        writes[label] = { threw: false, errorName: null, message: null };
+      } catch (error) {
+        writes[label] = {
+          threw: true,
+          errorName: error instanceof Error ? error.name : typeof error,
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
+    }
+    const status = inspectStatus();
+      const report = {
+      preBootstrapWeakMapProtoFrozen,
+      postBootstrapWeakMapProtoFrozen: status.weakMapProtoFrozen,
+      prepareStackTraceWritable: status.prepareStackTraceWritable,
+      prepareStackTraceConfigurable: status.prepareStackTraceConfigurable,
+      writes,
+      frozenStatus: status.frozenStatus,
+    };
+    writePreloadOutText(outPath, `${JSON.stringify(report, null, 2)}\n`);
+  };
+  process.once("beforeExit", flush);
+  process.once("exit", flush);
+};
+
+export const attemptPatch = (fn) => {
+  try {
+    fn();
+    return { threw: false, errorName: null, message: null };
+  } catch (error) {
+    return {
+      threw: true,
+      errorName: error instanceof Error ? error.name : typeof error,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+};
+
+export const registerAsyncHardenProbe = (runFn) => {
+  const outPath = resolveTmpOutPath(process.env[TEMP_OUT_ENV]);
+  if (outPath === null) {
+    return;
+  }
+  let started = false;
+  process.on("beforeExit", async () => {
+    if (started) {
+      return;
+    }
+    started = true;
+    try {
+      const report = await runFn();
+      writePreloadOutText(outPath, `${JSON.stringify(report, null, 2)}\n`);
+    } catch (error) {
+      process.exitCode = 1;
+      const msg = error instanceof Error ? error.message : String(error);
+      writePreloadOutText(outPath, `${JSON.stringify({ probeError: msg }, null, 2)}\n`);
+    }
+  });
+};
+
+export const captureConsoleDefaultCalls = async (consoleServiceRef, fn) => {
+  const calls = [];
+  const saved = consoleServiceRef.defaultValue;
+  const record = (...args) => {
+    calls.push(args.map((a) => String(a)).join(" "));
+  };
+  const noop = () => {};
+  consoleServiceRef.defaultValue = () => ({
+    assert: noop,
+    clear: noop,
+    count: noop,
+    countReset: noop,
+    debug: record,
+    dir: noop,
+    dirxml: noop,
+    error: record,
+    group: noop,
+    groupCollapsed: noop,
+    groupEnd: noop,
+    info: record,
+    log: record,
+    table: noop,
+    time: noop,
+    timeEnd: noop,
+    timeLog: noop,
+    trace: noop,
+    warn: record,
+  });
+  try {
+    const result = await fn();
+    return { result, calls };
+  } finally {
+    consoleServiceRef.defaultValue = saved;
+  }
+};
+
+export const captureLoggerDefaultCalls = async (currentLoggersRef, customLogger, fn) => {
+  const saved = currentLoggersRef.defaultValue;
+  currentLoggersRef.defaultValue = () => new Set([customLogger]);
+  try {
+    return await fn();
+  } finally {
+    currentLoggersRef.defaultValue = saved;
+  }
+};
+
+export const withDefaultConfigProvider = async (configProviderRef, provider, fn) => {
+  const saved = configProviderRef.defaultValue;
+  configProviderRef.defaultValue = () => provider;
+  try {
+    return await fn();
+  } finally {
+    configProviderRef.defaultValue = saved;
+  }
+};
+
 export const readRepoText = (relPath) =>
   readFileSync(path.join(repoRoot, relPath), "utf8");
 
 export const readText = (filePath) => readFileSync(filePath, "utf8");
 
+export const isAllowedHarnessWritePath = (filePath) => {
+  if (typeof filePath !== "string" || filePath.length === 0) {
+    return false;
+  }
+  const resolved = path.resolve(filePath);
+  if (isInsideOrEqualDir(resolved, repoRoot)) {
+    return false;
+  }
+  if (!isInsideDir(resolved, tmpdir())) {
+    return false;
+  }
+  for (const activeDir of activeTempDirs) {
+    if (isInsideDir(resolved, activeDir)) {
+      return true;
+    }
+  }
+  return false;
+};
+
 export const writeText = (filePath, content) => {
+  if (!isAllowedHarnessWritePath(filePath)) {
+    throw new Error(`writeText refuses path outside active harness temp dirs: ${filePath}`);
+  }
   mkdirSync(path.dirname(filePath), { recursive: true });
   writeFileSync(filePath, content, "utf8");
 };
 
 export const fileExists = (filePath) => existsSync(filePath);
 
+export const hostNodeRuntime = () => ({
+  execPath: process.execPath,
+  env: {
+    ...(process.env.PATH !== undefined ? { PATH: process.env.PATH } : {}),
+    ...(process.env.Path !== undefined ? { Path: process.env.Path } : {}),
+    ...(process.env.SystemRoot !== undefined ? { SystemRoot: process.env.SystemRoot } : {}),
+  },
+});
+
+export const withSyntheticHostSecret = async (key, value, fn) => {
+  const hadKey = Object.prototype.hasOwnProperty.call(process.env, key);
+  const previous = process.env[key];
+  process.env[key] = value;
+  try {
+    return await fn();
+  } finally {
+    if (hadKey) {
+      process.env[key] = previous;
+    } else {
+      delete process.env[key];
+    }
+  }
+};
+
+export const omitSecretExecLayer = (ctx) => {
+  const copy = { ...ctx };
+  delete copy.secretExecLayer;
+  return copy;
+};
+
 export const listChecklistYaml = (targetRoot = repoRoot) =>
   readdirSync(path.join(targetRoot, "checklist"), { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(".yaml"))
     .map((entry) => entry.name)
     .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+
+const HELPER_REQUIRED_VARS = [
+  "SSH_AUTH_SOCK",
+  "GNUPGHOME",
+  "GPG_AGENT_INFO",
+  "PASSWORD_STORE_DIR",
+  "XDG_CONFIG_HOME",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+];
+
+export const createSyntheticCredentialHelper = (dir, secretValue) => {
+  if (!isInsideDir(dir, tmpdir()) || isInsideOrEqualDir(dir, repoRoot)) {
+    throw new Error(`cli-harness refuses temp path outside tmpdir/repo boundary: ${dir}`);
+  }
+  const envOutPath = path.join(dir, "helper-env.txt");
+  if (process.platform === "win32") {
+    const csPath = path.join(dir, "synthetic-helper.cs");
+    const exePath = path.join(dir, "synthetic-helper.exe");
+    const cscPath = "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe";
+    const requiredList = HELPER_REQUIRED_VARS.map((k) => `"${k}"`).join(", ");
+    const safeSecret = JSON.stringify(secretValue);
+    const csSource = [
+      "using System;",
+      "using System.Collections;",
+      "using System.Collections.Generic;",
+      "using System.IO;",
+      "public static class Program {",
+      "  public static int Main() {",
+      "    var env = Environment.GetEnvironmentVariables();",
+      "    var lines = new List<string>();",
+      "    foreach (DictionaryEntry de in env) {",
+      '      lines.Add(de.Key + "=" + de.Value);',
+      "    }",
+      "    lines.Sort(StringComparer.Ordinal);",
+      '    var outPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "helper-env.txt");',
+      '    File.WriteAllLines(outPath, lines.ToArray());',
+      `    string[] req = new string[] { ${requiredList} };`,
+      "    foreach (var key in req) {",
+      "      var val = Environment.GetEnvironmentVariable(key);",
+      "      if (string.IsNullOrEmpty(val)) { return 1; }",
+      "    }",
+      `    Console.Write("secret=" + ${safeSecret} + "\\n");`,
+      "    return 0;",
+      "  }",
+      "}",
+    ].join("\n");
+    writeFileSync(csPath, csSource, "utf8");
+    const compiled = spawnSync(
+      cscPath,
+      ["/nologo", "/target:exe", `/out:${exePath}`, csPath],
+      { encoding: "utf8", shell: false, windowsHide: true },
+    );
+    if (compiled.status !== 0) {
+      throw new Error(`csc.exe compile failed (${String(compiled.status)}): ${compiled.stderr} ${compiled.stdout}`);
+    }
+    return { helperPath: exePath, envOutPath };
+  }
+  const helperPath = path.join(dir, "synthetic-helper.mjs");
+  const scriptSource = [
+    "#!/usr/bin/env node",
+    'import { writeFileSync } from "node:fs";',
+    'import path from "node:path";',
+    'import { fileURLToPath } from "node:url";',
+    `const req = ${JSON.stringify(HELPER_REQUIRED_VARS)};`,
+    'const outPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "helper-env.txt");',
+    'const lines = Object.keys(process.env).sort().map((k) => `${k}=${process.env[k] ?? ""}`);',
+    'writeFileSync(outPath, `${lines.join("\\n")}\\n`, "utf8");',
+    "const ok = req.every((k) => typeof process.env[k] === \"string\" && process.env[k].length > 0);",
+    "if (!ok) { process.exit(1); }",
+    `process.stdout.write("secret=" + ${JSON.stringify(secretValue)} + "\\n");`,
+  ].join("\n");
+  writeFileSync(helperPath, scriptSource, "utf8");
+  chmodSync(helperPath, 0o700);
+  return { helperPath, envOutPath };
+};
+const resolveNpmCliJs = () => {
+  const envExec = process.env.npm_execpath;
+  if (typeof envExec === "string" && /\.(?:m?js|cjs)$/i.test(envExec) && existsSync(envExec)) {
+    return envExec;
+  }
+  const winCandidate = path.join(
+    path.dirname(process.execPath),
+    "node_modules",
+    "npm",
+    "bin",
+    "npm-cli.js",
+  );
+  if (existsSync(winCandidate)) {
+    return winCandidate;
+  }
+  const unixCandidate = path.resolve(
+    path.dirname(process.execPath),
+    "..",
+    "lib",
+    "node_modules",
+    "npm",
+    "bin",
+    "npm-cli.js",
+  );
+  if (existsSync(unixCandidate)) {
+    return unixCandidate;
+  }
+  return null;
+};
+
+export const probeBootstrapHardenFailClosed = () => {
+  const bootstrapHardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "bootstrap-harden.mjs"),
+  ).href;
+  const script = [
+    `import { runBootstrapHarden } from ${JSON.stringify(bootstrapHardenUrl)};`,
+    "const stderrChunks = [];",
+    "let exitCode = null;",
+    "runBootstrapHarden({",
+    '  hardenFn: () => ({ frozen: [], skipped: [], failed: [{ label: "Object.prototype", error: "TypeError: simulated freeze failure" }] }),',
+    "  proc: {",
+    "    stderr: { write: (chunk) => stderrChunks.push(String(chunk)) },",
+    "    exit: (code) => { exitCode = code; },",
+    "  },",
+    "});",
+    "console.log(JSON.stringify({ exitCode, stderr: stderrChunks.join('') }));",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};
+
+export const probePackedHardenExport = () =>
+  withTempDir((dir) => {
+    const packDir = path.join(dir, "pack");
+    const consumerDir = path.join(dir, "consumer");
+    const installDir = path.join(consumerDir, "node_modules", "ironcage");
+    mkdirSync(packDir, { recursive: true });
+    mkdirSync(installDir, { recursive: true });
+
+    const npmCli = resolveNpmCliJs();
+    if (npmCli === null) {
+      throw new Error("unable to locate npm-cli.js for npm pack test");
+    }
+    const packRes = spawnSync(
+      process.execPath,
+      [npmCli, "pack", "--ignore-scripts", "--pack-destination", packDir, "--json"],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    if ((packRes.status ?? 1) !== 0) {
+      throw new Error(`npm pack failed (${String(packRes.status)}): ${packRes.stderr}`);
+    }
+    const tgzName = readdirSync(packDir).find((name) => name.endsWith(".tgz"));
+    if (tgzName === undefined) {
+      throw new Error("npm pack produced no .tgz tarball");
+    }
+    const tgzPath = path.join(packDir, tgzName);
+    const untarRes = spawnSync(
+      "tar",
+      ["-xzf", tgzPath, "-C", installDir, "--strip-components=1"],
+      {
+        cwd: dir,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    if ((untarRes.status ?? 1) !== 0) {
+      throw new Error(`tar extract failed (${String(untarRes.status)}): ${untarRes.stderr}`);
+    }
+
+    writeFileSync(
+      path.join(consumerDir, "package.json"),
+      JSON.stringify({ name: "ironcage-harden-consumer", private: true, type: "module" }),
+      "utf8",
+    );
+    const consumerScript = path.join(consumerDir, "check-harden.mjs");
+    writeFileSync(
+      consumerScript,
+      [
+        'import { hardenIntrinsics } from "ironcage/harden";',
+        "const report = hardenIntrinsics();",
+        "console.log(JSON.stringify({",
+        "  fn: typeof hardenIntrinsics,",
+        "  weakMapFrozen: Object.isFrozen(WeakMap.prototype),",
+        "  frozenCount: report.frozen.length,",
+        "  failedCount: report.failed.length,",
+        "}));",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const runRes = spawnSync(process.execPath, [CODEGEN_FLAG, consumerScript], {
+      cwd: consumerDir,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    });
+    return {
+      status: runRes.status ?? 1,
+      stdout: runRes.stdout ?? "",
+      stderr: runRes.stderr ?? "",
+      packedTgz: tgzName,
+    };
+  });

@@ -7,22 +7,45 @@ The Ironcage fence is the ESLint configuration in `eslint.config.mjs`, fed by th
 `scripts/verify-fence.mjs` does two checks:
 
 1. **Checksum.** SHA-256 of these files must match `fence.lock.json`:
-   - `eslint.config.mjs`
-   - `scripts/fence-policy.mjs`
-   - `scripts/fence-invariants.mjs`
-   - `scripts/verify-fence.mjs`
    - `.github/CODEOWNERS`
    - `.github/workflows/ci.yml`
    - `.github/workflows/review.yml`
+   - `.gitleaks.toml`
+   - `.npmrc`
+   - `eslint.config.mjs`
+   - `package.json`
+   - `package-lock.json`
+   - `scripts/bootstrap-codegen.mjs`
+   - `scripts/bootstrap-harden.mjs`
+   - `scripts/cli-gate.mjs`
+   - `scripts/cli-init.mjs`
+   - `scripts/cli-review.mjs`
+   - `scripts/cli-runtime.mjs`
+   - `scripts/eslint-worker.mjs`
+   - `scripts/fence-invariants.mjs`
+   - `scripts/fence-policy.mjs`
+   - `scripts/harden-intrinsics.mjs`
+   - `scripts/ironcage-cli-main.mjs`
+   - `scripts/ironcage-cli.mjs`
    - `scripts/ironcage.mjs`
    - `scripts/load-checklist.mjs`
-2. **Loaded config.** ESLint is asked for the config it would apply to representative paths. The check fails unless those configs still ban the host modules, globals, and syntax selectors in `scripts/fence-policy.mjs`, keep `noInlineConfig` on, and keep `console` legal only in `src/capabilities/logger.ts`.
+   - `scripts/verify-fence.mjs`
+   - `src/security/pii.ts`
+   - `src/shared/type-guards.ts`
+   - `tests/fence/dist-eval-preload.mjs`
+   - `tests/fence/harden-preload.mjs`
+   - `tests/fence/singleton-hostile-probe.mjs`
+   - `tests/review/cli-harness.mjs`
+   - `tsconfig.build.json`
+   - `tsconfig.json`
+   - `vitest.config.mjs`
+2. **Loaded config, codegen, containment, and `.npmrc` invariants.** ESLint is asked for the config it would apply to representative paths. The check fails unless those configs still ban the host modules, globals, built-in/prototype mutations, imported-member/Context-service mutations (`fence/no-imported-member-mutation`), symbol-resolved Effect escapes (`Effect.log*`/`Effect.run*`/`*Unsafe`), and AST-only computed keys (`scripts/fence-policy.mjs`), keep `noInlineConfig` on, and keep `console` legal only in `src/capabilities/logger.ts`. `codegenFlagProblems` parses `package.json` (scripts and `files`), `.github/workflows/review.yml` (non-comment `run:` steps invoking `scripts/ironcage.mjs` without `scripts/ironcage-cli.mjs`, `scripts/ironcage-cli-main.mjs`, or negated codegen flags), `vitest.config.mjs` (AST `test.execArgv`), `scripts/ironcage.mjs`/`scripts/ironcage-cli.mjs` (static imports limited to `./bootstrap-codegen.mjs` and `./bootstrap-harden.mjs`, gating `await import("./ironcage-cli-main.mjs")` on `!isReexecChildRunning`), and `scripts/bootstrap-codegen.mjs` (`spawn` with `shell: false`, `IRONCAGE_CODEGEN_REEXEC` loop guard, and behavioral `EvalError` check); `bootstrap-harden.mjs` fails closed on freeze failures and `harden-intrinsics.mjs` shares `EXPLICIT_INTRINSIC_NAMES` with `scripts/fence-policy.mjs` (verified in `fenceProblems`) while taming and freezing `Error.prototype` plus hidden iterator/generator/async-function prototypes. `scriptsContainmentProblems` AST-parses `scripts/*.mjs` to ensure only `scripts/cli-runtime.mjs` may reference `Effect.run*`. `npmrcProblems` enforces a strictly comment-only `.npmrc` (rejecting any non-blank, non-`#`/`;` line including `node-options`, `ignore-scripts`, `userconfig`, `globalconfig`, `prefix`, `script-shell`, `registry`, or any active `key=value` setting). In addition, `src/` may contain only `.ts` and `.tsx` source files (no `.d.ts`, JavaScript, `TSImportEqualsDeclaration`, or symlinked entries), and ambient `declare` and TypeScript overload statements are banned in `src/`.
 
 CI runs `npm run verify-fence` and does not pass `--update`. A green lock means the bytes on disk match the committed hashes and the loaded rules still contain the policy.
 
 ## Inline disables do not apply
 
-Every linted file sets `linterOptions.noInlineConfig: true`. A comment that would normally disable a rule is ignored, and `no-warning-comments` reports the comment itself. `reportUnusedDisableDirectives` is an error. The same config lints `eslint.config.mjs` and `scripts/**/*.mjs` for `eval`, dynamic `import()`, and `console`.
+Every linted file sets `linterOptions.noInlineConfig: true`. A comment that would normally disable a rule is ignored, and `no-warning-comments` reports the comment itself. `reportUnusedDisableDirectives` is an error. The same config lints `eslint.config.mjs` and `scripts/**/*.mjs` for `eval`, dynamic `import()`, and `console` (with a narrow override on `scripts/ironcage.mjs` and `scripts/ironcage-cli.mjs` permitting only the literal `await import("./ironcage-cli-main.mjs")` gated by `codegenFlagProblems`).
 
 `src/security/pii.ts` is not exempt from the `__classifiedValue` ban. The plaintext is not stored on that property.
 
@@ -34,14 +57,14 @@ GitHub applies that file only after branch protection requires a review from cod
 
 ## Updating the lock
 
-After an intentional change to a locked file:
+When changing the fence config, policy, verifier, or dependency manifests (`package.json` and `package-lock.json` during dependency bumps or `npm audit fix`):
 
 ```bash
 node scripts/verify-fence.mjs --update
 node scripts/verify-fence.mjs
 ```
 
-The second command must print `fence lock ok`. Commit `fence.lock.json` with the change. Do not add an environment variable that skips the check.
+The second command must print `fence lock ok`. Commit the updated `fence.lock.json` in the same pull request and expect code-owner review (`@THE-R1CK3ST-RICK` in `.github/CODEOWNERS`). Do not add an environment variable that skips the check.
 
 ## What the lock does not do
 
