@@ -1748,24 +1748,30 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     }
   });
 
-  it("deletes RegExp legacy static accessors before freezing RegExp so matches cannot leak via RegExp.input or RegExp.$1 (R9-1)", () => {
+  it("deletes RegExp legacy static accessors before freezing RegExp so matches cannot leak via RegExp.input or RegExp.$1 (R9-1, R10-13)", () => {
     const res = probeRegExpLegacyStaticsRemoved();
     expect(res.status, res.stderr).toBe(0);
     const parsed = z
       .object({
+        ownPropertyNames: z.array(z.string()),
         input: z.string().nullable(),
+        lastMatch: z.string().nullable(),
+        leftContext: z.string().nullable(),
+        rightContext: z.string().nullable(),
         dollarOne: z.string().nullable(),
-        hasInputInRegExp: z.boolean(),
-        regexpLegacyStaticsRemoved: z.boolean(),
-        legacyStaticsFrozenFlag: z.boolean(),
+        dollarAmp: z.string().nullable(),
       })
       .parse(JSON.parse(res.stdout.trim()));
 
+    const allowedOwnProps = new Set(["length", "name", "prototype", "escape"]);
+    const unexpectedOwnProps = parsed.ownPropertyNames.filter((name) => !allowedOwnProps.has(name));
+    expect(unexpectedOwnProps).toEqual([]);
     expect(parsed.input).toBeNull();
+    expect(parsed.lastMatch).toBeNull();
+    expect(parsed.leftContext).toBeNull();
+    expect(parsed.rightContext).toBeNull();
     expect(parsed.dollarOne).toBeNull();
-    expect(parsed.hasInputInRegExp).toBe(false);
-    expect(parsed.regexpLegacyStaticsRemoved).toBe(true);
-    expect(parsed.legacyStaticsFrozenFlag).toBe(true);
+    expect(parsed.dollarAmp).toBeNull();
   }, 60_000);
 
   it("freezes lowercase web globals (crypto, crypto.subtle, performance, navigator) and rejects writes with TypeError (R9-4)", () => {

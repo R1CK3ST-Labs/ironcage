@@ -885,21 +885,18 @@ export const probeRegExpLegacyStaticsRemoved = () => {
   const bootstrapHardenUrl = pathToFileURL(
     path.join(repoRoot, "scripts", "bootstrap-harden.mjs"),
   ).href;
-  const hardenUrl = pathToFileURL(
-    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
-  ).href;
   const script = [
     `import ${JSON.stringify(bootstrapHardenUrl)};`,
-    `import { inspectIntrinsicFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
-    '/(secret-[0-9]+)/.exec("bearer secret-12345");',
-    "const status = inspectIntrinsicFreezeStatus();",
+    '/(secret)-([0-9]+)/.exec("pre secret-99 post");',
     "console.log(",
     "  JSON.stringify({",
+    "    ownPropertyNames: Object.getOwnPropertyNames(RegExp),",
     "    input: RegExp.input === undefined ? null : String(RegExp.input),",
+    "    lastMatch: RegExp.lastMatch === undefined ? null : String(RegExp.lastMatch),",
+    "    leftContext: RegExp.leftContext === undefined ? null : String(RegExp.leftContext),",
+    "    rightContext: RegExp.rightContext === undefined ? null : String(RegExp.rightContext),",
     "    dollarOne: RegExp.$1 === undefined ? null : String(RegExp.$1),",
-    '    hasInputInRegExp: "input" in RegExp,',
-    "    regexpLegacyStaticsRemoved: status.regexpLegacyStaticsRemoved,",
-    '    legacyStaticsFrozenFlag: status.frozenStatus["RegExp.legacyStaticsRemoved"] ?? false,',
+    '    dollarAmp: RegExp["$&"] === undefined ? null : String(RegExp["$&"]),',
     "  }),",
     ");",
   ].join("\n");
