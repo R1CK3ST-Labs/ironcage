@@ -30,8 +30,26 @@ export const CLI_CONTAINMENT_LAYER = Layer.mergeAll(
   Layer.succeed(Console.Console, silentConsole),
 );
 
+const DEFAULT_VALUE_CACHE_KEY = "~effect/Context/defaultValue";
+
 let containmentDepth = 0;
-let savedRootDefaults = null;
+let restoreRootDefaults = null;
+
+const saveAndOverrideRef = (ref, val) => {
+  const hadCached = Object.hasOwn(ref, DEFAULT_VALUE_CACHE_KEY);
+  const cachedValue = hadCached ? ref[DEFAULT_VALUE_CACHE_KEY] : undefined;
+  const defaultValue = ref.defaultValue;
+  ref.defaultValue = () => val;
+  ref[DEFAULT_VALUE_CACHE_KEY] = val;
+  return () => {
+    ref.defaultValue = defaultValue;
+    if (hadCached) {
+      ref[DEFAULT_VALUE_CACHE_KEY] = cachedValue;
+    } else {
+      delete ref[DEFAULT_VALUE_CACHE_KEY];
+    }
+  };
+};
 
 const withContainedRootDefaults = (effect) =>
   Effect.gen(function* () {
@@ -41,14 +59,14 @@ const withContainedRootDefaults = (effect) =>
     return yield* Effect.acquireUseRelease(
       Effect.sync(() => {
         if (containmentDepth === 0) {
-          savedRootDefaults = {
-            loggers: Logger.CurrentLoggers.defaultValue,
-            console: Console.Console.defaultValue,
-            config: ConfigProvider.ConfigProvider.defaultValue,
+          const restoreLoggers = saveAndOverrideRef(Logger.CurrentLoggers, loggers);
+          const restoreConsole = saveAndOverrideRef(Console.Console, con);
+          const restoreConfig = saveAndOverrideRef(ConfigProvider.ConfigProvider, cfg);
+          restoreRootDefaults = () => {
+            restoreLoggers();
+            restoreConsole();
+            restoreConfig();
           };
-          Logger.CurrentLoggers.defaultValue = () => loggers;
-          Console.Console.defaultValue = () => con;
-          ConfigProvider.ConfigProvider.defaultValue = () => cfg;
         }
         containmentDepth += 1;
       }),
@@ -56,11 +74,9 @@ const withContainedRootDefaults = (effect) =>
       () =>
         Effect.sync(() => {
           containmentDepth -= 1;
-          if (containmentDepth === 0 && savedRootDefaults !== null) {
-            Logger.CurrentLoggers.defaultValue = savedRootDefaults.loggers;
-            Console.Console.defaultValue = savedRootDefaults.console;
-            ConfigProvider.ConfigProvider.defaultValue = savedRootDefaults.config;
-            savedRootDefaults = null;
+          if (containmentDepth === 0 && restoreRootDefaults !== null) {
+            restoreRootDefaults();
+            restoreRootDefaults = null;
           }
         }),
     );

@@ -1,5 +1,5 @@
 import path from "node:path";
-import { Config, ConfigProvider, Console, Effect, Layer, Logger, Option } from "effect";
+import { Config, Console, Effect, Layer, Logger, Option } from "effect";
 import { describe, expect, it } from "vitest";
 import { runReviewCommand } from "../../scripts/cli-review.mjs";
 import {
@@ -31,10 +31,9 @@ import {
 } from "../../src/review/env-names.js";
 import {
   captureConsoleDefaultCalls,
-  captureLoggerDefaultCalls,
+  captureHostConsoleCalls,
   omitSecretExecLayer,
   runIroncage,
-  withDefaultConfigProvider,
   withTempDir,
   withTempDirAsync,
   writeText,
@@ -70,6 +69,34 @@ const makeCtx = (
     ...overrides,
   };
   return { ctx, out, err };
+};
+
+const makeSpyConsole = (sink: string[]): Console.Console => {
+  const noop = (): void => {};
+  const record = (...args: readonly unknown[]): void => {
+    sink.push(args.map((a) => String(a)).join(" "));
+  };
+  return {
+    assert: noop,
+    clear: noop,
+    count: noop,
+    countReset: noop,
+    debug: record,
+    dir: noop,
+    dirxml: noop,
+    error: record,
+    group: noop,
+    groupCollapsed: noop,
+    groupEnd: noop,
+    info: record,
+    log: record,
+    table: noop,
+    time: noop,
+    timeEnd: noop,
+    timeLog: noop,
+    trace: noop,
+    warn: record,
+  };
 };
 
 describe("ironcage gate CLI subprocess", () => {
@@ -467,34 +494,6 @@ describe("runGateCommand and runFastGatePreflight mocked provider paths", () => 
   });
 
   it("kills Logger.layer([]) and silentConsole mutants individually in containment layer (R6-7)", async () => {
-    const makeSpyConsole = (sink: string[]): Console.Console => {
-      const noop = (): void => {};
-      const record = (...args: readonly unknown[]): void => {
-        sink.push(args.map((a) => String(a)).join(" "));
-      };
-      return {
-        assert: noop,
-        clear: noop,
-        count: noop,
-        countReset: noop,
-        debug: record,
-        dir: noop,
-        dirxml: noop,
-        error: record,
-        group: noop,
-        groupCollapsed: noop,
-        groupEnd: noop,
-        info: record,
-        log: record,
-        table: noop,
-        time: noop,
-        timeEnd: noop,
-        timeLog: noop,
-        trace: noop,
-        warn: record,
-      };
-    };
-
     const spyLoggerCalls: string[] = [];
     const spyConsole = makeSpyConsole(spyLoggerCalls);
 
@@ -522,54 +521,46 @@ describe("runGateCommand and runFastGatePreflight mocked provider paths", () => 
     expect(fallbackConsoleCalls).toEqual([]);
   });
 
-  it("silences nested Effect.runSync(Effect.logInfo(...)) via Logger.CurrentLoggers.defaultValue binding (R7-4)", async () => {
-    const loggerCalls: string[] = [];
-    const customLogger = Logger.make((opts) => {
-      loggerCalls.push(String(opts.message));
-    });
-    await captureLoggerDefaultCalls(Logger.CurrentLoggers, customLogger, () =>
-      runContainedPromise(
-        Effect.sync(() => {
-          Effect.runSync(Effect.logInfo("R7_4_LOGGER_DEFAULT_PROBE"));
-        }),
-      ),
+  it("overrides warmed Logger.CurrentLoggers default cache for nested Effect.runSync inside runContainedPromise (H2)", async () => {
+    const warmedLoggers = Effect.runSync(Logger.CurrentLoggers);
+    expect(warmedLoggers.size).toBeGreaterThan(0);
+
+    const spyConsoleCalls: string[] = [];
+    const spyConsole = makeSpyConsole(spyConsoleCalls);
+    const nestedLoggers = await runContainedPromise(
+      Effect.sync(() => {
+        Effect.runSync(
+          Effect.logInfo("H2_LOGGER_PROBE").pipe(
+            Effect.provideService(Console.Console, spyConsole),
+          ),
+        );
+        return Effect.runSync(Logger.CurrentLoggers);
+      }),
     );
-    expect(loggerCalls).toEqual([]);
+    expect(spyConsoleCalls).toEqual([]);
+    expect(nestedLoggers.size).toBe(0);
   });
 
-  it("silences nested Effect.runSync(Effect.logInfo(...)) via Console.Console.defaultValue binding (R7-4)", async () => {
-    const { calls } = await captureConsoleDefaultCalls(Console.Console, () =>
+  it("overrides warmed Console.Console default cache for nested Effect.runSync inside runContainedPromise (H2)", async () => {
+    Effect.runSync(Console.Console);
+
+    const { calls } = await captureHostConsoleCalls(() =>
       runContainedPromise(
         Effect.sync(() => {
-          Effect.runSync(
-            Effect.logInfo("R7_4_CONSOLE_DEFAULT_PROBE").pipe(
-              Effect.provide(Logger.layer([Logger.consolePretty()])),
-            ),
-          );
+          Effect.runSync(Console.log("H2_CONSOLE_PROBE"));
         }),
       ),
     );
     expect(calls).toEqual([]);
   });
 
-  it("isolates nested Effect.runSync(Config.String(...)) via ConfigProvider.ConfigProvider.defaultValue binding (R7-4)", async () => {
-    const syntheticProvider = ConfigProvider.fromEnvRecord({
-      IRONCAGE_R7_4_SYNTHETIC: "synthetic-secret-value",
-    });
-    const { syntheticOpt, pathOpt } = await withDefaultConfigProvider(
-      ConfigProvider.ConfigProvider,
-      syntheticProvider,
-      () =>
-        runContainedPromise(
-          Effect.sync(() => ({
-            syntheticOpt: Effect.runSync(
-              Config.String("IRONCAGE_R7_4_SYNTHETIC").pipe(Effect.option),
-            ),
-            pathOpt: Effect.runSync(Config.String("PATH").pipe(Effect.option)),
-          })),
-        ),
+  it("overrides warmed ConfigProvider.ConfigProvider default cache for nested Effect.runSync inside runContainedPromise (H2)", async () => {
+    const warmedPath = Effect.runSync(Config.String("PATH").pipe(Effect.option));
+    expect(Option.isSome(warmedPath)).toBe(true);
+
+    const nestedPath = await runContainedPromise(
+      Effect.sync(() => Effect.runSync(Config.String("PATH").pipe(Effect.option))),
     );
-    expect(Option.isNone(syntheticOpt)).toBe(true);
-    expect(Option.isNone(pathOpt)).toBe(true);
+    expect(Option.isNone(nestedPath)).toBe(true);
   });
 });

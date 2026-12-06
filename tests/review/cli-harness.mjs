@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import nodeConsole from "node:console";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
@@ -280,6 +281,26 @@ export const registerAsyncHardenProbe = (runFn) => {
       writePreloadOutText(outPath, `${JSON.stringify({ probeError: msg }, null, 2)}\n`);
     }
   });
+};
+
+export const captureHostConsoleCalls = async (fn) => {
+  const calls = [];
+  const methods = ["log", "info", "warn", "error", "debug"];
+  const saved = new Map();
+  for (const method of methods) {
+    saved.set(method, nodeConsole[method]);
+    nodeConsole[method] = (...args) => {
+      calls.push(args.map((a) => String(a)).join(" "));
+    };
+  }
+  try {
+    const result = await fn();
+    return { result, calls };
+  } finally {
+    for (const [method, original] of saved.entries()) {
+      nodeConsole[method] = original;
+    }
+  }
 };
 
 export const captureConsoleDefaultCalls = async (consoleServiceRef, fn) => {

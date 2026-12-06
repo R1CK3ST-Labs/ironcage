@@ -65,6 +65,13 @@ export function probePackedHardenExport(): {
   readonly packedTgz: string;
 };
 
+export function captureHostConsoleCalls<T>(
+  fn: () => Promise<T>,
+): Promise<{
+  readonly result: T;
+  readonly calls: readonly string[];
+}>;
+
 export function captureConsoleDefaultCalls<T>(
   consoleServiceRef: unknown,
   fn: () => Promise<T>,

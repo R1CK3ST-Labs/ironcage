@@ -16,7 +16,7 @@
     "scripts/cli-gate.mjs": "e81ed58f7027a27ae81a2f69f617099b6292547221280cf034f1cace592c83d5",
     "scripts/cli-init.mjs": "f1b56c6ba7df03c77a757ed949735a814ede45b68829a2cb5520fa5e13c4d48a",
     "scripts/cli-review.mjs": "c3e9540804063f438b918e415f0eaf26f9751d68da4533f4983330fb0d787539",
-    "scripts/cli-runtime.mjs": "802b868ab4fea1196a809020290290a248ebec8c33568e207511c6f082d1754a",
+    "scripts/cli-runtime.mjs": "00715c02207cb435a6348ab601efc159cbeb54a2076e678a53ec1bdc0bb61c43",
     "scripts/eslint-worker.mjs": "3f05ad2ff03236c3d5e5acff80fc6ed7a60566ee2cdac289de2bd2ebf5ddc77d",
     "scripts/fence-invariants.mjs": "87108e45c4b09adcdc833fc5ec97a06b2dc98735c745e8121a38d87ee44485fa",
     "scripts/fence-policy.mjs": "743e04f3c6d00bda1c61fc7390634967bcb60124fd573eca7bd84b26bd8f1b40",
@@ -29,7 +29,7 @@
     "src/shared/type-guards.ts": "834f23aef5649eef17f2a16bf14ade7409e228550299bc09bd81d2d82915a5ac",
     "tests/fence/dist-eval-preload.mjs": "da140dce2032369be73c7eab4f8f8038b6712cc4d79d4e47cf3efbd707cea1ce",
     "tests/fence/singleton-hostile-probe.mjs": "de182a3ad07089dd3d65ee9d151754ea8c56f3dd4208a12aaeebd7791b23a5df",
-    "tests/review/cli-harness.mjs": "609496f1e9d6fefbee8356a657371495108dd365b267578adada2a45b7d1ee37",
+    "tests/review/cli-harness.mjs": "140d19094b19e1c4e58099ccfe3e4099ed72afcce544e2e362d44892079a8c62",
     "tsconfig.build.json": "223d5f2b6f506b6bd2d90ecf6016d8e4a0b8935d6e72c635be5d3dead17d8979",
     "tsconfig.json": "a2c4d058865606e4d0d9ea5b054551982990fad523e061fbc77e86d8cbce88c5",
     "vitest.config.mjs": "a9d3c469434005fb635b8b65d9785797e9ec5d5418b37624424e233fa167dcd8"
