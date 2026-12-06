@@ -1983,3 +1983,65 @@ export const probeConsumerGlobalStaysMutableAfterHardenRuntime = () => {
     stderr: res.stderr ?? "",
   };
 };
+
+export const probeHardenRuntimeSealedRegexesReport = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const bootstrapUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "bootstrap-harden.mjs"),
+  ).href;
+  const runtimeScript = [
+    `import { hardenIntrinsics, hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    "const intrinsicsReport = hardenIntrinsics();",
+    "const runtimeReport = hardenRuntime();",
+    "console.log(",
+    "  JSON.stringify({",
+    "    intrinsicsSealedRegexes: intrinsicsReport.sealedRegexes ?? null,",
+    "    runtimeSealedRegexes: runtimeReport.sealedRegexes ?? null,",
+    "    runtimeFailedCount: runtimeReport.failed.length,",
+    "  }),",
+    ");",
+  ].join("\n");
+  const bootstrapScript = [
+    `import { bootstrapHardeningReport } from ${JSON.stringify(bootstrapUrl)};`,
+    "console.log(",
+    "  JSON.stringify({",
+    "    bootstrapSealedRegexes: bootstrapHardeningReport.sealedRegexes ?? null,",
+    "    bootstrapFailedCount: bootstrapHardeningReport.failed.length,",
+    "  }),",
+    ");",
+  ].join("\n");
+  const runtimeRes = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", runtimeScript],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  const bootstrapRes = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", bootstrapScript],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    runtime: {
+      status: runtimeRes.status ?? 1,
+      stdout: runtimeRes.stdout ?? "",
+      stderr: runtimeRes.stderr ?? "",
+    },
+    bootstrap: {
+      status: bootstrapRes.status ?? 1,
+      stdout: bootstrapRes.stdout ?? "",
+      stderr: bootstrapRes.stderr ?? "",
+    },
+  };
+};

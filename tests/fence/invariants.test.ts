@@ -60,6 +60,7 @@ import {
   probeHardenRuntimeDefaultCodegenCheck,
   probeHardenRuntimeExport,
   probeHardenRuntimeExtraTargetFailClosed,
+  probeHardenRuntimeSealedRegexesReport,
   probeJsonRebindRedactProtected,
   probeLockPrepareStackTraceOption,
   probeNativeErrorSubclassesHardened,
@@ -2606,5 +2607,34 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.appStateBindingLocked).toBe(true);
     expect(parsed.abortControllerFrozen).toBe(true);
     expect(parsed.abortControllerProtoFrozen).toBe(true);
+  }, 60_000);
+
+  it("returns sealedRegexes on HardenReport from hardenRuntime and bootstrapHardeningReport (R11-9)", () => {
+    const res = probeHardenRuntimeSealedRegexesReport();
+    expect(res.runtime.status, res.runtime.stderr).toBe(0);
+    const runtimeParsed = z
+      .object({
+        intrinsicsSealedRegexes: z.array(z.string()).nullable(),
+        runtimeSealedRegexes: z.array(z.string()).nullable(),
+        runtimeFailedCount: z.number(),
+      })
+      .parse(JSON.parse(res.runtime.stdout.trim()));
+
+    expect(runtimeParsed.runtimeFailedCount).toBe(0);
+    expect(runtimeParsed.intrinsicsSealedRegexes).toEqual([]);
+    expect(runtimeParsed.runtimeSealedRegexes).toContain("zod.regexes.email");
+    expect(runtimeParsed.runtimeSealedRegexes).toContain("zod.regexes.uuid4");
+
+    expect(res.bootstrap.status, res.bootstrap.stderr).toBe(0);
+    const bootstrapParsed = z
+      .object({
+        bootstrapSealedRegexes: z.array(z.string()).nullable(),
+        bootstrapFailedCount: z.number(),
+      })
+      .parse(JSON.parse(res.bootstrap.stdout.trim()));
+
+    expect(bootstrapParsed.bootstrapFailedCount).toBe(0);
+    expect(bootstrapParsed.bootstrapSealedRegexes).toContain("zod.regexes.email");
+    expect(bootstrapParsed.bootstrapSealedRegexes).toContain("zod.regexes.uuid4");
   }, 60_000);
 });

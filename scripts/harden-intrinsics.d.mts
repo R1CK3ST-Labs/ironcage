@@ -9,6 +9,7 @@ export const INTRINSIC_NAMES: readonly string[];
 export interface HardenReport {
   readonly frozen: readonly string[];
   readonly skipped: readonly string[];
+  readonly sealedRegexes: readonly string[];
   readonly failed: readonly { readonly label: string; readonly error: string }[];
 }
 

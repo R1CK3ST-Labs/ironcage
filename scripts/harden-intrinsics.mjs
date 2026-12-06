@@ -650,7 +650,7 @@ export const hardenIntrinsics = (options = {}) => {
     throw formatHardenFailureError(failed[0]);
   }
 
-  return { frozen, skipped: [...SKIPPED_PROTOTYPES], failed };
+  return { frozen, skipped: [...SKIPPED_PROTOTYPES], sealedRegexes: [], failed };
 };
 
 export const inspectIntrinsicFreezeStatus = () => {
@@ -1162,5 +1162,10 @@ export const hardenRuntime = (options = {}) => {
   if (throwOnFailure && failed.length > 0) {
     throw formatHardenFailureError(failed[0]);
   }
-  return { frozen, skipped: [...intrinsicReport.skipped], failed };
+  return {
+    frozen,
+    skipped: [...intrinsicReport.skipped],
+    sealedRegexes: [...zodReport.sealedRegexes],
+    failed,
+  };
 };
