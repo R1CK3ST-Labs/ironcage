@@ -1579,4 +1579,31 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       }
     });
   }, 60_000);
+
+  it("evaluates 0 dist/ modules in unflagged parent when scripts/ironcage-cli-main.mjs is run directly and re-execs with codegen flag (H6)", () => {
+    const probe = probeUnflaggedCliReexec(
+      "scripts/ironcage-cli-main.mjs",
+      ["--help"],
+      {},
+      { distEvalProbe: true },
+    );
+    expect(probe.status).toBe(0);
+    expect(probe.stdout).toContain("ironcage review");
+    expect(probe.distEvalProcesses.length).toBe(2);
+
+    const parent = probe.distEvalProcesses.find((p) => !p.isReexecChild);
+    const child = probe.distEvalProcesses.find((p) => p.isReexecChild);
+    expect(parent, "scripts/ironcage-cli-main.mjs parent probe record missing").toBeDefined();
+    expect(child, "scripts/ironcage-cli-main.mjs child probe record missing").toBeDefined();
+
+    if (parent !== undefined && child !== undefined) {
+      expect(parent.hasCodegenFlag).toBe(false);
+      expect(parent.distLoadCount).toBe(0);
+      expect(parent.distModules).toEqual([]);
+
+      expect(child.hasCodegenFlag).toBe(true);
+      expect(child.distLoadCount).toBeGreaterThan(0);
+      expect(child.distModules.every((mod) => mod.evalBlocked)).toBe(true);
+    }
+  }, 60_000);
 });

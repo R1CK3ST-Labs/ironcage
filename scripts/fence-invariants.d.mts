@@ -106,7 +106,7 @@ export interface DistEvalProcessRecord {
 }
 
 export function probeUnflaggedCliReexec(
-  scriptRel: "scripts/ironcage.mjs" | "scripts/ironcage-cli.mjs",
+  scriptRel: "scripts/ironcage.mjs" | "scripts/ironcage-cli.mjs" | "scripts/ironcage-cli-main.mjs",
   args?: readonly string[],
   envOverrides?: Readonly<Record<string, string>>,
   options?: { readonly distEvalProbe?: boolean },

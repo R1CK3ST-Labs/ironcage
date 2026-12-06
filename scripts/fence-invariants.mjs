@@ -1376,6 +1376,76 @@ export const codegenFlagProblems = (repoRoot = root) => {
     }
   };
 
+  const hasSelfGatedCliMainBody = (src) => {
+    try {
+      const { ast } = tseslint.parser.parseForESLint(src, { sourceType: "module" });
+      let codegenImportIdx = -1;
+      let hardenImportIdx = -1;
+      let codegenImportsOk = false;
+      let guardLocalName = null;
+      let hasTopLevelGatedMain = false;
+
+      for (let i = 0; i < ast.body.length; i += 1) {
+        const stmt = ast.body[i];
+        if (stmt.type === "ImportDeclaration") {
+          const spec = literalString(stmt.source);
+          if (spec === null) {
+            return false;
+          }
+          if (
+            spec.startsWith("../dist/") ||
+            spec === "./cli-gate.mjs" ||
+            spec === "./cli-review.mjs"
+          ) {
+            return false;
+          }
+          if (spec === "./bootstrap-codegen.mjs") {
+            codegenImportIdx = i;
+            const names = new Set();
+            for (const item of stmt.specifiers ?? []) {
+              if (item.type === "ImportSpecifier" && item.imported?.type === "Identifier") {
+                names.add(item.imported.name);
+                if (
+                  item.imported.name === "isReexecChildRunning" &&
+                  item.local?.type === "Identifier"
+                ) {
+                  guardLocalName = item.local.name;
+                }
+              }
+            }
+            codegenImportsOk =
+              names.has("isReexecChildRunning") && names.has("isEvalBlockedByBehavior");
+          }
+          if (spec === "./bootstrap-harden.mjs") {
+            hardenImportIdx = i;
+          }
+        }
+        if (
+          stmt.type === "IfStatement" &&
+          stmt.alternate === null &&
+          stmt.test?.type === "LogicalExpression" &&
+          stmt.test.operator === "&&" &&
+          stmt.test.left?.type === "UnaryExpression" &&
+          stmt.test.left.operator === "!" &&
+          stmt.test.left.argument?.type === "Identifier" &&
+          stmt.test.left.argument.name === guardLocalName
+        ) {
+          hasTopLevelGatedMain = true;
+        }
+      }
+
+      return (
+        codegenImportsOk &&
+        codegenImportIdx !== -1 &&
+        hardenImportIdx !== -1 &&
+        codegenImportIdx < hardenImportIdx &&
+        hasTopLevelGatedMain
+      );
+    } catch {
+      return false;
+    }
+  };
+
   const entrySrc = readTextSafe("scripts/ironcage.mjs");
   if (entrySrc !== null && !hasGatedCliMainBody(entrySrc)) {
     problems.push(
@@ -1387,6 +1457,13 @@ export const codegenFlagProblems = (repoRoot = root) => {
   if (cliEntrySrc !== null && !hasGatedCliMainBody(cliEntrySrc)) {
     problems.push(
       "scripts/ironcage-cli.mjs must import ./bootstrap-codegen.mjs then ./bootstrap-harden.mjs and gate ./ironcage-cli-main.mjs on !isReexecChildRunning",
+    );
+  }
+
+  const cliMainSrc = readTextSafe("scripts/ironcage-cli-main.mjs");
+  if (cliMainSrc !== null && !hasSelfGatedCliMainBody(cliMainSrc)) {
+    problems.push(
+      "scripts/ironcage-cli-main.mjs must statically import ./bootstrap-codegen.mjs then ./bootstrap-harden.mjs with zero static ../dist/ imports and gate execution on !isReexecChildRunning",
     );
   }
 
@@ -1569,6 +1646,7 @@ export const runBootstrapSignalProbe = async (bootstrapFn, policyPath) => {
 const ALLOWED_REEXEC_SCRIPTS = new Map([
   ["scripts/ironcage.mjs", path.join(root, "scripts", "ironcage.mjs")],
   ["scripts/ironcage-cli.mjs", path.join(root, "scripts", "ironcage-cli.mjs")],
+  ["scripts/ironcage-cli-main.mjs", path.join(root, "scripts", "ironcage-cli-main.mjs")],
 ]);
 const LOCKED_DIST_EVAL_PRELOAD = path.join(root, "tests", "fence", "dist-eval-preload.mjs");
 
