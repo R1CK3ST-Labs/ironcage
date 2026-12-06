@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import type { HttpCall } from "../capabilities/llm-http.js";
-import { parseHttpsUrl } from "../shared/validation.js";
+import { parsePublicHttpsUrl } from "../shared/validation.js";
 import { DecisionConfigError } from "./errors.js";
 import {
   ensureValidatedDecisionRequest,
@@ -33,7 +33,7 @@ export const resolveDecisionEndpoint = (
         }),
       );
     }
-    const url = yield* parseHttpsUrl(raw, "decision base URL").pipe(
+    const url = yield* parsePublicHttpsUrl(raw, "decision base URL").pipe(
       Effect.mapError((details) => new DecisionConfigError({ details })),
     );
     const trimmedPath = url.pathname.endsWith("/")

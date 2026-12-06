@@ -96,6 +96,11 @@ export const probeHttps = (
   );
 };
 
-export const ReachabilityLive = Layer.succeed(Reachability, {
-  probe: (url, options) => probeHttps(url, options),
-});
+export const ReachabilityLive = Object.freeze(
+  Layer.succeed(
+    Reachability,
+    Object.freeze({
+      probe: (url: string, options?: ProbeHttpsOptions) => probeHttps(url, options),
+    }),
+  ),
+);

@@ -28,16 +28,16 @@ import {
   type ValidatedDecisionRequest,
 } from "./schema.js";
 
-const SIMPLE_JSON_ESCAPES: Readonly<Record<string, string>> = {
-  '"': '"',
-  "\\": "\\",
-  "/": "/",
-  b: "\b",
-  f: "\f",
-  n: "\n",
-  r: "\r",
-  t: "\t",
-};
+const SIMPLE_JSON_ESCAPES: ReadonlyMap<string, string> = new Map([
+  ['"', '"'],
+  ["\\", "\\"],
+  ["/", "/"],
+  ["b", "\b"],
+  ["f", "\f"],
+  ["n", "\n"],
+  ["r", "\r"],
+  ["t", "\t"],
+]);
 
 const decodeJsonEscapes = (text: string): string =>
   text.replace(
@@ -46,7 +46,7 @@ const decodeJsonEscapes = (text: string): string =>
       if (hex !== undefined) {
         return String.fromCharCode(Number.parseInt(hex, 16));
       }
-      return simple !== undefined ? (SIMPLE_JSON_ESCAPES[simple] ?? match) : match;
+      return simple !== undefined ? (SIMPLE_JSON_ESCAPES.get(simple) ?? match) : match;
     },
   );
 
@@ -54,19 +54,20 @@ const redactResultLegends = (
   result: DecisionResult,
   redact: (text: string) => string,
 ): DecisionResult => {
-  const answers: Record<string, DecisionAnswer> = {};
+  const answers = new Map<string, DecisionAnswer>();
   for (const [key, answer] of Object.entries(result.answers)) {
     if (answer.type === "score" && answer.legend !== undefined) {
-      const legend: Record<string, string> = {};
+      const legend = new Map<string, string>();
       for (const [level, desc] of Object.entries(answer.legend)) {
-        legend[level] = redact(desc);
+        legend.set(level, redact(desc));
       }
-      answers[key] = { ...answer, legend };
+      answers.set(key, { ...answer, legend: Object.fromEntries(legend) });
     } else {
-      answers[key] = answer;
+      answers.set(key, answer);
     }
   }
-  return result.usage === undefined ? { answers } : { answers, usage: result.usage };
+  const answersRecord = Object.fromEntries(answers);
+  return result.usage === undefined ? { answers: answersRecord } : { answers: answersRecord, usage: result.usage };
 };
 
 const sendPreparedDecision = (
@@ -130,10 +131,10 @@ export const makeDecisionLayer = (
     Layer.succeed(AuditLog, audit),
     ClockLive,
   );
-  const service: DecisionProviderService = {
+  const service: DecisionProviderService = Object.freeze({
     id: "gemini-decision",
-    decide: (request, apiKey) =>
+    decide: (request: ValidatedDecisionRequest, apiKey: ClassifiedBox<"ClassifiedToken">) =>
       executeDecision(endpointUrl, request, apiKey).pipe(Effect.provide(deps)),
-  };
-  return Layer.succeed(DecisionProvider, service);
+  });
+  return Object.freeze(Layer.succeed(DecisionProvider, service));
 };

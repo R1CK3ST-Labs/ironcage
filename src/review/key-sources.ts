@@ -1,4 +1,7 @@
+import { isSourceMode } from "../shared/type-guards.js";
 import { CREDENTIAL_COMMAND_TIMEOUT_MS } from "./limits.js";
+
+export { isSourceMode };
 
 /** Where a provider credential may be loaded from. */
 export type CredentialSourceId = "keychain" | "helper" | "env";
@@ -14,6 +17,22 @@ export const KEYCHAIN_ACCOUNT = "api-key";
 
 export const DECISION_KEYCHAIN_ACCOUNT = "decision-api-key";
 
+export const DEFAULT_WIN32_SYSTEM_ROOT = "C:\\Windows";
+
+const SAFE_WIN32_SYSTEM_ROOT =
+  /^[Cc]:\\(?:[A-Za-z0-9_-]+(?: [A-Za-z0-9_-]+)*)(?:\\(?:[A-Za-z0-9_-]+(?: [A-Za-z0-9_-]+)*))*$/;
+
+const resolveWin32Powershell = (systemRoot?: string, windir?: string): string => {
+  const valid =
+    systemRoot !== undefined &&
+    windir !== undefined &&
+    SAFE_WIN32_SYSTEM_ROOT.test(systemRoot) &&
+    SAFE_WIN32_SYSTEM_ROOT.test(windir) &&
+    systemRoot.toLowerCase() === windir.toLowerCase();
+  const root = valid ? systemRoot : DEFAULT_WIN32_SYSTEM_ROOT;
+  return `${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+};
+
 export type KeychainAccount = typeof KEYCHAIN_ACCOUNT | typeof DECISION_KEYCHAIN_ACCOUNT;
 
 export const HELPER_PROTOCOL = "ironcage.credential/v1";
@@ -25,9 +44,6 @@ export interface KeychainPlan {
   readonly stdin: string;
   readonly timeoutMs: number;
 }
-
-export const isSourceMode = (value: string): value is SourceMode =>
-  value === "auto" || value === "env" || value === "keychain" || value === "helper";
 
 export const parsePlatform = (value: string): KeychainPlatform => {
   if (value === "darwin" || value === "linux" || value === "win32") {
@@ -109,6 +125,8 @@ if ($null -eq $s) { exit 1 }
 export const planKeychainRead = (
   platform: KeychainPlatform,
   account: KeychainAccount = KEYCHAIN_ACCOUNT,
+  systemRoot?: string,
+  windir?: string,
 ): KeychainPlan => {
   if (platform === "darwin") {
     return {
@@ -138,7 +156,7 @@ export const planKeychainRead = (
   if (platform === "win32") {
     return {
       supported: true,
-      command: "powershell.exe",
+      command: resolveWin32Powershell(systemRoot, windir),
       args: ["-NoProfile", "-NonInteractive", "-Command", buildWin32KeychainScript(account)],
       stdin: "",
       timeoutMs: CREDENTIAL_COMMAND_TIMEOUT_MS,

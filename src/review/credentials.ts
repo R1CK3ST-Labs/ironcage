@@ -63,6 +63,8 @@ export interface CredentialCliInput {
   readonly envSecret: string;
   readonly endpoint?: LlmEndpoint;
   readonly account?: KeychainAccount;
+  readonly systemRoot?: string | undefined;
+  readonly windir?: string | undefined;
 }
 
 type ReadAttempt =
@@ -106,8 +108,10 @@ export const keychainCredentialSource = (
   platform: string,
   exec: SecretExecService,
   account: KeychainAccount = KEYCHAIN_ACCOUNT,
+  systemRoot?: string,
+  windir?: string,
 ): CredentialSource => {
-  const plan = planKeychainRead(parsePlatform(platform), account);
+  const plan = planKeychainRead(parsePlatform(platform), account, systemRoot, windir);
   return {
     id: "keychain",
     read: () => {
@@ -153,6 +157,7 @@ export const helperCredentialSource = (
         stdin: helperRequestStdin(account),
         timeoutMs: CREDENTIAL_COMMAND_TIMEOUT_MS,
         maxBytes: MAX_CREDENTIAL_BYTES,
+        envProfile: "credential-helper",
       })
       .pipe(
         Effect.mapError(() => unavailable()),
@@ -192,6 +197,20 @@ const readAttempt = (
  * Later sources are reported as `skipped` and are not read, so a keychain hit
  * does not also pull the environment into memory.
  */
+const readerForSource = (
+  readers: CredentialReaders,
+  id: CredentialSourceId,
+): CredentialSource => {
+  switch (id) {
+    case "env":
+      return readers.env;
+    case "keychain":
+      return readers.keychain;
+    case "helper":
+      return readers.helper;
+  }
+};
+
 export const resolveCredential = (
   mode: SourceMode,
   readers: CredentialReaders,
@@ -209,7 +228,7 @@ export const resolveCredential = (
         attempts.push({ id, presence: "skipped" });
         continue;
       }
-      const attempt = yield* readAttempt(readers[id]);
+      const attempt = yield* readAttempt(readerForSource(readers, id));
       if (attempt._tag === "set") {
         attempts.push({ id, presence: "set" });
         selected = id;
@@ -247,7 +266,13 @@ export const resolveCredentialForCli = (
     return yield* resolveCredential(
       input.mode,
       {
-        keychain: keychainCredentialSource(input.platform, exec, account),
+        keychain: keychainCredentialSource(
+          input.platform,
+          exec,
+          account,
+          input.systemRoot,
+          input.windir,
+        ),
         helper: helperCredentialSource(helperPath, exec, account),
         env: envCredentialSource(input.envSecret),
       },

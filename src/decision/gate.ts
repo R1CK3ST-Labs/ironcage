@@ -44,17 +44,17 @@ export class DecisionProvider extends Context.Service<
   DecisionProviderService
 >()("ironcage/DecisionProvider") {}
 
-export const DEFAULT_NOUL_GATE_POLICY: NoulGatePolicy = {
+export const DEFAULT_NOUL_GATE_POLICY: NoulGatePolicy = Object.freeze({
   maxAllowRisk: 0.1,
   minDenyRisk: 0.8,
   minConfidence: 0.85,
-};
+});
 
-export const DEFAULT_SCORE_GATE_POLICY: ScoreGatePolicy = {
+export const DEFAULT_SCORE_GATE_POLICY: ScoreGatePolicy = Object.freeze({
   maxAllowScore: 0.25,
   minDenyScore: 1.5,
   minConfidence: 0.85,
-};
+});
 
 const isUnitBound = (value: number): boolean =>
   Number.isFinite(value) && value >= 0 && value <= 1;

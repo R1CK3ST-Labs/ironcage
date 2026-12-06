@@ -9,12 +9,43 @@ import {
   safeLog,
 } from "./security/pii.js";
 
-export const UserPayload = z.object({
+export interface UserPayload {
+  readonly id: string;
+  readonly email: ClassifiedEmail;
+  readonly token: ClassifiedToken;
+}
+
+const parseEmailSafe = ClassifiedEmail.safeParse;
+const parseTokenSafe = ClassifiedToken.safeParse;
+
+const UserPayloadSchema = z.object({
   id: z.string().min(1),
-  email: ClassifiedEmail,
-  token: ClassifiedToken,
+  email: z.unknown().transform((val, ctx): ClassifiedEmail => {
+    const parsed = parseEmailSafe(val);
+    if (!parsed.success) {
+      ctx.addIssue({ code: "custom", message: parsed.error.message });
+      return z.NEVER;
+    }
+    return parsed.data;
+  }),
+  token: z.unknown().transform((val, ctx): ClassifiedToken => {
+    const parsed = parseTokenSafe(val);
+    if (!parsed.success) {
+      ctx.addIssue({ code: "custom", message: parsed.error.message });
+      return z.NEVER;
+    }
+    return parsed.data;
+  }),
 });
-export type UserPayload = z.infer<typeof UserPayload>;
+
+export const UserPayload: {
+  readonly parse: (value: unknown) => UserPayload;
+  readonly safeParse: (value: unknown) => z.ZodSafeParseResult<UserPayload>;
+} = Object.freeze({
+  parse: (value: unknown): UserPayload => UserPayloadSchema.parse(value),
+  safeParse: (value: unknown): z.ZodSafeParseResult<UserPayload> =>
+    UserPayloadSchema.safeParse(value),
+});
 
 export class ValidationError extends Data.TaggedError("ValidationError")<{
   readonly message: string;

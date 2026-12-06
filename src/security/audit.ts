@@ -44,9 +44,14 @@ export class Clock extends Context.Service<Clock, ClockService>()(
   "ironcage/Clock",
 ) {}
 
-export const ClockLive = Layer.succeed(Clock, {
-  nowIso: () => new Date().toISOString(),
-});
+export const ClockLive = Object.freeze(
+  Layer.succeed(
+    Clock,
+    Object.freeze({
+      nowIso: () => new Date().toISOString(),
+    }),
+  ),
+);
 
 export interface AuditLogService {
   readonly record: (entry: DeclassifyAuditEntry) => Effect.Effect<void>;
@@ -60,33 +65,35 @@ export class AuditLog extends Context.Service<AuditLog, AuditLogService>()(
 /** In-memory log. Entries are appended in order and returned by copy. */
 export const makeMemoryAuditLog = (): AuditLogService => {
   const entries: DeclassifyAuditEntry[] = [];
-  return {
-    record: (entry) =>
+  return Object.freeze({
+    record: (entry: DeclassifyAuditEntry) =>
       Effect.sync(() => {
-        entries.push(entry);
+        entries.push(Object.freeze({ ...entry }));
       }),
     read: () => Effect.sync(() => entries.slice()),
-  };
+  });
 };
 
 /**
  * Live audit log. The structured entry is stored and a metadata line is
  * written through Logger. The line is built only from entry fields.
  */
-export const AuditLogLive = Layer.effect(
-  AuditLog,
-  Effect.gen(function* () {
-    const logger = yield* Logger;
-    const memory = makeMemoryAuditLog();
-    return {
-      record: (entry: DeclassifyAuditEntry) =>
-        Effect.gen(function* () {
-          yield* memory.record(entry);
-          yield* logger.info(
-            `audit event=${entry.event} tag=${entry.tag} purpose=${entry.purpose} actor=${entry.actor} at=${entry.at}`,
-          );
-        }),
-      read: () => memory.read(),
-    };
-  }),
+export const AuditLogLive = Object.freeze(
+  Layer.effect(
+    AuditLog,
+    Effect.gen(function* () {
+      const logger = yield* Logger;
+      const memory = makeMemoryAuditLog();
+      return Object.freeze({
+        record: (entry: DeclassifyAuditEntry) =>
+          Effect.gen(function* () {
+            yield* memory.record(entry);
+            yield* logger.info(
+              `audit event=${entry.event} tag=${entry.tag} purpose=${entry.purpose} actor=${entry.actor} at=${entry.at}`,
+            );
+          }),
+        read: () => memory.read(),
+      });
+    }),
+  ),
 );

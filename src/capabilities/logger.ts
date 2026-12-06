@@ -44,9 +44,14 @@ const write =
       emit(level, label, message);
     });
 
-export const LoggerLive = Layer.succeed(Logger, {
-  log: write("log", "[IRONCAGE:LOG]"),
-  info: write("info", "[IRONCAGE:INFO]"),
-  warn: write("warn", "[IRONCAGE:WARN]"),
-  error: write("error", "[IRONCAGE:ERROR]"),
-});
+export const LoggerLive = Object.freeze(
+  Layer.succeed(
+    Logger,
+    Object.freeze({
+      log: write("log", "[IRONCAGE:LOG]"),
+      info: write("info", "[IRONCAGE:INFO]"),
+      warn: write("warn", "[IRONCAGE:WARN]"),
+      error: write("error", "[IRONCAGE:ERROR]"),
+    }),
+  ),
+);
