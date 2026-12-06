@@ -35,21 +35,36 @@ export const MAX_DECISION_BODY_BYTES = 12_000_000;
 export const DECISION_TIMEOUT_MS = 30_000;
 export const MAX_DECISION_RESPONSE_BYTES = 2_000_000;
 
-const VALIDATED_REQUEST_BRAND: unique symbol = Symbol("ironcage.ValidatedDecisionRequest");
-
-export interface ValidatedDecisionRequest {
-  readonly [VALIDATED_REQUEST_BRAND]: true;
+class SealedValidatedDecisionRequest {
+  readonly #validatedBrand = true;
   readonly model: string;
   readonly input: DecisionInput;
   readonly questions: Readonly<Record<string, DecisionQuestion>>;
+
+  constructor(
+    model: string,
+    input: DecisionInput,
+    questions: Readonly<Record<string, DecisionQuestion>>,
+  ) {
+    this.model = model;
+    this.input = input;
+    this.questions = questions;
+    Object.freeze(this);
+  }
+
+  static hasBrand(candidate: object): boolean {
+    return #validatedBrand in candidate;
+  }
 }
+
+export type ValidatedDecisionRequest = SealedValidatedDecisionRequest;
 
 const QUESTION_KEY_PATTERN = /^[A-Za-z0-9_.:-]+$/;
 const MODEL_PATTERN = /^[A-Za-z0-9._-]+$/;
 const SUBTYPE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}$/;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
 const MEDIA_KINDS: ReadonlySet<string> = new Set(["image", "audio", "video", "document"]);
-const validatedRequests = new WeakSet<ValidatedDecisionRequest>();
+const validatedRequests = new WeakMap<object, ValidatedDecisionRequest>();
 
 const hasValidMediaMime = (kind: DecisionMediaKind, mime: string): boolean => {
   if (kind === "document") {
@@ -175,7 +190,7 @@ const validateInput = (
     let totalMediaBytes = 0;
     const clonedParts: DecisionInputPart[] = [];
     for (let i = 0; i < input.length; i += 1) {
-      const part = input[i];
+      const part = input.at(i);
       if (part === undefined) {
         return yield* Effect.fail(
           new DecisionConfigError({ details: "decision input parts must not contain holes" }),
@@ -220,7 +235,7 @@ const cloneChoiceCriteria = (
       }),
     );
   }
-  const cloned: Record<string, string> = {};
+  const cloned = new Map<string, string>();
   for (const [label, description] of entries) {
     if (
       isForbiddenObjectKey(label) ||
@@ -236,9 +251,9 @@ const cloneChoiceCriteria = (
         }),
       );
     }
-    cloned[label] = description;
+    cloned.set(label, description);
   }
-  return Effect.succeed(Object.freeze(cloned));
+  return Effect.succeed(Object.freeze(Object.fromEntries(cloned)));
 };
 
 const cloneScoreCriteria = (
@@ -258,8 +273,7 @@ const cloneScoreCriteria = (
     );
   }
   const cloned: string[] = [];
-  for (let i = 0; i < criteria.length; i += 1) {
-    const level = criteria[i];
+  for (const level of criteria) {
     if (
       typeof level !== "string" ||
       level.trim().length === 0 ||
@@ -361,32 +375,28 @@ export const validateDecisionRequest = (
         }),
       );
     }
-    const clonedQuestions: Record<string, DecisionQuestion> = {};
+    const clonedQuestions = new Map<string, DecisionQuestion>();
     for (const [key, question] of entries) {
-      clonedQuestions[key] = yield* cloneValidatedQuestion(key, question);
+      clonedQuestions.set(key, yield* cloneValidatedQuestion(key, question));
     }
-    const validated: ValidatedDecisionRequest = Object.freeze<ValidatedDecisionRequest>({
-      [VALIDATED_REQUEST_BRAND]: true,
+    const validated: ValidatedDecisionRequest = new SealedValidatedDecisionRequest(
       model,
-      input: normalizedInput,
-      questions: Object.freeze(clonedQuestions),
-    });
-    validatedRequests.add(validated);
+      normalizedInput,
+      Object.freeze(Object.fromEntries(clonedQuestions)),
+    );
+    validatedRequests.set(validated, validated);
     return validated;
   });
 
-/** Verify WeakSet provenance or re-validate an unverified request object. */
+/** Verify WeakMap provenance or re-validate an unverified request object. */
 export const ensureValidatedDecisionRequest = (
   request: DecisionRequest | ValidatedDecisionRequest,
 ): Effect.Effect<ValidatedDecisionRequest, DecisionConfigError> => {
-  const candidate: unknown = request;
-  if (
-    typeof candidate === "object" &&
-    candidate !== null &&
-    VALIDATED_REQUEST_BRAND in request &&
-    validatedRequests.has(request)
-  ) {
-    return Effect.succeed(request);
+  if (SealedValidatedDecisionRequest.hasBrand(request)) {
+    const existing = validatedRequests.get(request);
+    if (existing !== undefined) {
+      return Effect.succeed(existing);
+    }
   }
   return validateDecisionRequest(request);
 };

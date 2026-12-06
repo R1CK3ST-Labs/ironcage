@@ -43,20 +43,25 @@ export type ReviewError =
 
 const reviewDetails = (error: ReviewError): string => `${error._tag}: ${error.details}`;
 
-const knownReviewError = (error: unknown): error is ReviewError =>
+const asReviewError = (error: unknown): ReviewError | null =>
   error instanceof ChecklistError ||
   error instanceof DiffError ||
   error instanceof IndependenceError ||
   error instanceof ReviewConfigError ||
   error instanceof ReviewProviderError ||
   error instanceof FindingsError ||
-  error instanceof AuthorManifestError;
+  error instanceof AuthorManifestError
+    ? error
+    : null;
 
 /** Render a failure without dumping the fiber, the request, or the API key. */
 export const renderFailure = (cause: Cause.Cause<unknown>): string => {
   const found = Cause.findErrorOption(cause);
-  if (Option.isSome(found) && knownReviewError(found.value)) {
-    return reviewDetails(found.value);
+  if (Option.isSome(found)) {
+    const reviewError = asReviewError(found.value);
+    if (reviewError !== null) {
+      return reviewDetails(reviewError);
+    }
   }
   return "review failed with an unexpected defect";
 };
@@ -67,10 +72,14 @@ export const renderFailure = (cause: Cause.Cause<unknown>): string => {
  */
 export const exitCodeForError = (cause: Cause.Cause<unknown>): number => {
   const found = Cause.findErrorOption(cause);
-  if (!Option.isSome(found) || !knownReviewError(found.value)) {
+  if (!Option.isSome(found)) {
     return 1;
   }
-  if (found.value instanceof ReviewProviderError || found.value instanceof FindingsError) {
+  const reviewError = asReviewError(found.value);
+  if (reviewError === null) {
+    return 1;
+  }
+  if (reviewError instanceof ReviewProviderError || reviewError instanceof FindingsError) {
     return 1;
   }
   return 2;

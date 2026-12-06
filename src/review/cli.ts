@@ -135,7 +135,7 @@ const takeValue = (
   index: number,
   flag: string,
 ): { readonly value: string } | { readonly details: string } => {
-  const value = argv[index + 1];
+  const value = index + 1 < 0 ? undefined : argv.at(index + 1);
   if (value === undefined || value.startsWith("--")) {
     return { details: `${flag} requires a value` };
   }
@@ -292,7 +292,7 @@ export const parseArgs = (argv: readonly string[]): ParsedArgs => {
   const state = emptyState();
   let index = 1;
   while (index < argv.length) {
-    const flag = argv[index];
+    const flag = index < 0 ? undefined : argv.at(index);
     if (flag === undefined) {
       break;
     }

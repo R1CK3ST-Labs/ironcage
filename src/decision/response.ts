@@ -1,4 +1,10 @@
 import { Effect, type Schema } from "effect";
+import {
+  isFiniteNumber,
+  isJsonRecord,
+  isNonNegativeInteger,
+  isUnitIntervalNumber,
+} from "../shared/type-guards.js";
 import { hasOwn, isForbiddenObjectKey, parseStrictJson } from "../shared/validation.js";
 import { DecisionSchemaError } from "./errors.js";
 import type {
@@ -12,18 +18,6 @@ import type {
 } from "./schema.js";
 
 type MutableJson = Schema.MutableJson;
-
-const isJsonRecord = (value: MutableJson): value is Schema.MutableJsonObject =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const isProbability = (value: unknown): value is number =>
-  typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
-
-const isFiniteNumber = (value: unknown): value is number =>
-  typeof value === "number" && Number.isFinite(value);
-
-const isNonNegativeInt = (value: unknown): value is number =>
-  typeof value === "number" && Number.isInteger(value) && value >= 0;
 
 const parseJson = (text: string): Effect.Effect<MutableJson, DecisionSchemaError> =>
   parseStrictJson(text, "decision response was not valid JSON").pipe(
@@ -46,18 +40,18 @@ const parseProbabilities = (
       new DecisionSchemaError({ details: `answer ${key} probabilities must not be empty` }),
     );
   }
-  const result: Record<string, number> = {};
+  const result = new Map<string, number>();
   for (const [label, prob] of entries) {
-    if (isForbiddenObjectKey(label) || !isAllowedKey(label) || !isProbability(prob)) {
+    if (isForbiddenObjectKey(label) || !isAllowedKey(label) || !isUnitIntervalNumber(prob)) {
       return Effect.fail(
         new DecisionSchemaError({
           details: `answer ${key} probability for ${label} is invalid`,
         }),
       );
     }
-    result[label] = prob;
+    result.set(label, prob);
   }
-  return Effect.succeed(result);
+  return Effect.succeed(Object.fromEntries(result));
 };
 
 const parseLegend = (
@@ -73,16 +67,16 @@ const parseLegend = (
       new DecisionSchemaError({ details: `answer ${key} legend must be an object` }),
     );
   }
-  const legend: Record<string, string> = {};
+  const legend = new Map<string, string>();
   for (const [label, desc] of Object.entries(raw)) {
     if (isForbiddenObjectKey(label) || !isAllowedKey(label) || typeof desc !== "string") {
       return Effect.fail(
         new DecisionSchemaError({ details: `answer ${key} legend values must be valid strings` }),
       );
     }
-    legend[label] = desc;
+    legend.set(label, desc);
   }
-  return Effect.succeed(legend);
+  return Effect.succeed(Object.fromEntries(legend));
 };
 
 const isScoreIndexKey = (label: string, levelCount: number): boolean => {
@@ -99,7 +93,7 @@ const parseNoulAnswer = (
 ): Effect.Effect<NoulAnswer, DecisionSchemaError> => {
   const noul = record["noul"];
   const confidence = record["confidence"];
-  if (record["type"] !== "noul" || !isProbability(noul) || !isProbability(confidence)) {
+  if (record["type"] !== "noul" || !isUnitIntervalNumber(noul) || !isUnitIntervalNumber(confidence)) {
     return Effect.fail(
       new DecisionSchemaError({ details: `answer ${key} did not match noul schema` }),
     );
@@ -120,7 +114,7 @@ const parseChoiceAnswer = (
       typeof choice !== "string" ||
       isForbiddenObjectKey(choice) ||
       !hasOwn(criteria, choice) ||
-      !isProbability(confidence)
+      !isUnitIntervalNumber(confidence)
     ) {
       return yield* Effect.fail(
         new DecisionSchemaError({ details: `answer ${key} did not match choice schema` }),
@@ -149,7 +143,7 @@ const parseScoreAnswer = (
   Effect.gen(function* () {
     const score = record["score"];
     const confidence = record["confidence"];
-    if (record["type"] !== "score" || !isFiniteNumber(score) || !isProbability(confidence)) {
+    if (record["type"] !== "score" || !isFiniteNumber(score) || !isUnitIntervalNumber(confidence)) {
       return yield* Effect.fail(
         new DecisionSchemaError({ details: `answer ${key} did not match score schema` }),
       );
@@ -182,7 +176,7 @@ const parseUsage = (
   const total = raw["total_tokens"];
   const input = raw["total_input_tokens"];
   const output = raw["total_output_tokens"];
-  if (!isNonNegativeInt(total) || !isNonNegativeInt(input) || !isNonNegativeInt(output)) {
+  if (!isNonNegativeInteger(total) || !isNonNegativeInteger(input) || !isNonNegativeInteger(output)) {
     return Effect.fail(
       new DecisionSchemaError({
         details: "decision usage token counts must be non-negative integers",
@@ -220,27 +214,29 @@ export const parseDecisionResponse = (
         new DecisionSchemaError({ details: "expectedQuestions must not be empty" }),
       );
     }
-    const answers: Record<string, DecisionAnswer> = {};
+    const rawAnswerMap = new Map(Object.entries(rawAnswers));
+    const answers = new Map<string, DecisionAnswer>();
     for (const [key, question] of expectedEntries) {
       if (isForbiddenObjectKey(key) || !hasOwn(rawAnswers, key)) {
         return yield* Effect.fail(
           new DecisionSchemaError({ details: `decision response missing answer for ${key}` }),
         );
       }
-      const rawAnswer = rawAnswers[key];
+      const rawAnswer = rawAnswerMap.get(key);
       if (rawAnswer === undefined || !isJsonRecord(rawAnswer)) {
         return yield* Effect.fail(
           new DecisionSchemaError({ details: `decision response missing answer for ${key}` }),
         );
       }
       if (question.type === "noul") {
-        answers[key] = yield* parseNoulAnswer(key, rawAnswer);
+        answers.set(key, yield* parseNoulAnswer(key, rawAnswer));
       } else if (question.type === "choice") {
-        answers[key] = yield* parseChoiceAnswer(key, rawAnswer, question.criteria);
+        answers.set(key, yield* parseChoiceAnswer(key, rawAnswer, question.criteria));
       } else {
-        answers[key] = yield* parseScoreAnswer(key, rawAnswer, question.criteria);
+        answers.set(key, yield* parseScoreAnswer(key, rawAnswer, question.criteria));
       }
     }
+    const answersRecord = Object.fromEntries(answers);
     const usage = yield* parseUsage(json["usage"]);
-    return usage === undefined ? { answers } : { answers, usage };
+    return usage === undefined ? { answers: answersRecord } : { answers: answersRecord, usage };
   });

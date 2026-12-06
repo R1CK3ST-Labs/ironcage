@@ -27,16 +27,15 @@ const RULE_ID_PATTERN = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
 
 const RULE_FIELDS = ["id", "description", "example", "enforcement"] as const;
 
-const isEnforcement = (value: YamlScalar): value is Enforcement =>
-  typeof value === "string" &&
-  (value === "lint" || value === "test" || value === "reviewer");
+const parseEnforcement = (value: YamlScalar): Enforcement | null =>
+  value === "lint" || value === "test" || value === "reviewer" ? value : null;
 
 const requireString = (
   fields: Readonly<Record<string, YamlScalar>>,
-  key: string,
+  key: "id" | "description" | "example",
   fileName: string,
 ): Effect.Effect<string, ChecklistError> => {
-  const value = fields[key];
+  const value = new Map<string, YamlScalar>(Object.entries(fields)).get(key);
   if (typeof value !== "string" || value.trim().length === 0) {
     return Effect.fail(
       new ChecklistError({ details: `${fileName} field ${key} must be a non-empty string` }),
@@ -94,7 +93,9 @@ const parseRuleFile = (file: ChecklistFile): Effect.Effect<ChecklistRule, Checkl
     const description = yield* requireString(fields, "description", file.name);
     const example = yield* requireString(fields, "example", file.name);
     const enforcementValue = fields["enforcement"];
-    if (enforcementValue === undefined || !isEnforcement(enforcementValue)) {
+    const enforcement =
+      enforcementValue === undefined ? null : parseEnforcement(enforcementValue);
+    if (enforcement === null) {
       return yield* Effect.fail(
         new ChecklistError({
           details: `${file.name} enforcement must be lint, test, or reviewer`,
@@ -118,7 +119,7 @@ const parseRuleFile = (file: ChecklistFile): Effect.Effect<ChecklistRule, Checkl
       id,
       description,
       example,
-      enforcement: enforcementValue,
+      enforcement,
     };
     return rule;
   });

@@ -1,8 +1,23 @@
 import { Effect, Option, SchemaGetter, type Schema } from "effect";
+import {
+  hasOwn,
+  hasUnsafeDescriptors,
+  isForbiddenObjectKey,
+  isPlainArray,
+  isPlainObject,
+  isSafePlainObject,
+} from "./type-guards.js";
+
+export {
+  hasOwn,
+  hasUnsafeDescriptors,
+  isForbiddenObjectKey,
+  isPlainArray,
+  isPlainObject,
+  isSafePlainObject,
+};
 
 export const GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
-
-const FORBIDDEN_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 const hasAsciiControlChar = (value: string): boolean => {
   for (let i = 0; i < value.length; i += 1) {
@@ -27,7 +42,12 @@ const isPrivateIpv4Octets = (a: number, b: number, c: number): boolean => {
   if (a === 172 && b >= 16 && b <= 31) {
     return true;
   }
-  if (a === 192 && b === 0 && c === 0) {
+  if (
+    (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+    (a === 192 && b === 88 && c === 99) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113)
+  ) {
     return true;
   }
   if (a === 192 && b === 168) {
@@ -51,18 +71,43 @@ const isPrivateIpv4 = (host: string): boolean => {
   return isPrivateIpv4Octets(a, b, c);
 };
 
+const expandEmbeddedIpv4Group = (groups: readonly string[]): readonly string[] | null => {
+  const last = groups.at(-1);
+  if (last === undefined || !last.includes(".")) {
+    return groups;
+  }
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(last);
+  if (match === null) {
+    return null;
+  }
+  const octets = [Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4])];
+  if (octets.some((o) => o > 255)) {
+    return null;
+  }
+  const hi = (((octets[0] ?? 0) << 8) | (octets[1] ?? 0)).toString(16);
+  const lo = (((octets[2] ?? 0) << 8) | (octets[3] ?? 0)).toString(16);
+  return [...groups.slice(0, -1), hi, lo];
+};
+
 const parseIpv6Hextets = (inner: string): readonly number[] | null => {
   const halves = inner.split("::");
   if (halves.length > 2) {
     return null;
   }
-  const left = halves[0] !== undefined && halves[0].length > 0 ? halves[0].split(":") : [];
-  const right = halves[1] !== undefined && halves[1].length > 0 ? halves[1].split(":") : [];
-  const missing = 8 - (left.length + right.length);
+  const rawLeft = halves[0] !== undefined && halves[0].length > 0 ? halves[0].split(":") : [];
+  const rawRight = halves[1] !== undefined && halves[1].length > 0 ? halves[1].split(":") : [];
+  if (rawLeft.some((g) => g.includes("."))) {
+    return null;
+  }
+  const right = expandEmbeddedIpv4Group(rawRight);
+  if (right === null) {
+    return null;
+  }
+  const missing = 8 - (rawLeft.length + right.length);
   if ((halves.length === 1 && missing !== 0) || (halves.length === 2 && missing < 1)) {
     return null;
   }
-  const groups = [...left, ...Array.from({ length: missing }, () => "0"), ...right];
+  const groups = [...rawLeft, ...Array.from({ length: missing }, () => "0"), ...right];
   const out: number[] = [];
   for (const g of groups) {
     if (!/^[0-9a-f]{1,4}$/.test(g)) {
@@ -143,44 +188,6 @@ const isInternalHost = (hostname: string): boolean => {
   return false;
 };
 
-/** Safe own-property check without trusting prototype chains. */
-export const hasOwn = (obj: object, key: string): boolean =>
-  Object.prototype.hasOwnProperty.call(obj, key);
-
-/** Returns true for prototype-pollution hazard keys. */
-export const isForbiddenObjectKey = (key: string): boolean =>
-  FORBIDDEN_OBJECT_KEYS.has(key);
-
-/** Returns true if `value` is a plain object (`Object.prototype` or `null` prototype). */
-export const isPlainObject = (value: unknown): value is object => {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-};
-
-/** Returns true if `value` is a standard `Array` with `Array.prototype`. */
-export const isPlainArray = (value: unknown): value is readonly unknown[] =>
-  Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype;
-
-/** Rejects objects with own `toJSON` hooks or getter/setter descriptors. */
-export const hasUnsafeDescriptors = (obj: object): boolean => {
-  if (hasOwn(obj, "toJSON")) {
-    return true;
-  }
-  for (const desc of Object.values(Object.getOwnPropertyDescriptors(obj))) {
-    if (desc.get !== undefined || desc.set !== undefined) {
-      return true;
-    }
-  }
-  return false;
-};
-
-/** Plain object with no own `toJSON` hook or accessor descriptors. */
-export const isSafePlainObject = (value: unknown): value is object =>
-  isPlainObject(value) && !hasUnsafeDescriptors(value);
-
 /**
  * Parse JSON into Effect's `MutableJson` without `any`.
  * Fails with a fixed string so untrusted input cannot leak into error text.
@@ -223,10 +230,21 @@ export const parseHttpsUrl = (raw: string, label: string): Effect.Effect<URL, st
   );
 };
 
-/**
- * Parse an HTTPS URL and reject loopback, private, link-local, single-label,
- * or internal metadata hosts to prevent SSRF on untrusted media URIs.
- */
+/** Returns true when `address` (bracketed or unbracketed IPv4/IPv6) is non-public. */
+export const isNonPublicIpAddress = (rawAddress: string): boolean => {
+  const trimmed = rawAddress.trim().toLowerCase();
+  const unwrapped =
+    trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+  if (unwrapped.length === 0 || unwrapped.includes("%")) {
+    return true;
+  }
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(unwrapped)) {
+    return isPrivateIpv4(unwrapped);
+  }
+  return isPrivateIpv6(`[${unwrapped}]`);
+};
+
+/** Parse an HTTPS URL and reject loopback, private, link-local, doc, or internal hosts. */
 export const parsePublicHttpsUrl = (raw: string, label: string): Effect.Effect<URL, string> =>
   parseHttpsUrl(raw, label).pipe(
     Effect.flatMap((url) =>
@@ -235,3 +253,106 @@ export const parsePublicHttpsUrl = (raw: string, label: string): Effect.Effect<U
         : Effect.succeed(url),
     ),
   );
+
+export interface UntrustedRenderResult {
+  readonly rendered: string;
+  readonly hasStealthUnicode: boolean;
+  readonly stealthCodePoints: readonly string[];
+}
+
+const STEALTH_UNICODE_RE =
+  /[\p{Bidi_Control}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Mn}\p{Me}]/u;
+
+const LOOKALIKE_CODEPOINTS = new Set([
+  0x180e, 0x2044, 0x2215, 0x2329, 0x232a, 0x27e8, 0x27e9, 0x3008, 0x3009, 0x2039, 0x203a,
+  0x00ab, 0x00bb, 0xfe64, 0xfe65,
+]);
+
+const isStealthOrConfusable = (ch: string, cp: number): boolean => {
+  if ((cp <= 0x1f && cp !== 0x09 && cp !== 0x0a && cp !== 0x0d) || (cp >= 0x7f && cp <= 0x9f)) {
+    return true;
+  }
+  if (cp >= 0xd800 && cp <= 0xdfff) {
+    return true;
+  }
+  if (LOOKALIKE_CODEPOINTS.has(cp)) {
+    return true;
+  }
+  if ((cp >= 0xff01 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffee)) {
+    return true;
+  }
+  if (
+    (cp >= 0x0370 && cp <= 0x03ff) ||
+    (cp >= 0x0400 && cp <= 0x052f) ||
+    (cp >= 0x0530 && cp <= 0x058f) ||
+    (cp >= 0x13a0 && cp <= 0x13ff) ||
+    (cp >= 0x1f00 && cp <= 0x1fff) ||
+    (cp >= 0xab70 && cp <= 0xabbf) ||
+    (cp >= 0x1d400 && cp <= 0x1d7ff)
+  ) {
+    return true;
+  }
+  return STEALTH_UNICODE_RE.test(ch);
+};
+
+const formatEscape = (cp: number): string =>
+  `&#x${cp.toString(16).toUpperCase().padStart(4, "0")};`;
+
+const formatCodePointLabel = (cp: number): string =>
+  `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`;
+
+/** Mint a 128-bit random hex nonce for per-run untrusted boundary tags. */
+export const mintBoundaryNonce = (): string => {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+};
+
+/**
+ * Render untrusted text without destructive NFKC or invisible-char stripping:
+ * escapes `&` first as `&amp;`, `<` / `>` as `&lt;` / `&gt;`, and replaces
+ * stealth, bidi, combining, default-ignorable, control, or confusable
+ * characters with unambiguous `&#xXXXX;` character references while preserving
+ * normal code text verbatim.
+ */
+export const renderUntrustedDiffContent = (text: string): UntrustedRenderResult => {
+  const out: string[] = [];
+  const stealth: string[] = [];
+  const seen = new Set<string>();
+  for (const ch of text) {
+    if (ch === "&") {
+      out.push("&amp;");
+      continue;
+    }
+    if (ch === "<") {
+      out.push("&lt;");
+      continue;
+    }
+    if (ch === ">") {
+      out.push("&gt;");
+      continue;
+    }
+    const cp = ch.codePointAt(0);
+    if (cp !== undefined && isStealthOrConfusable(ch, cp)) {
+      out.push(formatEscape(cp));
+      const label = formatCodePointLabel(cp);
+      if (!seen.has(label)) {
+        seen.add(label);
+        if (stealth.length < 8) {
+          stealth.push(label);
+        }
+      }
+      continue;
+    }
+    out.push(ch);
+  }
+  return {
+    rendered: out.join(""),
+    hasStealthUnicode: stealth.length > 0,
+    stealthCodePoints: stealth,
+  };
+};
+
+/** Escape untrusted `<`/`>` delimiters and stealth/confusable Unicode without NFKC rewriting. */
+export const neutralizeUntrustedDelimiters = (text: string): string =>
+  renderUntrustedDiffContent(text).rendered;

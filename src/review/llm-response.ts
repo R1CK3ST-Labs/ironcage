@@ -1,9 +1,7 @@
 import { Effect, type Schema } from "effect";
+import { isJsonRecord } from "../shared/type-guards.js";
 import { ReviewProviderError } from "./errors.js";
 import type { ProviderKind } from "./llm-request.js";
-
-const isJsonRecord = (value: Schema.MutableJson): value is Schema.MutableJsonObject =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const readOpenAiText = (
   json: Schema.MutableJsonObject,
