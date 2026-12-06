@@ -51,6 +51,7 @@ import {
   probeAllGlobalThisBindingsLockedAndRedactPrimordials,
   probeBootstrapHardenFailClosed,
   probeClassifiedEmailIndependentOfZodRegexes,
+  probeConsumerGlobalStaysMutableAfterHardenRuntime,
   probeEffectAndZodInstancePrototypesHardened,
   probeGlobalUrlRebindBlocked,
   probeHardenLateGlobalAndFrozenLists,
@@ -2042,7 +2043,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     });
   }, 60_000);
 
-  it("freezes exported intrinsic lists and recomputes discovered globals in hardenIntrinsics (R9-16)", () => {
+  it("freezes exported intrinsic lists and scopes value-freezing to known platform intrinsics while locking late global bindings (R9-16, R11-8)", () => {
     const res = probeHardenLateGlobalAndFrozenLists();
     expect(res.status, res.stderr).toBe(0);
     const PushSchema = z.object({
@@ -2052,20 +2053,26 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     const parsed = z
       .object({
         explicitPush: PushSchema,
+        knownPlatformPush: PushSchema,
         skippedPush: PushSchema,
         intrinsicPush: PushSchema,
         failedCount: z.number(),
         lateGlobalFrozen: z.boolean(),
         lateGlobalProtoFrozen: z.boolean(),
+        lateGlobalBindingLocked: z.boolean(),
+        abortControllerFrozen: z.boolean(),
       })
       .parse(JSON.parse(res.stdout.trim()));
 
     expect(parsed.explicitPush).toEqual({ threw: true, errorName: "TypeError" });
+    expect(parsed.knownPlatformPush).toEqual({ threw: true, errorName: "TypeError" });
     expect(parsed.skippedPush).toEqual({ threw: true, errorName: "TypeError" });
     expect(parsed.intrinsicPush).toEqual({ threw: true, errorName: "TypeError" });
     expect(parsed.failedCount).toBe(0);
-    expect(parsed.lateGlobalFrozen).toBe(true);
-    expect(parsed.lateGlobalProtoFrozen).toBe(true);
+    expect(parsed.lateGlobalFrozen).toBe(false);
+    expect(parsed.lateGlobalProtoFrozen).toBe(false);
+    expect(parsed.lateGlobalBindingLocked).toBe(true);
+    expect(parsed.abortControllerFrozen).toBe(true);
   }, 60_000);
 
   it("fails closed with 0 dist/ modules loaded when scripts/cli-review.mjs or scripts/cli-gate.mjs is run directly without codegen flag (R9-17)", () => {
@@ -2575,5 +2582,29 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.zodStringStatus).toBe(true);
     expect(parsed.zodObjectStatus).toBe(true);
     expect(parsed.zodErrorStatus).toBe(true);
+  }, 60_000);
+
+  it("leaves consumer globals mutable while locking their globalThis bindings and freezing known platform intrinsics (R11-8)", () => {
+    const res = probeConsumerGlobalStaysMutableAfterHardenRuntime();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        appStateFrozen: z.boolean(),
+        mutateSucceeded: z.boolean(),
+        countAfter: z.number().nullable(),
+        appStateBindingLocked: z.boolean(),
+        abortControllerFrozen: z.boolean(),
+        abortControllerProtoFrozen: z.boolean(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.failedCount).toBe(0);
+    expect(parsed.appStateFrozen).toBe(false);
+    expect(parsed.mutateSucceeded).toBe(true);
+    expect(parsed.countAfter).toBe(1);
+    expect(parsed.appStateBindingLocked).toBe(true);
+    expect(parsed.abortControllerFrozen).toBe(true);
+    expect(parsed.abortControllerProtoFrozen).toBe(true);
   }, 60_000);
 });

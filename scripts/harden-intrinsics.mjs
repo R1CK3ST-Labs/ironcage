@@ -196,12 +196,60 @@ const tameErrorPrototype = (
   }
 };
 
-const UPPERCASE_NAME_RE = /^[A-Z]/;
+export const KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS = Object.freeze([
+  "AbortController",
+  "AbortSignal",
+  "Blob",
+  "BroadcastChannel",
+  "ByteLengthQueuingStrategy",
+  "CompressionStream",
+  "CountQueuingStrategy",
+  "Crypto",
+  "CryptoKey",
+  "CustomEvent",
+  "DOMException",
+  "DecompressionStream",
+  "Event",
+  "EventTarget",
+  "File",
+  "FormData",
+  "Headers",
+  "MessageChannel",
+  "MessageEvent",
+  "MessagePort",
+  "Navigator",
+  "Performance",
+  "PerformanceEntry",
+  "PerformanceMark",
+  "PerformanceMeasure",
+  "PerformanceObserver",
+  "PerformanceObserverEntryList",
+  "PerformanceResourceTiming",
+  "ReadableByteStreamController",
+  "ReadableStream",
+  "ReadableStreamBYOBReader",
+  "ReadableStreamBYOBRequest",
+  "ReadableStreamDefaultController",
+  "ReadableStreamDefaultReader",
+  "Request",
+  "Response",
+  "SubtleCrypto",
+  "TextDecoder",
+  "TextDecoderStream",
+  "TextEncoder",
+  "TextEncoderStream",
+  "TransformStream",
+  "TransformStreamDefaultController",
+  "WebSocket",
+  "WritableStream",
+  "WritableStreamDefaultController",
+  "WritableStreamDefaultWriter",
+]);
 
 const collectGlobalIntrinsicNames = () => {
-  const discovered = new Set(EXPLICIT_INTRINSIC_NAMES);
-  for (const name of Object.getOwnPropertyNames(globalThis)) {
-    if (!UPPERCASE_NAME_RE.test(name)) {
+  const discovered = new Set();
+  for (const name of [...EXPLICIT_INTRINSIC_NAMES, ...KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS]) {
+    if (!Object.hasOwn(globalThis, name)) {
       continue;
     }
     const value = globalThis[name];

@@ -137,6 +137,8 @@ export function probeDistImportThenHardenAndUntamedPreFreezeFailClosed(): {
   readonly untamedPreFreeze: CliResult;
 };
 
+export function probeConsumerGlobalStaysMutableAfterHardenRuntime(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

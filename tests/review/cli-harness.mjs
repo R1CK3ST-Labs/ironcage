@@ -1066,7 +1066,7 @@ export const probeHardenLateGlobalAndFrozenLists = () => {
     path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
   ).href;
   const script = [
-    `import { EXPLICIT_INTRINSIC_NAMES, INTRINSIC_NAMES, SKIPPED_PROTOTYPES, hardenIntrinsics } from ${JSON.stringify(hardenUrl)};`,
+    `import { EXPLICIT_INTRINSIC_NAMES, KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS, INTRINSIC_NAMES, SKIPPED_PROTOTYPES, hardenIntrinsics } from ${JSON.stringify(hardenUrl)};`,
     "const attemptPush = (arr) => {",
     "  try {",
     '    arr.push("Poison");',
@@ -1076,6 +1076,7 @@ export const probeHardenLateGlobalAndFrozenLists = () => {
     "  }",
     "};",
     "const explicitPush = attemptPush(EXPLICIT_INTRINSIC_NAMES);",
+    "const knownPlatformPush = attemptPush(KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS);",
     "const skippedPush = attemptPush(SKIPPED_PROTOTYPES);",
     "const intrinsicPush = attemptPush(INTRINSIC_NAMES);",
     "class LateCustomGlobal {",
@@ -1083,14 +1084,18 @@ export const probeHardenLateGlobalAndFrozenLists = () => {
     "}",
     "globalThis.LateCustomGlobal = LateCustomGlobal;",
     "const report = hardenIntrinsics();",
+    'const lateDesc = Object.getOwnPropertyDescriptor(globalThis, "LateCustomGlobal");',
     "console.log(",
     "  JSON.stringify({",
     "    explicitPush,",
+    "    knownPlatformPush,",
     "    skippedPush,",
     "    intrinsicPush,",
     "    failedCount: report.failed.length,",
     "    lateGlobalFrozen: Object.isFrozen(globalThis.LateCustomGlobal),",
     "    lateGlobalProtoFrozen: Object.isFrozen(globalThis.LateCustomGlobal.prototype),",
+    "    lateGlobalBindingLocked: lateDesc !== undefined && lateDesc.writable === false && lateDesc.configurable === false,",
+    "    abortControllerFrozen: Object.isFrozen(globalThis.AbortController) && Object.isFrozen(globalThis.AbortController.prototype),",
     "  }),",
     ");",
   ].join("\n");
@@ -1926,5 +1931,55 @@ export const probeDistImportThenHardenAndUntamedPreFreezeFailClosed = () => {
       stdout: untamedPreFreezeRes.stdout ?? "",
       stderr: untamedPreFreezeRes.stderr ?? "",
     },
+  };
+};
+
+export const probeConsumerGlobalStaysMutableAfterHardenRuntime = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const script = [
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    "globalThis.AppState = { count: 0 };",
+    "const report = hardenRuntime();",
+    "const appStateFrozen = Object.isFrozen(globalThis.AppState);",
+    "let mutateSucceeded = false;",
+    "let countAfter = null;",
+    "try {",
+    "  globalThis.AppState.count = 1;",
+    "  mutateSucceeded = true;",
+    "  countAfter = globalThis.AppState.count;",
+    "} catch {",
+    "  mutateSucceeded = false;",
+    "}",
+    'const appStateDesc = Object.getOwnPropertyDescriptor(globalThis, "AppState");',
+    "const appStateBindingLocked =",
+    "  appStateDesc !== undefined && appStateDesc.writable === false && appStateDesc.configurable === false;",
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedCount: report.failed.length,",
+    "    appStateFrozen,",
+    "    mutateSucceeded,",
+    "    countAfter,",
+    "    appStateBindingLocked,",
+    "    abortControllerFrozen: Object.isFrozen(AbortController),",
+    "    abortControllerProtoFrozen: Object.isFrozen(AbortController.prototype),",
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
   };
 };

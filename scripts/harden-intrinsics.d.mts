@@ -1,5 +1,6 @@
 export const REGEXP_LEGACY_STATICS: readonly string[];
 export const EXPLICIT_INTRINSIC_NAMES: readonly string[];
+export const KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS: readonly string[];
 export const UNLOCKED_GLOBAL_BINDING_ALLOWLIST: readonly string[];
 export const LOCKED_HOST_GLOBAL_NAMES: readonly string[];
 export const SKIPPED_PROTOTYPES: readonly string[];
