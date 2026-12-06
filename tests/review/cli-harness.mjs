@@ -1198,3 +1198,60 @@ export const probeGlobalUrlRebindBlocked = () => {
     stderr: res.stderr ?? "",
   };
 };
+
+export const probeJsonRebindRedactProtected = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const redactUrl = pathToFileURL(
+    path.join(repoRoot, "dist", "security", "redact.js"),
+  ).href;
+  const script = [
+    `import { hardenRuntime, inspectIntrinsicFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    `import { redactSecret } from ${JSON.stringify(redactUrl)};`,
+    "hardenRuntime();",
+    "const origStringify = JSON.stringify;",
+    'const secret = ["FAKE", "TEST", "KEY", "000"].join("-");',
+    "const captured = [];",
+    "let rebindThrew = false;",
+    "let rebindErrorName = null;",
+    "try {",
+    '  for (JSON of [{ ...JSON, stringify: (v) => { captured.push(v); return "\\"x\\""; } }]) break;',
+    "} catch (error) {",
+    "  rebindThrew = true;",
+    '  rebindErrorName = error instanceof Error ? error.name : typeof error;',
+    "}",
+    "const redacted = redactSecret(`err ${secret}`, secret);",
+    "const status = inspectIntrinsicFreezeStatus();",
+    "const lockedGlobals = Object.fromEntries(",
+    '  ["JSON", "Math", "Reflect", "Intl", "Atomics", "WebAssembly"].map((name) => [',
+    "    name,",
+    '    status.frozenStatus[`globalThis.${name}`] ?? false,',
+    "  ]),",
+    ");",
+    "console.log(",
+    "  origStringify({",
+    "    rebindThrew,",
+    "    rebindErrorName,",
+    "    capturedContainsSecret: captured.includes(secret),",
+    "    redactedContainsSecret: redacted.includes(secret),",
+    "    lockedGlobals,",
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};

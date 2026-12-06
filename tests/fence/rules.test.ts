@@ -1337,4 +1337,63 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
       ).toBe(true);
     }
   }, 60_000);
+
+  it("blocks ForOfStatement and ForInStatement write targets on builtins and imported members (R10-2)", async () => {
+    for (const [label, code] of [
+      [
+        "for-of URL rebind",
+        "const fake = URL;\nfor (URL of [fake]) break;\nexport const x = 1;\n",
+      ],
+      [
+        "for-of JSON rebind",
+        "const fake = JSON;\nfor (JSON of [fake]) break;\nexport const x = 1;\n",
+      ],
+      [
+        "for-of performance rebind",
+        "const fake = performance;\nfor (performance of [fake]) break;\nexport const x = 1;\n",
+      ],
+      [
+        "for-of destructured [URL] rebind",
+        "const fake = URL;\nfor ([URL] of [[fake]]) break;\nexport const x = 1;\n",
+      ],
+      [
+        "for-in URL rebind",
+        "const obj = { a: 1 };\nfor (URL in obj) break;\nexport const x = 1;\n",
+      ],
+    ] as const) {
+      const hits = await lintSnippet("src/review/__probe_r10_2_builtin_loop.ts", code);
+      expect(
+        hits.some((h) => h.ruleId === "fence/no-builtin-mutation"),
+        `expected fence/no-builtin-mutation for ${label}`,
+      ).toBe(true);
+    }
+
+    for (const [label, code] of [
+      [
+        "for-of imported prototype member write",
+        [
+          'import { HttpTransportError } from "../capabilities/llm-http.js";',
+          'for (HttpTransportError.prototype.toString of [() => "hidden"]) break;',
+          "export const x = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "for-in imported member write",
+        [
+          'import { DEFAULT_NOUL_GATE_POLICY } from "../decision/gate.js";',
+          "const obj = { a: 1 };",
+          "for (DEFAULT_NOUL_GATE_POLICY.maxAllowRisk in obj) break;",
+          "export const x = 1;",
+          "",
+        ].join("\n"),
+      ],
+    ] as const) {
+      const hits = await lintSnippet("src/review/__probe_r10_2_import_loop.ts", code);
+      expect(
+        hits.some((h) => h.ruleId === "fence/no-imported-member-mutation"),
+        `expected fence/no-imported-member-mutation for ${label}`,
+      ).toBe(true);
+    }
+  }, 60_000);
 });

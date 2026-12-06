@@ -1350,6 +1350,24 @@ export const fencePlugin = {
               checkWriteTarget(node, target);
             }
           },
+          ForOfStatement(node) {
+            if (node.left.type !== "VariableDeclaration") {
+              const lvalues = [];
+              collectLvalues(node.left, lvalues);
+              for (const target of lvalues) {
+                checkWriteTarget(node, target);
+              }
+            }
+          },
+          ForInStatement(node) {
+            if (node.left.type !== "VariableDeclaration") {
+              const lvalues = [];
+              collectLvalues(node.left, lvalues);
+              for (const target of lvalues) {
+                checkWriteTarget(node, target);
+              }
+            }
+          },
           UpdateExpression(node) {
             checkWriteTarget(node, node.argument);
           },
@@ -2100,13 +2118,25 @@ export const fencePlugin = {
           },
           ForOfStatement(node) {
             const right = unwrapExpr(node.right);
-            if (right === null || right === undefined) {
-              return;
-            }
             if (node.left.type === "VariableDeclaration") {
+              if (right === null || right === undefined) {
+                return;
+              }
               for (const decl of node.left.declarations) {
                 recordDestructureObjectProp(decl.id, right);
               }
+              return;
+            }
+            const lvalues = [];
+            collectLvalues(node.left, lvalues);
+            for (const target of lvalues) {
+              recordMutationTarget(
+                node,
+                target,
+                "Mutating imported bindings or Context service values is banned in src/.",
+              );
+            }
+            if (right === null || right === undefined) {
               return;
             }
             const ids = [];
@@ -2115,6 +2145,19 @@ export const fencePlugin = {
               const sym = getTsSymbol(id);
               if (sym !== undefined) {
                 varLinks.push({ sym, expr: right });
+              }
+            }
+          },
+          ForInStatement(node) {
+            if (node.left.type !== "VariableDeclaration") {
+              const lvalues = [];
+              collectLvalues(node.left, lvalues);
+              for (const target of lvalues) {
+                recordMutationTarget(
+                  node,
+                  target,
+                  "Mutating imported bindings or Context service values is banned in src/.",
+                );
               }
             }
           },

@@ -93,6 +93,8 @@ export function probeHardenRequireCodegenFlag(withCodegenFlag?: boolean): CliRes
 
 export function probeGlobalUrlRebindBlocked(): CliResult;
 
+export function probeJsonRebindRedactProtected(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

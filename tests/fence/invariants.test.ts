@@ -49,6 +49,7 @@ import {
   probeHardenOptInFailClosed,
   probeHardenRequireCodegenFlag,
   probeHardenRuntimeExport,
+  probeJsonRebindRedactProtected,
   probeLockPrepareStackTraceOption,
   probeNativeErrorSubclassesHardened,
   probePackedHardenExport,
@@ -2153,5 +2154,33 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.bufferBindingLocked).toBe(true);
     expect(parsed.cryptoBindingLocked).toBe(true);
     expect(parsed.setTimeoutBindingLocked).toBe(true);
+  }, 60_000);
+
+  it("blocks JSON global rebinding so redactSecret cannot exfiltrate credentials via fake JSON.stringify (R10-2)", () => {
+    const res = probeJsonRebindRedactProtected();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        rebindThrew: z.boolean(),
+        rebindErrorName: z.string().nullable(),
+        capturedContainsSecret: z.boolean(),
+        redactedContainsSecret: z.boolean(),
+        lockedGlobals: z.record(z.string(), z.boolean()),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect({
+      rebindThrew: parsed.rebindThrew,
+      rebindErrorName: parsed.rebindErrorName,
+      capturedContainsSecret: parsed.capturedContainsSecret,
+    }).toEqual({
+      rebindThrew: true,
+      rebindErrorName: "TypeError",
+      capturedContainsSecret: false,
+    });
+    expect(parsed.redactedContainsSecret).toBe(false);
+    for (const name of ["JSON", "Math", "Reflect", "Intl", "Atomics", "WebAssembly"]) {
+      expect(parsed.lockedGlobals[name], `expected globalThis.${name} locked`).toBe(true);
+    }
   }, 60_000);
 });
