@@ -186,10 +186,27 @@ export const lockProblems = (repoRoot = root) => {
 
 let eslintInstance;
 let snippetEslintInstance;
+const dirtySnippetTargets = new Set();
 const newEslint = () =>
   new ESLint({ cwd: root, overrideConfigFile: path.join(root, "eslint.config.mjs"), errorOnUnmatchedPattern: true });
 const makeEslint = () => (eslintInstance ??= newEslint());
 const makeSnippetEslint = () => (snippetEslintInstance ??= newEslint());
+
+const restoreDirtySnippetTargets = async (skipPath = null) => {
+  if (dirtySnippetTargets.size === 0) {
+    return;
+  }
+  const eslint = makeSnippetEslint();
+  for (const targetPath of [...dirtySnippetTargets]) {
+    if (targetPath === skipPath) {
+      continue;
+    }
+    dirtySnippetTargets.delete(targetPath);
+    if (existsSync(targetPath)) {
+      await eslint.lintText(readFileSync(targetPath, "utf8"), { filePath: targetPath });
+    }
+  }
+};
 const configCache = new Map();
 const CODEGEN_FLAG = "--disallow-code-generation-from-strings";
 const NEGATED_CODEGEN_FLAG_RE =
@@ -500,7 +517,11 @@ export const lintSnippet = async (filename, code) => {
     return lintOnDisk(filename, code, makeSnippetEslint());
   }
   const targetPath = resolveLintTextTarget(absolute, normalized);
+  await restoreDirtySnippetTargets(targetPath);
   const results = await makeSnippetEslint().lintText(code, { filePath: targetPath });
+  if (existsSync(targetPath) && TS_SOURCE_EXT_RE.test(targetPath)) {
+    dirtySnippetTargets.add(targetPath);
+  }
   return results.flatMap((result) => toHits(result.messages));
 };
 
@@ -508,6 +529,7 @@ export const lintTemporarySource = async (filename, code) => {
   if (hasDisallowedCodegenFlag()) {
     return callEslintWorker("lintTemporarySource", [filename, code]);
   }
+  await restoreDirtySnippetTargets();
   return lintOnDisk(filename, code);
 };
 
@@ -515,6 +537,7 @@ export const lintExisting = async (filename) => {
   if (hasDisallowedCodegenFlag()) {
     return callEslintWorker("lintExisting", [filename]);
   }
+  await restoreDirtySnippetTargets();
   const absolute = path.resolve(root, filename);
   const relative = path.relative(root, absolute);
   if (relative.startsWith("..") || path.isAbsolute(relative)) {
@@ -528,6 +551,7 @@ export const lintProject = async () => {
   if (hasDisallowedCodegenFlag()) {
     return callEslintWorker("lintProject", []);
   }
+  await restoreDirtySnippetTargets();
   const eslint = makeEslint();
   const results = await eslint.lintFiles([
     "src/**/*.{ts,tsx,mts,cts,js,mjs,cjs,jsx}",
