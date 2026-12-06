@@ -46,6 +46,7 @@ import {
   probeBootstrapHardenFailClosed,
   probeHardenLateGlobalAndFrozenLists,
   probeHardenOptInFailClosed,
+  probeHardenRequireCodegenFlag,
   probeHardenRuntimeExport,
   probeLockPrepareStackTraceOption,
   probeNativeErrorSubclassesHardened,
@@ -2096,5 +2097,29 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
           h.message.includes("registerClassifiedBrandCheck"),
       ),
     ).toBe(true);
+  }, 60_000);
+
+  it("throws fail-closed from hardenIntrinsics({ requireCodegenFlag: true }) when --disallow-code-generation-from-strings is inactive (release-5)", () => {
+    const ResultSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+      failedLabels: z.array(z.string()),
+    });
+
+    const unflaggedRes = probeHardenRequireCodegenFlag(false);
+    expect(unflaggedRes.status, unflaggedRes.stderr).toBe(0);
+    const unflagged = ResultSchema.parse(JSON.parse(unflaggedRes.stdout.trim()));
+    expect(unflagged.threw).toBe(true);
+    expect(unflagged.errorName).toBe("Error");
+    expect(unflagged.message).toContain("process.codegenFlag");
+    expect(unflagged.message).toContain("--disallow-code-generation-from-strings");
+    expect(unflagged.failedLabels).toContain("process.codegenFlag");
+
+    const flaggedRes = probeHardenRequireCodegenFlag(true);
+    expect(flaggedRes.status, flaggedRes.stderr).toBe(0);
+    const flagged = ResultSchema.parse(JSON.parse(flaggedRes.stdout.trim()));
+    expect(flagged.threw).toBe(false);
+    expect(flagged.failedLabels).toEqual([]);
   }, 60_000);
 });

@@ -1,5 +1,6 @@
 import { Context, Effect, Layer } from "effect";
 import { z } from "zod";
+import { isEvalBlockedByBehavior } from "./bootstrap-codegen.mjs";
 
 export const REGEXP_LEGACY_STATICS = Object.freeze([
   "input",
@@ -297,9 +298,17 @@ const collectHiddenIntrinsics = () => {
 export const hardenIntrinsics = (options = {}) => {
   const throwOnFailure = options?.throwOnFailure ?? true;
   const lockPrepareStackTrace = options?.lockPrepareStackTrace ?? true;
+  const requireCodegenFlag = options?.requireCodegenFlag === true;
   const extraTargets = Array.isArray(options?.extraTargets) ? options.extraTargets : [];
   const frozen = [];
   const failed = [];
+
+  if (requireCodegenFlag && !isEvalBlockedByBehavior()) {
+    failed.push({
+      label: "process.codegenFlag",
+      error: "EvalError guard (--disallow-code-generation-from-strings) is not active",
+    });
+  }
 
   if (lockPrepareStackTrace) {
     try {

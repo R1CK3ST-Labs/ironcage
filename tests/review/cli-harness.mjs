@@ -1093,3 +1093,45 @@ export const probeHardenLateGlobalAndFrozenLists = () => {
     stderr: res.stderr ?? "",
   };
 };
+
+export const probeHardenRequireCodegenFlag = (withCodegenFlag = false) => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const script = [
+    `import { hardenIntrinsics } from ${JSON.stringify(hardenUrl)};`,
+    "let threw = false;",
+    "let errorName = null;",
+    "let message = null;",
+    "try {",
+    "  hardenIntrinsics({ requireCodegenFlag: true });",
+    "} catch (error) {",
+    "  threw = true;",
+    '  errorName = error instanceof Error ? error.name : typeof error;',
+    '  message = error instanceof Error ? error.message : String(error);',
+    "}",
+    "const nonThrowReport = hardenIntrinsics({ requireCodegenFlag: true, throwOnFailure: false });",
+    "console.log(",
+    "  JSON.stringify({",
+    "    threw,",
+    "    errorName,",
+    "    message,",
+    "    failedLabels: nonThrowReport.failed.map((f) => f.label),",
+    "  }),",
+    ");",
+  ].join("\n");
+  const nodeArgs = withCodegenFlag
+    ? [CODEGEN_FLAG, "--input-type=module", "-e", script]
+    : ["--input-type=module", "-e", script];
+  const res = spawnSync(process.execPath, nodeArgs, {
+    cwd: repoRoot,
+    env: cleanEnv({}),
+    encoding: "utf8",
+    shell: false,
+  });
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};
