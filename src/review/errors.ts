@@ -1,36 +1,45 @@
 import { Cause, Data, Option } from "effect";
+import { freezeErrorClass } from "../shared/type-guards.js";
 
 export class ChecklistError extends Data.TaggedError("ChecklistError")<{
   readonly details: string;
 }> {}
+freezeErrorClass(ChecklistError);
 
 export class DiffError extends Data.TaggedError("DiffError")<{
   readonly details: string;
 }> {}
+freezeErrorClass(DiffError);
 
 export class IndependenceError extends Data.TaggedError("IndependenceError")<{
   readonly details: string;
 }> {}
+freezeErrorClass(IndependenceError);
 
 export class ReviewConfigError extends Data.TaggedError("ReviewConfigError")<{
   readonly details: string;
 }> {}
+freezeErrorClass(ReviewConfigError);
 
 export class ReviewProviderError extends Data.TaggedError("ReviewProviderError")<{
   readonly details: string;
 }> {}
+freezeErrorClass(ReviewProviderError);
 
 export class FindingsError extends Data.TaggedError("FindingsError")<{
   readonly details: string;
 }> {}
+freezeErrorClass(FindingsError);
 
 export class JsonParseError extends Data.TaggedError("JsonParseError")<{
   readonly details: string;
 }> {}
+freezeErrorClass(JsonParseError);
 
 export class AuthorManifestError extends Data.TaggedError("AuthorManifestError")<{
   readonly details: string;
 }> {}
+freezeErrorClass(AuthorManifestError);
 
 export type ReviewError =
   | ChecklistError

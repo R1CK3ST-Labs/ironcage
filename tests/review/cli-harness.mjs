@@ -1255,3 +1255,58 @@ export const probeJsonRebindRedactProtected = () => {
     stderr: res.stderr ?? "",
   };
 };
+
+export const probeTaggedErrorPrototypesHardened = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const llmHttpUrl = pathToFileURL(
+    path.join(repoRoot, "dist", "capabilities", "llm-http.js"),
+  ).href;
+  const script = [
+    'import { Data } from "effect";',
+    `import { hardenRuntime, inspectEffectFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    "hardenRuntime();",
+    `const { HttpTransportError } = await import(${JSON.stringify(llmHttpUrl)});`,
+    "let patchThrew = false;",
+    "let patchErrorName = null;",
+    "try {",
+    '  for (HttpTransportError.prototype.toString of [() => "hidden"]) break;',
+    "} catch (error) {",
+    "  patchThrew = true;",
+    '  patchErrorName = error instanceof Error ? error.name : typeof error;',
+    "}",
+    'const rendered = String(new HttpTransportError({ details: "boom" }));',
+    'class PostHardenTaggedErr extends Data.TaggedError("PostHardenTaggedErr") {}',
+    "const postInst = new PostHardenTaggedErr();",
+    "const effectStatus = inspectEffectFreezeStatus();",
+    "console.log(",
+    "  JSON.stringify({",
+    "    patchThrew,",
+    "    patchErrorName,",
+    "    rendered,",
+    "    postHardenTag: postInst._tag,",
+    "    postHardenName: postInst.name,",
+    '    dataErrorFrozen: effectStatus["Data.Error"] ?? false,',
+    '    dataErrorProtoFrozen: effectStatus["Data.Error.prototype"] ?? false,',
+    '    yieldableErrorFrozen: effectStatus["YieldableError"] ?? false,',
+    '    yieldableErrorProtoFrozen: effectStatus["YieldableError.prototype"] ?? false,',
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};

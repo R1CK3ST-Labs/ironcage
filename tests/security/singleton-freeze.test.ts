@@ -5,12 +5,22 @@ import { z } from "zod";
 import {
   executeAuthorizedHttp,
   HttpTransport,
+  HttpTransportError,
   HttpTransportLive,
   type HttpCall,
 } from "../../src/capabilities/llm-http.js";
 import { Logger, LoggerLive } from "../../src/capabilities/logger.js";
 import { Reachability, ReachabilityLive } from "../../src/capabilities/reachability.js";
-import { makeSecretExecLive, SecretExec } from "../../src/capabilities/secret-exec.js";
+import {
+  makeSecretExecLive,
+  SecretExec,
+  SecretExecError,
+} from "../../src/capabilities/secret-exec.js";
+import {
+  DecisionConfigError,
+  DecisionProviderError,
+  DecisionSchemaError,
+} from "../../src/decision/errors.js";
 import {
   DEFAULT_NOUL_GATE_POLICY,
   DEFAULT_SCORE_GATE_POLICY,
@@ -20,14 +30,26 @@ import { parseGatePolicyFile } from "../../src/decision/policy-file.js";
 import { DEFAULT_DIFF_GATE_POLICY } from "../../src/decision/presets.js";
 import { makeDecisionLayer } from "../../src/decision/provider.js";
 import { DecisionProvider } from "../../src/decision/gate.js";
-import { UserPayload } from "../../src/example.js";
+import { UserPayload, ValidationError } from "../../src/example.js";
 import {
+  CredentialSourceError,
   envCredentialSource,
   resolveCredential,
 } from "../../src/review/credentials.js";
+import {
+  AuthorManifestError,
+  ChecklistError,
+  DiffError,
+  FindingsError,
+  IndependenceError,
+  JsonParseError,
+  ReviewConfigError,
+  ReviewProviderError,
+} from "../../src/review/errors.js";
 import { makeReviewLayer } from "../../src/review/llm-provider.js";
 import { ReviewProvider } from "../../src/review/provider.js";
 import {
+  AuditError,
   AuditLog,
   AuditLogLive,
   Clock,
@@ -42,7 +64,12 @@ import {
   declassify,
   makeClassifiedSchema,
 } from "../../src/security/pii.js";
-import { runIroncage, readText, withTempDir } from "../review/cli-harness.mjs";
+import {
+  probeTaggedErrorPrototypesHardened,
+  runIroncage,
+  readText,
+  withTempDir,
+} from "../review/cli-harness.mjs";
 
 const SYNTHETIC_SECRET = ["FAKE", "TEST", "KEY", "000"].join("-");
 
@@ -545,5 +572,84 @@ describe("R7-1 schema facades, frozen singletons, and hostile runtime probes", (
         expect(report.serviceTagFreezeFlags[label], `expected ${label} frozen`).toBe(true);
       }
     });
+  }, 60_000);
+
+  it("freezes all 16 exported Data.TaggedError classes and Effect Data.Error/YieldableError bases (R10-3)", () => {
+    const res = probeTaggedErrorPrototypesHardened();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        patchThrew: z.boolean(),
+        patchErrorName: z.string().nullable(),
+        rendered: z.string(),
+        postHardenTag: z.string(),
+        postHardenName: z.string(),
+        dataErrorFrozen: z.boolean(),
+        dataErrorProtoFrozen: z.boolean(),
+        yieldableErrorFrozen: z.boolean(),
+        yieldableErrorProtoFrozen: z.boolean(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect({
+      patchThrew: parsed.patchThrew,
+      patchErrorName: parsed.patchErrorName,
+      renderedContainsTag: parsed.rendered.includes("HttpTransportError"),
+      renderedIsHidden: parsed.rendered === "hidden",
+    }).toEqual({
+      patchThrew: true,
+      patchErrorName: "TypeError",
+      renderedContainsTag: true,
+      renderedIsHidden: false,
+    });
+    expect(parsed.rendered).toContain("HttpTransportError");
+    expect(parsed.rendered).not.toBe("hidden");
+    expect(parsed.postHardenTag).toBe("PostHardenTaggedErr");
+    expect(parsed.postHardenName).toBe("PostHardenTaggedErr");
+    expect(parsed.dataErrorFrozen).toBe(true);
+    expect(parsed.dataErrorProtoFrozen).toBe(true);
+    expect(parsed.yieldableErrorFrozen).toBe(true);
+    expect(parsed.yieldableErrorProtoFrozen).toBe(true);
+
+    const taggedErrors: ReadonlyArray<readonly [string, { readonly prototype: object }]> = [
+      ["HttpTransportError", HttpTransportError],
+      ["SecretExecError", SecretExecError],
+      ["DecisionConfigError", DecisionConfigError],
+      ["DecisionProviderError", DecisionProviderError],
+      ["DecisionSchemaError", DecisionSchemaError],
+      ["ValidationError", ValidationError],
+      ["CredentialSourceError", CredentialSourceError],
+      ["ChecklistError", ChecklistError],
+      ["DiffError", DiffError],
+      ["IndependenceError", IndependenceError],
+      ["ReviewConfigError", ReviewConfigError],
+      ["ReviewProviderError", ReviewProviderError],
+      ["FindingsError", FindingsError],
+      ["JsonParseError", JsonParseError],
+      ["AuthorManifestError", AuthorManifestError],
+      ["AuditError", AuditError],
+    ];
+    expect(taggedErrors).toHaveLength(16);
+
+    for (const [name, errCtor] of taggedErrors) {
+      expect(Object.isFrozen(errCtor), `${name} must be frozen`).toBe(true);
+      expect(Object.isFrozen(errCtor.prototype), `${name}.prototype must be frozen`).toBe(true);
+      const tagAnonBase: unknown = Object.getPrototypeOf(errCtor);
+      const tagAnonProto: unknown = Object.getPrototypeOf(errCtor.prototype);
+      expect(Object.isFrozen(tagAnonBase), `${name} anon base must be frozen`).toBe(true);
+      expect(Object.isFrozen(tagAnonProto), `${name} anon base prototype must be frozen`).toBe(true);
+      const dataErrorCtor: unknown = Object.getPrototypeOf(tagAnonBase);
+      const dataErrorProto: unknown = Object.getPrototypeOf(tagAnonProto);
+      expect(Object.isFrozen(dataErrorCtor), `${name} Data.Error must be frozen`).toBe(true);
+      expect(Object.isFrozen(dataErrorProto), `${name} Data.Error.prototype must be frozen`).toBe(
+        true,
+      );
+      const yieldableCtor: unknown = Object.getPrototypeOf(dataErrorCtor);
+      const yieldableProto: unknown = Object.getPrototypeOf(dataErrorProto);
+      expect(Object.isFrozen(yieldableCtor), `${name} YieldableError must be frozen`).toBe(true);
+      expect(Object.isFrozen(yieldableProto), `${name} YieldableError.prototype must be frozen`).toBe(
+        true,
+      );
+    }
   }, 60_000);
 });

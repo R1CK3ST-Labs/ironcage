@@ -95,6 +95,8 @@ export function probeGlobalUrlRebindBlocked(): CliResult;
 
 export function probeJsonRebindRedactProtected(): CliResult;
 
+export function probeTaggedErrorPrototypesHardened(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

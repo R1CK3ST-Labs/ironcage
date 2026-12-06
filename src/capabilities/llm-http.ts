@@ -10,7 +10,7 @@ import {
   type ClassifiedToken,
 } from "../security/pii.js";
 import { redactSecret } from "../security/redact.js";
-import { freezeServiceTag } from "../shared/type-guards.js";
+import { freezeErrorClass, freezeServiceTag } from "../shared/type-guards.js";
 import { isNonPublicIpAddress, parsePublicHttpsUrl } from "../shared/validation.js";
 
 export const LLM_HTTP_ACTOR = "capabilities.llm-http";
@@ -45,6 +45,7 @@ export interface ExecuteHttpsOptions {
 export class HttpTransportError extends Data.TaggedError("HttpTransportError")<{
   readonly details: string;
 }> {}
+freezeErrorClass(HttpTransportError);
 
 export interface HttpTransportService {
   readonly request: (

@@ -1,4 +1,4 @@
-import { Context, Effect, Layer } from "effect";
+import { Context, Data, Effect, Layer } from "effect";
 import { z } from "zod";
 import { isEvalBlockedByBehavior } from "./bootstrap-codegen.mjs";
 
@@ -92,6 +92,13 @@ export const LOCKED_HOST_GLOBAL_NAMES = Object.freeze([
 export const SKIPPED_PROTOTYPES = Object.freeze([]);
 
 const ERROR_PROTOTYPE_TAMED_KEYS = ["name", "message", "toString", "constructor"];
+const EFFECT_ERROR_PROTOTYPE_TAMED_KEYS = [
+  "name",
+  "message",
+  "toString",
+  "toJSON",
+  "constructor",
+];
 
 const NATIVE_ERROR_PROTOTYPES = [
   ["Error.prototype", Error.prototype],
@@ -104,10 +111,13 @@ const NATIVE_ERROR_PROTOTYPES = [
   ["AggregateError.prototype", AggregateError.prototype],
 ];
 
-const tameErrorPrototype = (proto, label) => {
-  for (const key of ERROR_PROTOTYPE_TAMED_KEYS) {
+const tameErrorPrototype = (proto, label, keys = ERROR_PROTOTYPE_TAMED_KEYS) => {
+  if (proto === null || proto === undefined || (typeof proto !== "object" && typeof proto !== "function")) {
+    return;
+  }
+  for (const key of keys) {
     const desc = Object.getOwnPropertyDescriptor(proto, key);
-    if (desc === undefined || !("value" in desc)) {
+    if (desc === undefined || !("value" in desc) || desc.configurable === false) {
       continue;
     }
     const initialValue = desc.value;
@@ -569,11 +579,25 @@ export const hardenZodGlobals = () => {
   return { frozen, failed };
 };
 
+class __HardenTaggedErrorProbe extends Data.TaggedError("__HardenTaggedErrorProbe") {}
+const taggedErrorAnonBase = Object.getPrototypeOf(__HardenTaggedErrorProbe);
+const dataErrorCtor = Object.getPrototypeOf(taggedErrorAnonBase);
+const yieldableErrorCtor = Object.getPrototypeOf(dataErrorCtor);
+
+const EFFECT_ERROR_PROTOTYPES = [
+  ["Data.Error.prototype", dataErrorCtor?.prototype],
+  ["YieldableError.prototype", yieldableErrorCtor?.prototype],
+];
+
 const EFFECT_PRIMITIVE_TARGETS = [
   [
     "ServiceProto",
     Object.getPrototypeOf(Context.Service("ironcage/__BootstrapServiceProtoProbe")),
   ],
+  ["Data.Error", dataErrorCtor],
+  ["Data.Error.prototype", dataErrorCtor?.prototype],
+  ["YieldableError", yieldableErrorCtor],
+  ["YieldableError.prototype", yieldableErrorCtor?.prototype],
   ["Layer.empty", Layer.empty],
   ["Effect.void", Effect.void],
   ["Effect.undefined", Effect.undefined],
@@ -594,6 +618,16 @@ const EFFECT_PRIMITIVE_TARGETS = [
 export const hardenEffectPrimitives = () => {
   const frozen = [];
   const failed = [];
+  for (const [label, proto] of EFFECT_ERROR_PROTOTYPES) {
+    try {
+      tameErrorPrototype(proto, label, EFFECT_ERROR_PROTOTYPE_TAMED_KEYS);
+    } catch (error) {
+      failed.push({
+        label,
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      });
+    }
+  }
   for (const [label, target] of EFFECT_PRIMITIVE_TARGETS) {
     freezeIfPresent(label, target, frozen, failed);
   }

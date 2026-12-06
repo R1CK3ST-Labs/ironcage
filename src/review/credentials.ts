@@ -4,6 +4,7 @@ import { inspectKeyFormat, type KeyFormatResult } from "./key-format.js";
 import type { LlmEndpoint } from "./llm-request.js";
 import { Data, Effect } from "effect";
 import { SecretExec, type SecretExecService } from "../capabilities/secret-exec.js";
+import { freezeErrorClass } from "../shared/type-guards.js";
 import { ReviewConfigError } from "./errors.js";
 import {
   helperRequestStdin,
@@ -28,6 +29,7 @@ export type { CredentialSourceId, SourceMode } from "./key-sources.js";
 export class CredentialSourceError extends Data.TaggedError("CredentialSourceError")<{
   readonly code: "unavailable";
 }> {}
+freezeErrorClass(CredentialSourceError);
 
 export interface CredentialSource {
   readonly id: CredentialSourceId;

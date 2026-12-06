@@ -1,6 +1,6 @@
 import { Context, Data, Effect, Layer } from "effect";
 import { Logger } from "../capabilities/logger.js";
-import { freezeServiceTag } from "../shared/type-guards.js";
+import { freezeErrorClass, freezeServiceTag } from "../shared/type-guards.js";
 
 /**
  * Why a classified value was revealed.
@@ -35,6 +35,7 @@ export interface DeclassifyAuditEntry {
 export class AuditError extends Data.TaggedError("AuditError")<{
   readonly details: string;
 }> {}
+freezeErrorClass(AuditError);
 
 /** Synchronous clock so audit timestamps stay out of the error channel. */
 export interface ClockService {

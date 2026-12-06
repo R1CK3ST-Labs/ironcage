@@ -8,6 +8,7 @@ import {
   declassify,
   safeLog,
 } from "./security/pii.js";
+import { freezeErrorClass } from "./shared/type-guards.js";
 
 export interface UserPayload {
   readonly id: string;
@@ -50,6 +51,7 @@ export const UserPayload: {
 export class ValidationError extends Data.TaggedError("ValidationError")<{
   readonly message: string;
 }> {}
+freezeErrorClass(ValidationError);
 
 /**
  * Reference workflow inside the fence.

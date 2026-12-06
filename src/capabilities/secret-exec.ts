@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { Context, Data, Effect, Layer } from "effect";
-import { freezeServiceTag } from "../shared/type-guards.js";
+import { freezeErrorClass, freezeServiceTag } from "../shared/type-guards.js";
 
 export const DEFAULT_MAX_SECRET_BYTES = 4_096;
 
@@ -23,6 +23,7 @@ export const SECRET_KILL_GRACE_MS = 200;
 export class SecretExecError extends Data.TaggedError("SecretExecError")<{
   readonly code: "spawn-failed" | "timeout" | "too-large";
 }> {}
+freezeErrorClass(SecretExecError);
 
 export type SecretExecEnvProfile = "default" | "credential-helper";
 

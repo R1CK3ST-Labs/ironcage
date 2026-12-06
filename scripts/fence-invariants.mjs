@@ -2069,6 +2069,25 @@ const KNOWN_SERVICE_TAGS = [
   "ReviewProvider",
 ];
 
+const KNOWN_TAGGED_ERRORS = [
+  "HttpTransportError",
+  "SecretExecError",
+  "DecisionConfigError",
+  "DecisionProviderError",
+  "DecisionSchemaError",
+  "ValidationError",
+  "CredentialSourceError",
+  "ChecklistError",
+  "DiffError",
+  "IndependenceError",
+  "ReviewConfigError",
+  "ReviewProviderError",
+  "FindingsError",
+  "JsonParseError",
+  "AuthorManifestError",
+  "AuditError",
+];
+
 const FROZEN_SINGLETON_EXPORTS = [
   { rel: "src/capabilities/llm-http.ts", name: "HttpTransportLive", kind: "value" },
   { rel: "src/capabilities/logger.ts", name: "LoggerLive", kind: "value" },
@@ -2123,6 +2142,31 @@ const isContextServiceSuperClass = (node) => {
     cur.object.name === "Context" &&
     cur.property?.type === "Identifier" &&
     cur.property.name === "Service"
+  );
+};
+
+const isDataTaggedErrorSuperClass = (node) => {
+  let cur = node;
+  for (let depth = 0; depth < 3; depth += 1) {
+    if (cur?.type === "TSInstantiationExpression") {
+      cur = cur.expression;
+      continue;
+    }
+    if (cur?.type === "CallExpression") {
+      cur = cur.callee;
+      continue;
+    }
+    break;
+  }
+  return (
+    cur !== null &&
+    cur !== undefined &&
+    cur.type === "MemberExpression" &&
+    !cur.computed &&
+    cur.object?.type === "Identifier" &&
+    cur.object.name === "Data" &&
+    cur.property?.type === "Identifier" &&
+    cur.property.name === "TaggedError"
   );
 };
 
@@ -2276,9 +2320,124 @@ const checkFreezeServiceTagHelper = (repoRoot, problems) => {
   }
 };
 
+const checkFreezeErrorClassHelper = (repoRoot, problems) => {
+  const rel = "src/shared/type-guards.ts";
+  const fullPath = path.join(repoRoot, rel);
+  if (!existsSync(fullPath)) {
+    problems.push(`singletonFreezeProblems: missing ${rel}`);
+    return;
+  }
+  let ast;
+  try {
+    ({ ast } = tseslint.parser.parseForESLint(readFileSync(fullPath, "utf8"), {
+      sourceType: "module",
+    }));
+  } catch {
+    problems.push(`singletonFreezeProblems: failed to parse ${rel}`);
+    return;
+  }
+  let helperFn = null;
+  for (const stmt of ast.body) {
+    if (stmt.type !== "ExportNamedDeclaration" || stmt.exportKind === "type") {
+      continue;
+    }
+    const decl = stmt.declaration;
+    if (decl?.type === "FunctionDeclaration" && decl.id?.name === "freezeErrorClass") {
+      helperFn = decl;
+      break;
+    }
+    if (decl?.type === "VariableDeclaration") {
+      for (const item of decl.declarations) {
+        if (
+          item.id?.type === "Identifier" &&
+          item.id.name === "freezeErrorClass" &&
+          (item.init?.type === "ArrowFunctionExpression" || item.init?.type === "FunctionExpression")
+        ) {
+          helperFn = item.init;
+          break;
+        }
+      }
+    }
+  }
+  if (helperFn === null) {
+    problems.push(`${rel} must define and export freezeErrorClass`);
+    return;
+  }
+  const firstParam = helperFn.params?.[0];
+  const paramName =
+    firstParam?.type === "Identifier"
+      ? firstParam.name
+      : firstParam?.type === "AssignmentPattern" && firstParam.left?.type === "Identifier"
+        ? firstParam.left.name
+        : null;
+  if (paramName === null) {
+    problems.push(`${rel} freezeErrorClass must accept a named error class parameter`);
+    return;
+  }
+  const ancestorCtorVars = new Set();
+  const ancestorProtoVars = new Set();
+  walkAstNodes(helperFn.body, (node) => {
+    if (node.type === "VariableDeclarator" && node.id?.type === "Identifier") {
+      if (isObjectMethodCall(node.init, "getPrototypeOf")) {
+        const arg = node.init.arguments[0];
+        if (arg?.type === "Identifier" && arg.name === paramName) {
+          ancestorCtorVars.add(node.id.name);
+        } else if (isPrototypeMemberOf(arg, paramName)) {
+          ancestorProtoVars.add(node.id.name);
+        }
+      }
+    }
+  });
+  let freezesCtor = false;
+  let freezesCtorProto = false;
+  let freezesAncestorCtor = false;
+  let freezesAncestorProto = false;
+  walkAstNodes(helperFn.body, (node) => {
+    if (!isObjectFreezeCall(node)) {
+      return;
+    }
+    const arg = node.arguments[0];
+    if (arg?.type === "Identifier" && arg.name === paramName) {
+      freezesCtor = true;
+    } else if (isPrototypeMemberOf(arg, paramName)) {
+      freezesCtorProto = true;
+    } else if (
+      (arg?.type === "Identifier" && ancestorCtorVars.has(arg.name)) ||
+      (isObjectMethodCall(arg, "getPrototypeOf") &&
+        arg.arguments[0]?.type === "Identifier" &&
+        arg.arguments[0].name === paramName)
+    ) {
+      freezesAncestorCtor = true;
+    } else if (
+      (arg?.type === "Identifier" && ancestorProtoVars.has(arg.name)) ||
+      (isObjectMethodCall(arg, "getPrototypeOf") &&
+        isPrototypeMemberOf(arg.arguments[0], paramName))
+    ) {
+      freezesAncestorProto = true;
+    }
+  });
+  if (!freezesCtorProto) {
+    problems.push(`${rel} freezeErrorClass must call Object.freeze(${paramName}.prototype)`);
+  }
+  if (!freezesCtor) {
+    problems.push(`${rel} freezeErrorClass must call Object.freeze(${paramName})`);
+  }
+  if (!freezesAncestorProto) {
+    problems.push(
+      `${rel} freezeErrorClass must freeze ancestor prototypes (Object.getPrototypeOf(${paramName}.prototype))`,
+    );
+  }
+  if (!freezesAncestorCtor) {
+    problems.push(
+      `${rel} freezeErrorClass must freeze ancestor constructors (Object.getPrototypeOf(${paramName}))`,
+    );
+  }
+};
+
 export const singletonFreezeProblems = (repoRoot = root) => {
   const problems = [];
   checkFreezeServiceTagHelper(repoRoot, problems);
+  checkFreezeErrorClassHelper(repoRoot, problems);
 
   const srcDir = path.join(repoRoot, "src");
   const srcFiles = [];
@@ -2286,6 +2445,7 @@ export const singletonFreezeProblems = (repoRoot = root) => {
 
   const astByRel = new Map();
   const discoveredTags = new Set();
+  const discoveredTaggedErrors = new Set();
 
   for (const filePath of srcFiles) {
     const rel = path.relative(repoRoot, filePath).replaceAll("\\", "/");
@@ -2304,16 +2464,20 @@ export const singletonFreezeProblems = (repoRoot = root) => {
     astByRel.set(rel, ast);
 
     const topLevelFrozenTags = new Set();
+    const topLevelFrozenErrors = new Set();
     for (const stmt of ast.body) {
       if (
         stmt.type === "ExpressionStatement" &&
         stmt.expression?.type === "CallExpression" &&
         stmt.expression.callee?.type === "Identifier" &&
-        stmt.expression.callee.name === "freezeServiceTag" &&
         stmt.expression.arguments.length === 1 &&
         stmt.expression.arguments[0]?.type === "Identifier"
       ) {
-        topLevelFrozenTags.add(stmt.expression.arguments[0].name);
+        if (stmt.expression.callee.name === "freezeServiceTag") {
+          topLevelFrozenTags.add(stmt.expression.arguments[0].name);
+        } else if (stmt.expression.callee.name === "freezeErrorClass") {
+          topLevelFrozenErrors.add(stmt.expression.arguments[0].name);
+        }
       }
     }
 
@@ -2326,6 +2490,17 @@ export const singletonFreezeProblems = (repoRoot = root) => {
             `${rel} Context.Service tag '${tagName}' must call top-level freezeServiceTag(${tagName})`,
           );
         }
+      } else if (
+        node.type === "ClassDeclaration" &&
+        isDataTaggedErrorSuperClass(node.superClass)
+      ) {
+        const errName = node.id?.name ?? "<anonymous>";
+        discoveredTaggedErrors.add(errName);
+        if (!topLevelFrozenErrors.has(errName)) {
+          problems.push(
+            `${rel} Data.TaggedError class '${errName}' must call top-level freezeErrorClass(${errName})`,
+          );
+        }
       }
     });
   }
@@ -2334,6 +2509,14 @@ export const singletonFreezeProblems = (repoRoot = root) => {
     if (!discoveredTags.has(requiredTag)) {
       problems.push(
         `singletonFreezeProblems: expected Context.Service tag '${requiredTag}' was not found in src/`,
+      );
+    }
+  }
+
+  for (const requiredError of KNOWN_TAGGED_ERRORS) {
+    if (!discoveredTaggedErrors.has(requiredError)) {
+      problems.push(
+        `singletonFreezeProblems: expected Data.TaggedError class '${requiredError}' was not found in src/`,
       );
     }
   }

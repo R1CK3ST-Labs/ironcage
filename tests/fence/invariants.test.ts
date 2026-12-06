@@ -1884,9 +1884,13 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       "src/capabilities/reachability.ts",
       "src/capabilities/secret-exec.ts",
       "src/security/audit.ts",
+      "src/decision/errors.ts",
       "src/decision/gate.ts",
       "src/decision/presets.ts",
       "src/decision/provider.ts",
+      "src/example.ts",
+      "src/review/credentials.ts",
+      "src/review/errors.ts",
       "src/review/provider.ts",
       "src/review/llm-provider.ts",
     ];
