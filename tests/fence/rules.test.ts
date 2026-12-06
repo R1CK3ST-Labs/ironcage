@@ -1145,4 +1145,38 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
     expect(await lintExisting("src/review/credentials.ts")).toEqual([]);
     expect(await lintExisting("src/capabilities/secret-exec.ts")).toEqual([]);
   });
+
+  it("catches container push and helper-parameter holder 1-hop indirections in fence/no-imported-member-mutation (H4)", async () => {
+    const containerPushHits = await lintSnippet(
+      "src/review/__probe_h4_container_push.ts",
+      [
+        "import { ClassifiedToken } from '../security/pii.js';",
+        "const box: Array<{ safeParse: unknown }> = [];",
+        "box.push(ClassifiedToken);",
+        "box[0]!.safeParse = () => ({ success: false });",
+        "export const x = 1;",
+        "",
+      ].join("\n"),
+    );
+    expect(containerPushHits.some((h) => h.ruleId === "fence/no-imported-member-mutation")).toBe(
+      true,
+    );
+
+    const holderParamHits = await lintSnippet(
+      "src/review/__probe_h4_holder_param.ts",
+      [
+        "import { ClassifiedToken } from '../security/pii.js';",
+        "const holder = { t: ClassifiedToken };",
+        "const mutate = (h: { t: { safeParse: unknown } }) => {",
+        "  h.t.safeParse = () => ({ success: false });",
+        "};",
+        "mutate(holder);",
+        "export const x = 1;",
+        "",
+      ].join("\n"),
+    );
+    expect(holderParamHits.some((h) => h.ruleId === "fence/no-imported-member-mutation")).toBe(
+      true,
+    );
+  }, 60_000);
 });

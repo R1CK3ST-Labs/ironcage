@@ -1692,7 +1692,12 @@ export const fencePlugin = {
                   ? callee.property.name
                   : staticStringOf(callee.property);
               if (
-                (methodName === "at" || methodName === "slice" || methodName === "find") &&
+                (methodName === "at" ||
+                  methodName === "slice" ||
+                  methodName === "find" ||
+                  methodName === "get" ||
+                  methodName === "pop" ||
+                  methodName === "shift") &&
                 isProtectedExpr(callee.object, visited)
               ) {
                 return true;
@@ -1884,23 +1889,53 @@ export const fencePlugin = {
             ) {
               registerFunction(init, node.id);
             }
-            // Do not taint the local object literal container itself when properties have distinct initializers
-            // unless its type was widened away from an inline object literal.
-            if (init?.type === "ObjectExpression" && node.id.type === "Identifier") {
-              const idType = getTsType(node.id);
-              const initType = getTsType(init);
-              if (idType === initType) {
-                return;
+            recordDestructureObjectProp(node.id, init);
+          },
+          ForOfStatement(node) {
+            const right = unwrapExpr(node.right);
+            if (right === null || right === undefined) {
+              return;
+            }
+            if (node.left.type === "VariableDeclaration") {
+              for (const decl of node.left.declarations) {
+                recordDestructureObjectProp(decl.id, right);
+              }
+              return;
+            }
+            const ids = [];
+            collectPatternIdentifiers(node.left, ids);
+            for (const id of ids) {
+              const sym = getTsSymbol(id);
+              if (sym !== undefined) {
+                varLinks.push({ sym, expr: right });
               }
             }
-            recordDestructureObjectProp(node.id, init);
           },
           AssignmentExpression(node) {
             const rhs = unwrapExpr(node.right);
-            if (node.left.type === "Identifier" && rhs !== null && rhs !== undefined) {
-              const sym = getTsSymbol(node.left);
-              if (sym !== undefined) {
-                varLinks.push({ sym, expr: rhs });
+            const lhs = unwrapExpr(node.left);
+            if (rhs !== null && rhs !== undefined) {
+              if (lhs?.type === "Identifier") {
+                const sym = getTsSymbol(lhs);
+                if (sym !== undefined) {
+                  varLinks.push({ sym, expr: rhs });
+                }
+              } else if (lhs?.type === "MemberExpression") {
+                const lhsSym = getTsSymbol(lhs);
+                if (lhsSym !== undefined) {
+                  varLinks.push({ sym: lhsSym, expr: rhs });
+                }
+                let cur = unwrapExpr(lhs.object);
+                while (cur !== null && cur !== undefined) {
+                  const curSym = getTsSymbol(cur);
+                  if (curSym !== undefined) {
+                    varLinks.push({ sym: curSym, expr: rhs });
+                  }
+                  if (cur.type !== "MemberExpression") {
+                    break;
+                  }
+                  cur = unwrapExpr(cur.object);
+                }
               }
             }
             const lvalues = [];
@@ -1946,6 +1981,34 @@ export const fencePlugin = {
                   ? callee.property.name
                   : staticStringOf(callee.property);
               const obj = unwrapExpr(callee.object);
+              if (obj !== null && obj !== undefined && methodName !== null) {
+                let storedArgs = null;
+                if (methodName === "push" || methodName === "unshift") {
+                  storedArgs = node.arguments;
+                } else if (methodName === "fill" || methodName === "add") {
+                  storedArgs = node.arguments.slice(0, 1);
+                } else if (methodName === "splice") {
+                  storedArgs = node.arguments.slice(2);
+                } else if (methodName === "set") {
+                  storedArgs = node.arguments.slice(1, 2);
+                }
+                if (storedArgs !== null) {
+                  let cur = obj;
+                  while (cur !== null && cur !== undefined) {
+                    const containerSym = getTsSymbol(cur);
+                    if (containerSym !== undefined) {
+                      for (const arg of storedArgs) {
+                        const argExpr = arg.type === "SpreadElement" ? arg.argument : arg;
+                        varLinks.push({ sym: containerSym, expr: argExpr });
+                      }
+                    }
+                    if (cur.type !== "MemberExpression") {
+                      break;
+                    }
+                    cur = unwrapExpr(cur.object);
+                  }
+                }
+              }
               if (obj?.type === "Identifier" && methodName !== null) {
                 if (aliasedObjectLocals.has(obj.name) && OBJECT_MUTATORS.has(methodName)) {
                   isMutatorCall = true;
