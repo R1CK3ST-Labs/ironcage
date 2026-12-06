@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Exported `hasSealedClassifiedBox` from `ironcage/security/pii` (`src/security/pii.ts`) so `isClassifiedBox` in `src/shared/type-guards.ts` checks for a genuine `SealedBox` instance rather than duck-typed properties, and exported `./harden` (`import { hardenRuntime } from "ironcage/harden"` for full fail-closed runtime hardening across built-in intrinsics, Effect primitives, and Zod globals, alongside `import { hardenIntrinsics } from "ironcage/harden"` for built-in intrinsics only, backed by `scripts/harden-intrinsics.mjs` and `.d.mts`) in `package.json`.
+- Exported `hasSealedClassifiedBox` from `ironcage/security/pii` (`src/security/pii.ts`) so `isClassifiedBox` in `src/shared/type-guards.ts` checks for a genuine `SealedBox` instance rather than duck-typed properties, and exported `./harden` (`import { hardenRuntime } from "ironcage/harden"` for full fail-closed runtime hardening across built-in intrinsics, Effect primitives, and Zod globals, alongside `import { hardenIntrinsics } from "ironcage/harden"` for built-in intrinsics only, backed by `scripts/harden-intrinsics.mjs` and `.d.mts`) in `package.json`. Both `hardenRuntime` and `hardenIntrinsics` accept `{ lockPrepareStackTrace?: boolean }` (default `true`; CLI `bootstrap-harden.mjs` keeps it `true`); locking `Error.prepareStackTrace` by default is incompatible with libraries that assign it (`source-map-support`, `callsites`, `depd`) unless `{ lockPrepareStackTrace: false }` is passed.
 
 ### Changed
 

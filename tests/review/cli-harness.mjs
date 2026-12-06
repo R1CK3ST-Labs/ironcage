@@ -968,3 +968,51 @@ export const probeHardenRuntimeExport = () => {
     stderr: res.stderr ?? "",
   };
 };
+
+export const probeLockPrepareStackTraceOption = (lockPrepareStackTrace) => {
+  const optArg =
+    lockPrepareStackTrace === undefined
+      ? ""
+      : `{ lockPrepareStackTrace: ${String(lockPrepareStackTrace)} }`;
+  const script = [
+    'import { hardenRuntime } from "ironcage/harden";',
+    `const report = hardenRuntime(${optArg});`,
+    'const desc = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");',
+    "let assignThrew = false;",
+    "let assignErrorName = null;",
+    "let customStack = null;",
+    "try {",
+    '  Error.prepareStackTrace = (_err, sites) => `custom:${sites.length}`;',
+    '  customStack = new Error("probe").stack;',
+    "} catch (error) {",
+    "  assignThrew = true;",
+    "  assignErrorName = error instanceof Error ? error.name : typeof error;",
+    "}",
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedCount: report.failed.length,",
+    "    errorFrozen: Object.isFrozen(Error),",
+    "    writable: desc?.writable ?? null,",
+    "    configurable: desc?.configurable ?? null,",
+    "    assignThrew,",
+    "    assignErrorName,",
+    "    customStack,",
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};

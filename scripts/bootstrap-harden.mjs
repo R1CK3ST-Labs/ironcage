@@ -17,7 +17,7 @@ export {
 export const runBootstrapHarden = (deps = {}) => {
   const hardenFn = deps.hardenFn ?? hardenRuntime;
   const proc = deps.proc ?? process;
-  const report = hardenFn({ throwOnFailure: false });
+  const report = hardenFn({ throwOnFailure: false, lockPrepareStackTrace: true });
   const allFailures = Array.isArray(report?.failed) ? report.failed : [];
   if (allFailures.length > 0) {
     const first = allFailures[0];

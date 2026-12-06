@@ -42,6 +42,7 @@ import {
   probeBootstrapHardenFailClosed,
   probeHardenOptInFailClosed,
   probeHardenRuntimeExport,
+  probeLockPrepareStackTraceOption,
   probeNativeErrorSubclassesHardened,
   probePackedHardenExport,
   probeRegExpLegacyStaticsRemoved,
@@ -1799,5 +1800,35 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.zodConfigFrozen).toBe(true);
     expect(parsed.effectStatusServiceProto).toBe(true);
     expect(parsed.zodStatusConfig).toBe(true);
+  }, 60_000);
+
+  it("locks Error.prepareStackTrace by default and allows opting out with { lockPrepareStackTrace: false } (R9-9)", () => {
+    const ResultSchema = z.object({
+      failedCount: z.number(),
+      errorFrozen: z.boolean(),
+      writable: z.boolean().nullable(),
+      configurable: z.boolean().nullable(),
+      assignThrew: z.boolean(),
+      assignErrorName: z.string().nullable(),
+      customStack: z.string().nullable(),
+    });
+
+    const lockedRes = probeLockPrepareStackTraceOption();
+    expect(lockedRes.status, lockedRes.stderr).toBe(0);
+    const locked = ResultSchema.parse(JSON.parse(lockedRes.stdout.trim()));
+    expect(locked.failedCount).toBe(0);
+    expect(locked.errorFrozen).toBe(true);
+    expect(locked.writable).toBe(false);
+    expect(locked.configurable).toBe(false);
+    expect(locked.assignThrew).toBe(true);
+    expect(locked.assignErrorName).toBe("TypeError");
+
+    const unlockedRes = probeLockPrepareStackTraceOption(false);
+    expect(unlockedRes.status, unlockedRes.stderr).toBe(0);
+    const unlocked = ResultSchema.parse(JSON.parse(unlockedRes.stdout.trim()));
+    expect(unlocked.failedCount).toBe(0);
+    expect(unlocked.errorFrozen).toBe(true);
+    expect(unlocked.assignThrew).toBe(false);
+    expect(unlocked.customStack).toMatch(/^custom:\d+$/);
   }, 60_000);
 });

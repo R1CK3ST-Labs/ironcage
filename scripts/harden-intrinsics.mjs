@@ -296,21 +296,51 @@ const collectHiddenIntrinsics = () => {
 
 export const hardenIntrinsics = (options = {}) => {
   const throwOnFailure = options?.throwOnFailure ?? true;
+  const lockPrepareStackTrace = options?.lockPrepareStackTrace ?? true;
   const extraTargets = Array.isArray(options?.extraTargets) ? options.extraTargets : [];
   const frozen = [];
   const failed = [];
 
-  try {
-    Object.defineProperty(Error, "prepareStackTrace", {
-      value: Error.prepareStackTrace,
-      writable: false,
-      configurable: false,
-    });
-  } catch (error) {
-    failed.push({
-      label: "Error.prepareStackTrace",
-      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-    });
+  if (lockPrepareStackTrace) {
+    try {
+      Object.defineProperty(Error, "prepareStackTrace", {
+        value: Error.prepareStackTrace,
+        writable: false,
+        configurable: false,
+      });
+    } catch (error) {
+      failed.push({
+        label: "Error.prepareStackTrace",
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      });
+    }
+  } else {
+    try {
+      const existingDesc = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
+      if (existingDesc === undefined || existingDesc.configurable === true) {
+        let currentPrepareStackTrace = Error.prepareStackTrace;
+        Object.defineProperty(Error, "prepareStackTrace", {
+          enumerable: false,
+          configurable: true,
+          get() {
+            return currentPrepareStackTrace;
+          },
+          set(value) {
+            currentPrepareStackTrace = value;
+          },
+        });
+      } else if (typeof existingDesc.set !== "function") {
+        failed.push({
+          label: "Error.prepareStackTrace",
+          error: "TypeError: Error.prepareStackTrace is already locked non-configurable",
+        });
+      }
+    } catch (error) {
+      failed.push({
+        label: "Error.prepareStackTrace",
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      });
+    }
   }
 
   for (const [label, proto] of NATIVE_ERROR_PROTOTYPES) {

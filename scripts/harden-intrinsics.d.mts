@@ -11,6 +11,7 @@ export interface HardenReport {
 
 export interface HardenOptions {
   readonly throwOnFailure?: boolean;
+  readonly lockPrepareStackTrace?: boolean;
   readonly extraTargets?: ReadonlyArray<readonly [string, unknown]>;
 }
 
