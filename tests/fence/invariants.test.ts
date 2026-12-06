@@ -1628,4 +1628,62 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.failedCount).toBe(1);
     expect(parsed.failedLabel).toBe("unfreezable.proxy");
   }, 60_000);
+
+  it("keeps docs/threat-model.md, CHANGELOG.md, docs/fence-lock.md, docs/walkthrough.md, and docs/reviewer.md truthful on H1-H10 boundaries and known residuals (H10)", () => {
+    const threatModel = readRepoText("docs/threat-model.md");
+    const changelog = readRepoText("CHANGELOG.md");
+    const fenceLockDoc = readRepoText("docs/fence-lock.md");
+    const walkthrough = readRepoText("docs/walkthrough.md");
+    const reviewer = readRepoText("docs/reviewer.md");
+
+    for (const [docName, docText] of [
+      ["docs/threat-model.md", threatModel],
+      ["CHANGELOG.md", changelog],
+      ["docs/fence-lock.md", fenceLockDoc],
+      ["docs/walkthrough.md", walkthrough],
+      ["docs/reviewer.md", reviewer],
+    ] as const) {
+      for (const bannedClaim of [
+        "credential-source.ts",
+        "sealEnvCredential",
+        "AuthorizedHttpCallSpec",
+        "sealed at source",
+        "`src/review/` holds no plaintext",
+        "`src/review/` never holds plaintext",
+        "only declassification is in `executeAuthorizedHttp`",
+        "and only `executeAuthorizedHttp` declassifies it",
+        "prototype hooks cannot intercept sealed credentials",
+      ]) {
+        expect(docText, `${docName} must not contain stale claim: ${bannedClaim}`).not.toContain(
+          bannedClaim,
+        );
+      }
+    }
+
+    expect(threatModel).toContain("KNOWN RESIDUAL");
+    expect(threatModel).toContain("docs/design/credential-capability-redesign.md");
+    expect(threatModel).toContain("sec/credential-capability-redesign");
+    expect(threatModel).toContain("stops MUTATION only, NOT Effect dependency SUBSTITUTION");
+    expect(threatModel).toContain("throws fail-closed by default if any freeze fails");
+    expect(threatModel).toContain("fails open if a library consumer omits calling it");
+    expect(threatModel).toContain("~effect/Context/defaultValue");
+    expect(threatModel).toContain("%IteratorHelperPrototype%");
+    expect(threatModel).toContain("ServiceProto");
+    expect(threatModel).toContain("loadCliDeps()");
+
+    for (const docText of [changelog, fenceLockDoc]) {
+      expect(docText).toContain("%IteratorHelperPrototype%");
+      expect(docText).toContain("%WrapForValidIteratorPrototype%");
+      expect(docText).toContain("ServiceProto");
+      expect(docText).toContain("Layer.empty");
+      expect(docText).toContain("native Error subclass prototypes");
+      expect(docText).toContain("[\\r\\n]+");
+      expect(docText).toContain("1-hop");
+      expect(docText).toContain("throwOnFailure: false");
+    }
+
+    for (const locked of LOCK_FILES) {
+      expect(fenceLockDoc).toContain(locked);
+    }
+  });
 });
