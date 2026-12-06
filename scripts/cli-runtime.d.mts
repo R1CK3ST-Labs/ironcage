@@ -1,7 +1,14 @@
 import type { Effect, Exit, Layer } from "effect";
 
+export interface ContainedRuntimeCacheKeys {
+  readonly loggers?: string | null;
+  readonly console?: string | null;
+  readonly config?: string | null;
+}
+
 export interface ContainedRuntimeDeps {
   readonly cacheKey?: string | null;
+  readonly cacheKeys?: ContainedRuntimeCacheKeys;
   readonly proc?: {
     readonly stderr: { readonly write: (chunk: string) => unknown };
     readonly exit: (code?: number) => unknown;

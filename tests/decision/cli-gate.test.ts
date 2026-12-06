@@ -613,4 +613,130 @@ describe("runGateCommand and runFastGatePreflight mocked provider paths", () => 
     expect(Effect.runSync(Console.Console)).toBe(warmedConsole);
     expect(Effect.runSync(ConfigProvider.ConfigProvider)).toBe(warmedConfig);
   });
+
+  it("fails closed when only Logger.CurrentLoggers containment self-check fails and restores other refs (R10-7)", async () => {
+    const warmedLoggers = Effect.runSync(Logger.CurrentLoggers);
+    const warmedConsole = Effect.runSync(Console.Console);
+    const warmedPath = Effect.runSync(Config.String("PATH").pipe(Effect.option));
+    const warmedConfig = Effect.runSync(ConfigProvider.ConfigProvider);
+    expect(warmedLoggers.size).toBeGreaterThan(0);
+    expect(Option.isSome(warmedPath)).toBe(true);
+
+    const stderrChunks: string[] = [];
+    let recordedExitCode: number | undefined;
+    let effectExecuted = false;
+
+    await expect(
+      runContainedPromise(
+        Effect.sync(() => {
+          effectExecuted = true;
+          return "should-not-run";
+        }),
+        {
+          cacheKeys: { loggers: null },
+          proc: {
+            stderr: {
+              write: (chunk) => {
+                stderrChunks.push(chunk);
+              },
+            },
+            exit: (code) => {
+              recordedExitCode = code;
+            },
+          },
+        },
+      ),
+    ).rejects.toThrow(/CLI containment self-check failed/);
+
+    expect(effectExecuted).toBe(false);
+    expect(recordedExitCode).toBe(1);
+    expect(stderrChunks.join("")).toContain("ironcage: CLI containment self-check failed");
+    expect(Effect.runSync(Logger.CurrentLoggers)).toBe(warmedLoggers);
+    expect(Effect.runSync(Console.Console)).toBe(warmedConsole);
+    expect(Effect.runSync(ConfigProvider.ConfigProvider)).toBe(warmedConfig);
+  });
+
+  it("fails closed when only Console.Console containment self-check fails and restores other refs (R10-7)", async () => {
+    const warmedLoggers = Effect.runSync(Logger.CurrentLoggers);
+    const warmedConsole = Effect.runSync(Console.Console);
+    const warmedPath = Effect.runSync(Config.String("PATH").pipe(Effect.option));
+    const warmedConfig = Effect.runSync(ConfigProvider.ConfigProvider);
+    expect(warmedLoggers.size).toBeGreaterThan(0);
+    expect(Option.isSome(warmedPath)).toBe(true);
+
+    const stderrChunks: string[] = [];
+    let recordedExitCode: number | undefined;
+    let effectExecuted = false;
+
+    await expect(
+      runContainedPromise(
+        Effect.sync(() => {
+          effectExecuted = true;
+          return "should-not-run";
+        }),
+        {
+          cacheKeys: { console: null },
+          proc: {
+            stderr: {
+              write: (chunk) => {
+                stderrChunks.push(chunk);
+              },
+            },
+            exit: (code) => {
+              recordedExitCode = code;
+            },
+          },
+        },
+      ),
+    ).rejects.toThrow(/CLI containment self-check failed/);
+
+    expect(effectExecuted).toBe(false);
+    expect(recordedExitCode).toBe(1);
+    expect(stderrChunks.join("")).toContain("ironcage: CLI containment self-check failed");
+    expect(Effect.runSync(Logger.CurrentLoggers)).toBe(warmedLoggers);
+    expect(Effect.runSync(Console.Console)).toBe(warmedConsole);
+    expect(Effect.runSync(ConfigProvider.ConfigProvider)).toBe(warmedConfig);
+  });
+
+  it("fails closed when only ConfigProvider.ConfigProvider containment self-check fails and restores other refs (R10-7)", async () => {
+    const warmedLoggers = Effect.runSync(Logger.CurrentLoggers);
+    const warmedConsole = Effect.runSync(Console.Console);
+    const warmedPath = Effect.runSync(Config.String("PATH").pipe(Effect.option));
+    const warmedConfig = Effect.runSync(ConfigProvider.ConfigProvider);
+    expect(warmedLoggers.size).toBeGreaterThan(0);
+    expect(Option.isSome(warmedPath)).toBe(true);
+
+    const stderrChunks: string[] = [];
+    let recordedExitCode: number | undefined;
+    let effectExecuted = false;
+
+    await expect(
+      runContainedPromise(
+        Effect.sync(() => {
+          effectExecuted = true;
+          return "should-not-run";
+        }),
+        {
+          cacheKeys: { config: null },
+          proc: {
+            stderr: {
+              write: (chunk) => {
+                stderrChunks.push(chunk);
+              },
+            },
+            exit: (code) => {
+              recordedExitCode = code;
+            },
+          },
+        },
+      ),
+    ).rejects.toThrow(/CLI containment self-check failed/);
+
+    expect(effectExecuted).toBe(false);
+    expect(recordedExitCode).toBe(1);
+    expect(stderrChunks.join("")).toContain("ironcage: CLI containment self-check failed");
+    expect(Effect.runSync(Logger.CurrentLoggers)).toBe(warmedLoggers);
+    expect(Effect.runSync(Console.Console)).toBe(warmedConsole);
+    expect(Effect.runSync(ConfigProvider.ConfigProvider)).toBe(warmedConfig);
+  });
 });

@@ -63,15 +63,34 @@ const withContainedRootDefaults = (effect, deps = {}) =>
     const loggers = yield* Logger.CurrentLoggers;
     const con = yield* Console.Console;
     const cfg = yield* ConfigProvider.ConfigProvider;
-    const cacheKey =
+    const defaultCacheKey =
       deps.cacheKey !== undefined ? deps.cacheKey : DEFAULT_VALUE_CACHE_KEY;
+    const cacheKeys = deps.cacheKeys ?? {};
+    const loggersCacheKey =
+      cacheKeys.loggers !== undefined ? cacheKeys.loggers : defaultCacheKey;
+    const consoleCacheKey =
+      cacheKeys.console !== undefined ? cacheKeys.console : defaultCacheKey;
+    const configCacheKey =
+      cacheKeys.config !== undefined ? cacheKeys.config : defaultCacheKey;
     const proc = deps.proc ?? process;
     return yield* Effect.acquireUseRelease(
       Effect.sync(() => {
         if (containmentDepth === 0) {
-          const restoreLoggers = saveAndOverrideRef(Logger.CurrentLoggers, loggers, cacheKey);
-          const restoreConsole = saveAndOverrideRef(Console.Console, con, cacheKey);
-          const restoreConfig = saveAndOverrideRef(ConfigProvider.ConfigProvider, cfg, cacheKey);
+          const restoreLoggers = saveAndOverrideRef(
+            Logger.CurrentLoggers,
+            loggers,
+            loggersCacheKey,
+          );
+          const restoreConsole = saveAndOverrideRef(
+            Console.Console,
+            con,
+            consoleCacheKey,
+          );
+          const restoreConfig = saveAndOverrideRef(
+            ConfigProvider.ConfigProvider,
+            cfg,
+            configCacheKey,
+          );
           const restoreAll = () => {
             restoreLoggers();
             restoreConsole();
