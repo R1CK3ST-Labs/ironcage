@@ -1116,8 +1116,8 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
 
     const threatModel = readRepoText("docs/threat-model.md");
     const changelog = readRepoText("CHANGELOG.md");
-    expect(threatModel).toContain('import { hardenIntrinsics } from "ironcage/harden"');
-    expect(changelog).toContain('import { hardenIntrinsics } from "ironcage/harden"');
+    expect(threatModel).toContain('import { hardenRuntime } from "ironcage/harden"');
+    expect(changelog).toContain('import { hardenRuntime } from "ironcage/harden"');
 
     const packed = probePackedHardenExport();
     expect(packed.status, packed.stderr).toBe(0);
@@ -1399,7 +1399,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
 
     // R7-13 (PR #40 half): narrow SealedBox/prototype-hook/SecretExec claims
     expect(changelog).toContain("makeSecretExecLive");
-    expect(changelog).toContain('import { hardenIntrinsics } from "ironcage/harden"');
+    expect(changelog).toContain('import { hardenRuntime } from "ironcage/harden"');
     expect(changelog).not.toContain("invoke `hardenIntrinsics()` from `scripts/harden-intrinsics.mjs` themselves");
     expect(threatModel).toContain("makeSecretExecLive");
     expect(threatModel).toContain("null-prototype child environment and null-prototype `spawn` options");
@@ -1706,6 +1706,9 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
         "prototype hooks cannot intercept sealed credentials",
         "seals env key",
         "passes strings and sealed ClassifiedToken into Effect",
+        "isClassifiedBox",
+        "hardenIntrinsics({ throwOnFailure: false })",
+        'import { hardenIntrinsics } from "ironcage/harden"',
       ]) {
         expect(docText, `${docName} must not contain stale claim: ${bannedClaim}`).not.toContain(
           bannedClaim,
