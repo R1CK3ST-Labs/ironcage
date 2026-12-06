@@ -1845,6 +1845,10 @@ export const fencePlugin = deepFreeze({
             return isContextServiceType(argType);
           }
 
+          if (node.type === "AwaitExpression") {
+            return isProtectedExpr(node.argument, visited);
+          }
+
           if (node.type === "Identifier") {
             if (importedNames.has(node.name)) {
               return true;
@@ -1950,8 +1954,27 @@ export const fencePlugin = deepFreeze({
                   methodName === "values" ||
                   methodName === "entries" ||
                   methodName === "keys" ||
-                  methodName === "pipe") &&
+                  methodName === "pipe" ||
+                  methodName === "then") &&
                 isProtectedExpr(callee.object, visited)
+              ) {
+                return true;
+              }
+              if (
+                receiver?.type === "Identifier" &&
+                aliasedObjectLocals.has(receiver.name) &&
+                (methodName === "values" || methodName === "entries") &&
+                node.arguments.length > 0 &&
+                isProtectedExpr(node.arguments[0], visited)
+              ) {
+                return true;
+              }
+              if (
+                receiver?.type === "Identifier" &&
+                receiver.name === "Promise" &&
+                methodName === "resolve" &&
+                node.arguments.length > 0 &&
+                isProtectedExpr(node.arguments[0], visited)
               ) {
                 return true;
               }
@@ -2343,6 +2366,29 @@ export const fencePlugin = deepFreeze({
                         receiverExpr: callee.object,
                         fnSym: cbSym,
                         paramIndices: [0, 2],
+                      });
+                    }
+                  }
+                } else if (
+                  methodName === "then" &&
+                  cbNode !== null &&
+                  cbNode !== undefined
+                ) {
+                  if (
+                    cbNode.type === "ArrowFunctionExpression" ||
+                    cbNode.type === "FunctionExpression"
+                  ) {
+                    callbackLinks.push({
+                      receiverExpr: callee.object,
+                      paramSyms: collectParamSymsAt(cbNode, [0]),
+                    });
+                  } else {
+                    const cbSym = getTsSymbol(cbNode);
+                    if (cbSym !== undefined) {
+                      callbackLinks.push({
+                        receiverExpr: callee.object,
+                        fnSym: cbSym,
+                        paramIndices: [0],
                       });
                     }
                   }

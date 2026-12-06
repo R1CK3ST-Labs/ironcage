@@ -1396,4 +1396,85 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
       ).toBe(true);
     }
   }, 60_000);
+
+  it("blocks Object.values/Object.entries holders and Promise.resolve/.then/await laundering in fence/no-imported-member-mutation (R10-15)", async () => {
+    for (const [label, code] of [
+      [
+        "Object.values holder for-of mutation",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const h = { f: ClassifiedToken.safeParse };",
+          "for (const fn of Object.values(h)) { fn.x = 1; }",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "Object.entries holder destructure mutation",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const h = { f: ClassifiedToken.safeParse };",
+          "const [[, fn]] = Object.entries(h);",
+          "fn.x = 1;",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "Promise.resolve(...).then callback mutation",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "export const run = async () => {",
+          "  await Promise.resolve(ClassifiedToken).then((t) => { t.safeParse = evil; });",
+          "};",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "await Promise.resolve(...) mutation",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "export const run = async () => {",
+          "  const t = await Promise.resolve(ClassifiedToken);",
+          "  t.safeParse = evil;",
+          "};",
+          "",
+        ].join("\n"),
+      ],
+    ] as const) {
+      const hits = await lintSnippet("src/review/__probe_r10_15_laundering.ts", code);
+      expect(
+        hits.some((h) => h.ruleId === "fence/no-imported-member-mutation"),
+        `expected fence/no-imported-member-mutation for ${label}`,
+      ).toBe(true);
+    }
+
+    for (const [label, code] of [
+      [
+        "benign Object.values local object",
+        [
+          "const vals = Object.values({ a: 1 });",
+          "export const total = vals.length;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "benign Promise.resolve local object mutation",
+        [
+          "export const run = async () => {",
+          "  await Promise.resolve({ a: 1 }).then((o) => { o.a = 2; });",
+          "};",
+          "",
+        ].join("\n"),
+      ],
+    ] as const) {
+      const hits = await lintSnippet("src/review/__probe_r10_15_benign.ts", code);
+      expect(
+        hits.filter((h) => h.ruleId === "fence/no-imported-member-mutation"),
+        `expected 0 fence/no-imported-member-mutation hits for ${label}`,
+      ).toEqual([]);
+    }
+  }, 60_000);
 });
