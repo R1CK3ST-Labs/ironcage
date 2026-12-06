@@ -58,6 +58,16 @@ export function listChecklistYaml(targetRoot?: string): readonly string[];
 
 export function probeNativeErrorSubclassesHardened(): CliResult;
 
+export function probeSpawnOptionsDirectConsumer(
+  execPath: string,
+  args: readonly string[],
+  spawnOptions: {
+    readonly env: Readonly<Record<string, string>>;
+    readonly cwd?: string;
+    readonly argv0?: string;
+  },
+): CliResult;
+
 export function probeHardenOptInFailClosed(): CliResult;
 
 export function probeBootstrapHardenFailClosed(): CliResult;

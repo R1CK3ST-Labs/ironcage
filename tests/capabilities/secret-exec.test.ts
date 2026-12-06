@@ -18,6 +18,7 @@ import {
 import {
   createSyntheticCredentialHelper,
   hostNodeRuntime,
+  probeSpawnOptionsDirectConsumer,
   readText,
   runIroncage,
   withSyntheticHostSecret,
@@ -816,5 +817,58 @@ describe("secret-exec stdin", () => {
     for (const key of Object.keys(helperVars)) {
       expect(otherKeys).not.toContain(key);
     }
+  }, 60_000);
+
+  it("prevents polluted Object.prototype cwd and argv0 from reaching a child spawned from createSecretSpawnOptions (H9)", async () => {
+    await withTempDirAsync(async (pollutedCwdDir) => {
+      const runtime = hostNodeRuntime();
+      const inspectArgs = [
+        "-e",
+        "process.stdout.write([process.cwd(), process.argv0].join('\\0'))",
+      ];
+      const objProtoTarget: { cwd?: string; argv0?: string } = Object.prototype;
+      const hadCwd = Object.hasOwn(Object.prototype, "cwd");
+      const savedCwd = Object.getOwnPropertyDescriptor(Object.prototype, "cwd");
+      const hadArgv0 = Object.hasOwn(Object.prototype, "argv0");
+      const savedArgv0 = Object.getOwnPropertyDescriptor(Object.prototype, "argv0");
+      const pollutedArgv0 = "h9-polluted-argv0";
+
+      objProtoTarget.cwd = pollutedCwdDir;
+      objProtoTarget.argv0 = pollutedArgv0;
+      const childRes = await Effect.runPromise(
+        Effect.ensuring(
+          Effect.sync(() => {
+            const spawnOpts = createSecretSpawnOptions(
+              {
+                command: runtime.execPath,
+                args: inspectArgs,
+                stdin: "",
+                timeoutMs: 5_000,
+                envProfile: "default",
+              },
+              runtime.env,
+            );
+            return probeSpawnOptionsDirectConsumer(runtime.execPath, inspectArgs, spawnOpts);
+          }),
+          Effect.sync(() => {
+            if (hadCwd && savedCwd !== undefined) {
+              Object.defineProperty(Object.prototype, "cwd", savedCwd);
+            } else {
+              delete objProtoTarget.cwd;
+            }
+            if (hadArgv0 && savedArgv0 !== undefined) {
+              Object.defineProperty(Object.prototype, "argv0", savedArgv0);
+            } else {
+              delete objProtoTarget.argv0;
+            }
+          }),
+        ),
+      );
+
+      expect(childRes.status, childRes.stderr).toBe(0);
+      const [childCwd = "", childArgv0 = ""] = childRes.stdout.split("\0");
+      expect(path.resolve(childCwd)).toBe(path.resolve("."));
+      expect(childArgv0).not.toBe(pollutedArgv0);
+    });
   }, 60_000);
 });

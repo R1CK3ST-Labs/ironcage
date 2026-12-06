@@ -637,6 +637,22 @@ export const probeNativeErrorSubclassesHardened = () => {
   };
 };
 
+export const probeSpawnOptionsDirectConsumer = (execPath, args, spawnOptions) => {
+  const opts = {
+    env: spawnOptions.env,
+    encoding: "utf8",
+    shell: false,
+    ...(typeof spawnOptions.cwd === "string" ? { cwd: spawnOptions.cwd } : {}),
+    ...(typeof spawnOptions.argv0 === "string" ? { argv0: spawnOptions.argv0 } : {}),
+  };
+  const res = spawnSync(execPath, [...args], opts);
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};
+
 export const probeHardenOptInFailClosed = () => {
   const hardenUrl = pathToFileURL(
     path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
