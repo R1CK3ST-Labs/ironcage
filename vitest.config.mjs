@@ -5,5 +5,6 @@ export default defineConfig({
     environment: "node",
     include: ["tests/**/*.test.ts"],
     fileParallelism: false,
+    execArgv: ["--disallow-code-generation-from-strings"],
   },
 });

@@ -1,14 +1,52 @@
-import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import {
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { builtinModules } from "node:module";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import readline from "node:readline";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { ESLint } from "eslint";
+import aiGuard from "eslint-plugin-ai-guard";
+import ts from "typescript";
+import tseslint from "typescript-eslint";
 import {
   AGENT_GLOBAL_NAMES,
+  ALLOWED_SRC_PACKAGE_IMPORTS,
+  ALLOWED_SRC_PACKAGES,
+  AUDITED_TEST_HARNESS_FILES,
+  AUDITED_TYPE_GUARD_FILES,
+  BUILTIN_GLOBAL_NAMES,
+  BUILTIN_HOST_GLOBAL_NAMES,
+  CAPABILITY_RUNNER_RESTRICTIONS,
   CLASSIFIED_PROPERTY,
+  CONSTRUCTOR_PROPERTY,
+  FORBIDDEN_EFFECT_IMPORTS,
+  HTTP_TRANSPORT_WIRING_FILES,
   hostImportGroups,
+  isAllowedSrcPackageSpecifier,
+  NODE_BUILTIN_DEFAULT_DENY,
+  REQUIRED_SRC_SYNTAX_SELECTORS,
   REQUIRED_SYNTAX_SELECTORS,
+  SYNTAX_AMBIENT_DECLARATIONS,
+  SYNTAX_SRC_JAVASCRIPT,
+  SYNTAX_TYPE_GUARD_EXEMPT_SELECTORS,
+  SYNTAX_TYPE_PREDICATE,
+  TS_INDEX_KIND_NUMBER,
+  TS_SYMBOL_FLAGS,
+  TS_TYPE_FLAGS,
 } from "./fence-policy.mjs";
+import { EXPLICIT_INTRINSIC_NAMES } from "./harden-intrinsics.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -16,43 +54,100 @@ export const LOCK_FILES = [
   ".github/CODEOWNERS",
   ".github/workflows/ci.yml",
   ".github/workflows/review.yml",
+  ".gitleaks.toml",
+  ".npmrc",
   "eslint.config.mjs",
+  "package.json",
+  "package-lock.json",
+  "scripts/bootstrap-harden.mjs",
+  "scripts/harden-intrinsics.mjs",
+  "tests/fence/harden-preload.mjs",
+  "scripts/bootstrap-codegen.mjs",
   "scripts/cli-gate.mjs",
   "scripts/cli-init.mjs",
+  "scripts/cli-review.mjs",
+  "scripts/cli-runtime.mjs",
+  "scripts/eslint-worker.mjs",
   "scripts/fence-invariants.mjs",
   "scripts/fence-policy.mjs",
+  "scripts/ironcage-cli.mjs",
+  "scripts/ironcage-cli-main.mjs",
   "scripts/ironcage.mjs",
   "scripts/load-checklist.mjs",
   "scripts/verify-fence.mjs",
+  "src/security/pii.ts",
+  "src/shared/type-guards.ts",
+  "tests/fence/dist-eval-preload.mjs",
+  "tests/fence/singleton-hostile-probe.mjs",
+  "tests/review/cli-harness.mjs",
+  "tsconfig.build.json",
+  "tsconfig.json",
+  "vitest.config.mjs",
 ];
 
-const lockPath = path.join(root, "fence.lock.json");
+const TOOLCHAIN_LOCK_PACKAGES = [
+  "node_modules/eslint",
+  "node_modules/typescript-eslint",
+  "node_modules/eslint-plugin-ai-guard",
+  "node_modules/typescript",
+  "node_modules/@eslint/js",
+];
 
-const hashFile = (relativePath) => {
-  const content = readFileSync(path.join(root, relativePath), "utf8").replace(/\r\n/g, "\n");
+const lockFilePath = (repoRoot = root) => path.join(repoRoot, "fence.lock.json");
+
+const hashFile = (relativePath, repoRoot = root) => {
+  const content = readFileSync(path.join(repoRoot, relativePath), "utf8").replace(/\r\n/g, "\n");
   return createHash("sha256").update(content, "utf8").digest("hex");
 };
 
-export const currentHashes = () => {
+export const currentHashes = (repoRoot = root) => {
   const files = {};
   for (const relativePath of LOCK_FILES) {
-    files[relativePath] = hashFile(relativePath);
+    files[relativePath] = hashFile(relativePath, repoRoot);
   }
   return files;
 };
 
-export const writeLock = () => {
-  const payload = {
-    algorithm: "sha256",
-    files: currentHashes(),
-  };
-  writeFileSync(lockPath, `${JSON.stringify(payload, null, 2)}\n`);
+export const writeLock = (repoRoot = root) => {
+  const payload = { algorithm: "sha256", files: currentHashes(repoRoot) };
+  writeFileSync(lockFilePath(repoRoot), `${JSON.stringify(payload, null, 2)}\n`);
 };
 
-export const lockProblems = () => {
+const packageLockProblems = (repoRoot, problems) => {
+  let lockJson;
+  try {
+    lockJson = JSON.parse(readFileSync(path.join(repoRoot, "package-lock.json"), "utf8"));
+  } catch {
+    problems.push("package-lock.json could not be parsed");
+    return;
+  }
+  const pkgs = lockJson?.packages;
+  if (pkgs === null || typeof pkgs !== "object" || Array.isArray(pkgs)) {
+    problems.push("package-lock.json packages map is missing");
+    return;
+  }
+  for (const pkgPath of TOOLCHAIN_LOCK_PACKAGES) {
+    const entry = pkgs[pkgPath];
+    if (entry === null || typeof entry !== "object") {
+      problems.push(`package-lock.json is missing toolchain entry ${pkgPath}`);
+      continue;
+    }
+    if (entry.link === true) {
+      problems.push(`package-lock.json toolchain entry ${pkgPath} must not be a symlink`);
+    }
+    if (typeof entry.resolved !== "string" || !entry.resolved.startsWith("https://registry.npmjs.org/")) {
+      problems.push(`package-lock.json toolchain entry ${pkgPath} must resolve to registry.npmjs.org`);
+    }
+    if (typeof entry.integrity !== "string" || !entry.integrity.startsWith("sha512-")) {
+      problems.push(`package-lock.json toolchain entry ${pkgPath} must include sha512 integrity`);
+    }
+  }
+};
+
+export const lockProblems = (repoRoot = root) => {
   let raw;
   try {
-    raw = readFileSync(lockPath, "utf8");
+    raw = readFileSync(lockFilePath(repoRoot), "utf8");
   } catch {
     return ["fence.lock.json is missing"];
   }
@@ -62,19 +157,18 @@ export const lockProblems = () => {
   } catch {
     return ["fence.lock.json is not valid JSON"];
   }
-  const problems = [];
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     return ["fence.lock.json must be an object"];
   }
+  const problems = [];
   if (parsed.algorithm !== "sha256") {
     problems.push("fence.lock.json algorithm must be sha256");
   }
   const recorded = parsed.files;
   if (recorded === null || typeof recorded !== "object" || Array.isArray(recorded)) {
-    problems.push("fence.lock.json files must be an object");
-    return problems;
+    return [...problems, "fence.lock.json files must be an object"];
   }
-  const expected = currentHashes();
+  const expected = currentHashes(repoRoot);
   for (const relativePath of LOCK_FILES) {
     if (recorded[relativePath] !== expected[relativePath]) {
       problems.push(`fence lock mismatch for ${relativePath}`);
@@ -85,18 +179,121 @@ export const lockProblems = () => {
       problems.push(`fence.lock.json has unexpected file ${key}`);
     }
   }
+  packageLockProblems(repoRoot, problems);
   return problems;
 };
 
 let eslintInstance;
 let snippetEslintInstance;
-
 const newEslint = () =>
   new ESLint({ cwd: root, overrideConfigFile: path.join(root, "eslint.config.mjs"), errorOnUnmatchedPattern: true });
 const makeEslint = () => (eslintInstance ??= newEslint());
 const makeSnippetEslint = () => (snippetEslintInstance ??= newEslint());
-
 const configCache = new Map();
+const CODEGEN_FLAG = "--disallow-code-generation-from-strings";
+const NEGATED_CODEGEN_FLAG_RE =
+  /^--(?:no[-_]?disallow[-_]code[-_]generation[-_]from[-_]strings|disallow[-_]code[-_]generation[-_]from[-_]strings=(?:false|0))$/i;
+
+const isCodegenBlockedByBehavior = () => {
+  try {
+    const fnCtor = (() => {}).constructor;
+    fnCtor("return 1");
+    return false;
+  } catch (error) {
+    return error instanceof EvalError;
+  }
+};
+
+const hasDisallowedCodegenFlag = () =>
+  !NODE_OPTIONS_NEGATED_CHECK() &&
+  !process.execArgv.some((arg) => NEGATED_CODEGEN_FLAG_RE.test(arg)) &&
+  isCodegenBlockedByBehavior();
+
+function NODE_OPTIONS_NEGATED_CHECK() {
+  const opts = process.env.NODE_OPTIONS;
+  if (typeof opts !== "string" || opts.trim().length === 0) {
+    return false;
+  }
+  return opts
+    .trim()
+    .split(/\s+/)
+    .some((tok) => NEGATED_CODEGEN_FLAG_RE.test(tok.replace(/^["']|["']$/g, "")));
+}
+
+const serializeConfig = (cfg) =>
+  cfg === undefined || cfg === null
+    ? undefined
+    : {
+        linterOptions:
+          cfg.linterOptions === undefined
+            ? undefined
+            : {
+                noInlineConfig: cfg.linterOptions.noInlineConfig,
+                reportUnusedDisableDirectives: cfg.linterOptions.reportUnusedDisableDirectives,
+              },
+        rules: cfg.rules ?? {},
+      };
+
+let workerState = null;
+let nextRpcId = 1;
+
+const getEslintWorker = () => {
+  if (workerState !== null) {
+    return workerState;
+  }
+  const workerPath = path.join(root, "scripts", "eslint-worker.mjs");
+  const child = spawn(process.execPath, [workerPath], {
+    cwd: root,
+    stdio: ["pipe", "pipe", "inherit"],
+    shell: false,
+  });
+  const pending = new Map();
+  const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const settleAll = (err) => {
+    for (const { reject } of pending.values()) {
+      reject(err);
+    }
+    pending.clear();
+    workerState = null;
+  };
+  rl.on("line", (line) => {
+    if (line.length === 0) return;
+    const msg = JSON.parse(line);
+    const entry = pending.get(msg.id);
+    if (entry === undefined) return;
+    pending.delete(msg.id);
+    if (pending.size === 0) {
+      child.stdout.unref();
+      child.unref();
+    }
+    if (msg.ok) {
+      entry.resolve(msg.value);
+    } else {
+      entry.reject(new Error(msg.error));
+    }
+  });
+  child.on("error", (err) => settleAll(err));
+  child.on("exit", (code) =>
+    settleAll(new Error(`eslint-worker exited with code ${String(code)}`)),
+  );
+  process.once("exit", () => {
+    child.kill();
+  });
+  child.stdout.unref();
+  child.unref();
+  workerState = { child, pending };
+  return workerState;
+};
+
+const callEslintWorker = (op, args = []) =>
+  new Promise((resolve, reject) => {
+    const state = getEslintWorker();
+    const id = nextRpcId++;
+    state.pending.set(id, { resolve, reject });
+    state.child.ref();
+    state.child.stdout.ref();
+    state.child.stdin.write(`${JSON.stringify({ id, op, args })}\n`);
+  });
 
 const cachedConfig = async (filename) => {
   const absolute = path.resolve(root, filename);
@@ -104,25 +301,22 @@ const cachedConfig = async (filename) => {
   if (cached !== undefined) {
     return cached;
   }
-  const config = await makeEslint().calculateConfigForFile(absolute);
-  configCache.set(absolute, config);
+  const config = hasDisallowedCodegenFlag()
+    ? await callEslintWorker("calculateFileConfig", [filename])
+    : serializeConfig(await makeEslint().calculateConfigForFile(absolute));
+  if (config !== undefined) {
+    configCache.set(absolute, config);
+  }
   return config;
 };
 
+export const calculateFileConfig = async (filename) => cachedConfig(filename);
+
 const severityOf = (ruleValue) => {
-  if (ruleValue === undefined || ruleValue === 0 || ruleValue === "off") {
-    return "off";
-  }
+  if (ruleValue === undefined || ruleValue === 0 || ruleValue === "off") return "off";
   const level = Array.isArray(ruleValue) ? ruleValue[0] : ruleValue;
-  if (level === 0 || level === "off") {
-    return "off";
-  }
-  if (level === 1 || level === "warn") {
-    return "warn";
-  }
-  if (level === 2 || level === "error") {
-    return "error";
-  }
+  if (level === 2 || level === "error") return "error";
+  if (level === 1 || level === "warn") return "warn";
   return "off";
 };
 
@@ -138,36 +332,104 @@ const namedOptions = (ruleValue, field) => {
   return names;
 };
 
-const collectStrings = (value, into) => {
-  if (typeof value === "string") {
-    into.add(value);
-    return;
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      collectStrings(item, into);
+const walkSourceTree = (dir, repoRoot, problems) => {
+  const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  );
+  for (const entry of entries) {
+    const fullPath = path.join(dir, entry.name);
+    const relativePath = path.relative(repoRoot, fullPath).replaceAll("\\", "/");
+    if (entry.isSymbolicLink()) {
+      problems.push(`src/ may not contain symbolic links: ${relativePath}`);
+      continue;
     }
-    return;
-  }
-  if (value !== null && typeof value === "object") {
-    for (const item of Object.values(value)) {
-      collectStrings(item, into);
+    if (entry.isDirectory()) {
+      walkSourceTree(fullPath, repoRoot, problems);
+      continue;
+    }
+    const allowed =
+      entry.isFile() &&
+      (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) &&
+      !/\.d\./i.test(entry.name);
+    if (!allowed) {
+      problems.push(`src/ may contain only .ts and .tsx source files: ${relativePath}`);
     }
   }
 };
 
-const toHits = (messages) =>
-  messages.map((message) => ({
-    ruleId: message.ruleId ?? null,
-    message: message.message,
-  }));
-
-const requireConfig = async (relativePath) => {
-  const config = await cachedConfig(relativePath);
-  if (config === undefined || config === null) {
-    return undefined;
+export const sourceTreeProblems = (repoRoot = root) => {
+  const srcDir = path.join(repoRoot, "src");
+  if (!existsSync(srcDir)) {
+    return ["src/ directory is missing"];
   }
-  return config;
+  const problems = [];
+  walkSourceTree(srcDir, repoRoot, problems);
+  return problems;
+};
+
+const toHits = (messages) =>
+  messages.map((message) => ({ ruleId: message.ruleId ?? null, message: message.message }));
+
+const requireConfig = async (relativePath) => (await cachedConfig(relativePath)) ?? undefined;
+
+const uniqueProbeRelative = (normalized) => {
+  const id = randomUUID();
+  const declMatch = /(\.d\.[^/]+)$/i.exec(normalized);
+  if (declMatch !== null) {
+    const idx = declMatch.index;
+    return `${normalized.slice(0, idx)}-${id}${normalized.slice(idx)}`;
+  }
+  const ext = path.posix.extname(normalized);
+  const stem = ext.length > 0 ? normalized.slice(0, -ext.length) : normalized;
+  return `${stem}-${id}${ext}`;
+};
+
+const isThenable = (value) =>
+  value !== null &&
+  (typeof value === "object" || typeof value === "function") &&
+  typeof value.then === "function";
+
+const prepareTemporaryTarget = (filename, options = {}) => {
+  const baseRoot = options.rootDir ?? root;
+  const unique = options.unique ?? true;
+  const requestedAbsolute = path.resolve(baseRoot, filename);
+  const requestedRelative = path.relative(baseRoot, requestedAbsolute);
+  if (requestedRelative.startsWith("..") || path.isAbsolute(requestedRelative)) {
+    throw new Error(`probe path escapes the repository: ${filename}`);
+  }
+  if (existsSync(requestedAbsolute)) {
+    throw new Error(`refusing to overwrite existing file: ${filename}`);
+  }
+  const normalized = requestedRelative.replaceAll("\\", "/");
+  const createdRelative = unique ? uniqueProbeRelative(normalized) : normalized;
+  const targetAbsolute = path.resolve(baseRoot, createdRelative);
+  return { createdRelative, targetAbsolute };
+};
+
+export const withTemporarySourceFile = (filename, code, fn, options = {}) => {
+  const { createdRelative, targetAbsolute } = prepareTemporaryTarget(filename, options);
+  writeFileSync(targetAbsolute, code, { flag: "wx" });
+  try {
+    const result = fn(createdRelative);
+    if (isThenable(result)) {
+      throw new Error(
+        "withTemporarySourceFile callback returned a Promise; use withTemporarySourceFileAsync",
+      );
+    }
+    return result;
+  } finally {
+    unlinkSync(targetAbsolute);
+  }
+};
+
+export const withTemporarySourceFileAsync = async (filename, code, fn, options = {}) => {
+  const { createdRelative, targetAbsolute } = prepareTemporaryTarget(filename, options);
+  writeFileSync(targetAbsolute, code, { flag: "wx" });
+  try {
+    return await fn(createdRelative);
+  } finally {
+    unlinkSync(targetAbsolute);
+  }
 };
 
 const lintOnDisk = async (filename, code, eslint = makeEslint()) => {
@@ -176,20 +438,36 @@ const lintOnDisk = async (filename, code, eslint = makeEslint()) => {
   if (relative.startsWith("..") || path.isAbsolute(relative)) {
     return [{ ruleId: null, message: `probe path escapes the repository: ${filename}` }];
   }
-  writeFileSync(absolute, code);
-  try {
-    const results = await eslint.lintFiles([absolute]);
+  if (/\.[cm]?jsx?$/i.test(filename)) {
+    const results = await eslint.lintText(code, { filePath: absolute });
     return results.flatMap((result) => toHits(result.messages));
-  } finally {
-    unlinkSync(absolute);
   }
+  return withTemporarySourceFileAsync(filename, code, async (createdRelPath) => {
+    const results = await eslint.lintFiles([path.resolve(root, createdRelPath)]);
+    return results.flatMap((result) => toHits(result.messages));
+  });
 };
+
+const SPECIAL_SRC_FILES = new Set([
+  "logger.ts",
+  "llm-http.ts",
+  "secret-exec.ts",
+  "type-guards.ts",
+  "provider.ts",
+  "llm-provider.ts",
+]);
 
 const findDirTsTarget = (dir, normalized) => {
   if (!existsSync(dir)) return undefined;
   const skipLogger = normalized.startsWith("src/capabilities/");
   const match = readdirSync(dir, { withFileTypes: true })
-    .filter((d) => d.isFile() && d.name.endsWith(".ts") && !d.name.endsWith(".d.ts") && !(skipLogger && d.name === "logger.ts"))
+    .filter(
+      (d) =>
+        d.isFile() &&
+        d.name.endsWith(".ts") &&
+        !d.name.endsWith(".d.ts") &&
+        !(SPECIAL_SRC_FILES.has(d.name) && (d.name !== "logger.ts" || skipLogger)),
+    )
     .map((d) => d.name)
     .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))[0];
   return match === undefined ? undefined : path.join(dir, match);
@@ -197,6 +475,7 @@ const findDirTsTarget = (dir, normalized) => {
 
 const resolveLintTextTarget = (absolute, normalized) => {
   if (existsSync(absolute)) return absolute;
+  if (/\.[cm]?jsx?$/i.test(normalized)) return absolute;
   if (!normalized.endsWith(".ts")) return absolute;
   if (!normalized.startsWith("src/") && !normalized.startsWith("tests/")) return absolute;
   const sibling = findDirTsTarget(path.dirname(absolute), normalized);
@@ -207,6 +486,9 @@ const resolveLintTextTarget = (absolute, normalized) => {
 };
 
 export const lintSnippet = async (filename, code) => {
+  if (hasDisallowedCodegenFlag()) {
+    return callEslintWorker("lintSnippet", [filename, code]);
+  }
   const absolute = path.resolve(root, filename);
   const relative = path.relative(root, absolute);
   if (relative.startsWith("..") || path.isAbsolute(relative)) {
@@ -221,9 +503,17 @@ export const lintSnippet = async (filename, code) => {
   return results.flatMap((result) => toHits(result.messages));
 };
 
-export const lintTemporarySource = lintOnDisk;
+export const lintTemporarySource = async (filename, code) => {
+  if (hasDisallowedCodegenFlag()) {
+    return callEslintWorker("lintTemporarySource", [filename, code]);
+  }
+  return lintOnDisk(filename, code);
+};
 
 export const lintExisting = async (filename) => {
+  if (hasDisallowedCodegenFlag()) {
+    return callEslintWorker("lintExisting", [filename]);
+  }
   const absolute = path.resolve(root, filename);
   const relative = path.relative(root, absolute);
   if (relative.startsWith("..") || path.isAbsolute(relative)) {
@@ -234,10 +524,13 @@ export const lintExisting = async (filename) => {
 };
 
 export const lintProject = async () => {
+  if (hasDisallowedCodegenFlag()) {
+    return callEslintWorker("lintProject", []);
+  }
   const eslint = makeEslint();
   const results = await eslint.lintFiles([
-    "src/**/*.ts",
-    "tests/**/*.ts",
+    "src/**/*.{ts,tsx,mts,cts,js,mjs,cjs,jsx}",
+    "tests/**/*.{ts,tsx,mts,cts,js,mjs,cjs,jsx}",
     "eslint.config.mjs",
     "scripts/**/*.mjs",
     "vitest.config.mjs",
@@ -250,6 +543,67 @@ export const lintProject = async () => {
   }));
 };
 
+const RUNNER_NAME_RE = /(?:Live$|^make[A-Z].*Live$|^(?:execute|run|probe)(?:[A-Z_]|$))/;
+
+const readValueExports = (filePath) => {
+  const source = readFileSync(filePath, "utf8");
+  const { ast } = tseslint.parser.parseForESLint(source, { sourceType: "module" });
+  const exportsSet = new Set();
+  for (const stmt of ast.body) {
+    if (stmt.type !== "ExportNamedDeclaration" || stmt.exportKind === "type") {
+      continue;
+    }
+    const decl = stmt.declaration;
+    if (decl?.type === "VariableDeclaration") {
+      for (const item of decl.declarations) {
+        if (item.id?.type === "Identifier") exportsSet.add(item.id.name);
+      }
+    } else if (
+      (decl?.type === "FunctionDeclaration" || decl?.type === "ClassDeclaration" || decl?.type === "TSEnumDeclaration") &&
+      decl.id?.name
+    ) {
+      exportsSet.add(decl.id.name);
+    }
+    for (const spec of stmt.specifiers ?? []) {
+      if (spec.exportKind !== "type" && spec.exported?.type === "Identifier") {
+        exportsSet.add(spec.exported.name);
+      }
+    }
+  }
+  return exportsSet;
+};
+
+export const capabilityExportProblems = (
+  restrictions = CAPABILITY_RUNNER_RESTRICTIONS,
+  repoRoot = root,
+) => {
+  const problems = [];
+  for (const entry of restrictions) {
+    const filePath = path.join(repoRoot, `${entry.modulePath}.ts`);
+    if (!existsSync(filePath)) {
+      problems.push(`capability module missing for ${entry.modulePath}.ts`);
+      continue;
+    }
+    const valueExports = readValueExports(filePath);
+    const facade = Array.isArray(entry.auditedFacadeExports) ? entry.auditedFacadeExports : [];
+    const expectedFacade = entry.modulePath === "src/capabilities/llm-http" ? ["executeAuthorizedHttp"] : [];
+    if (facade.length !== expectedFacade.length || !expectedFacade.every((n) => facade.includes(n))) {
+      problems.push(`${entry.modulePath} auditedFacadeExports widened beyond ${expectedFacade.join(", ")}`);
+    }
+    for (const banned of [...entry.importNames, ...facade]) {
+      if (!valueExports.has(banned)) {
+        problems.push(`${entry.modulePath}.ts does not export ${banned} listed in CAPABILITY_RUNNER_RESTRICTIONS`);
+      }
+    }
+    for (const exported of valueExports) {
+      if (RUNNER_NAME_RE.test(exported) && !entry.importNames.includes(exported) && !facade.includes(exported)) {
+        problems.push(`${entry.modulePath}.ts exports unlisted runner ${exported}`);
+      }
+    }
+  }
+  return problems;
+};
+
 const pushMissing = (problems, label, actual, required) => {
   for (const item of required) {
     if (!actual.includes(item)) {
@@ -258,130 +612,1227 @@ const pushMissing = (problems, label, actual, required) => {
   }
 };
 
-const checkAgentConfig = (agent, problems) => {
-  const agentOptions = agent.linterOptions ?? {};
-  if (agentOptions.noInlineConfig !== true) {
-    problems.push("agent files must set linterOptions.noInlineConfig");
+const checkNamedImportsOption = (label, mb, problems) => {
+  const pkgImports = mb?.allowedPackageImports;
+  const eff = Array.isArray(pkgImports?.effect) ? pkgImports.effect : [];
+  const zodList = Array.isArray(pkgImports?.zod) ? pkgImports.zod : [];
+  const reqEff = ALLOWED_SRC_PACKAGE_IMPORTS.effect;
+  const reqZod = ALLOWED_SRC_PACKAGE_IMPORTS.zod;
+  if (
+    eff.length !== reqEff.length ||
+    !reqEff.every((n) => eff.includes(n)) ||
+    zodList.length !== reqZod.length ||
+    !reqZod.every((n) => zodList.includes(n))
+  ) {
+    problems.push(`${label} fence/module-boundary allowedPackageImports are invalid or widened`);
   }
-  if (agentOptions.reportUnusedDisableDirectives !== "error" && agentOptions.reportUnusedDisableDirectives !== 2) {
-    problems.push("agent files must report unused disable directives as errors");
-  }
-  const agentRules = agent.rules ?? {};
-  const requiredErrors = [
-    "no-console",
-    "no-eval",
-    "no-new-func",
-    "@typescript-eslint/no-explicit-any",
-    "@typescript-eslint/consistent-type-assertions",
-    "@typescript-eslint/ban-ts-comment",
-    "@typescript-eslint/no-require-imports",
-    "@typescript-eslint/no-implied-eval",
-    "@typescript-eslint/restrict-template-expressions",
-    "no-restricted-syntax",
-    "no-restricted-globals",
-    "no-restricted-imports",
-    "no-restricted-properties",
-    "no-warning-comments",
-  ];
-  for (const ruleId of requiredErrors) {
-    if (severityOf(agentRules[ruleId]) !== "error") {
-      problems.push(`src/example.ts must error on ${ruleId}`);
-    }
-  }
-  pushMissing(problems, "restricted globals", namedOptions(agentRules["no-restricted-globals"], "name"), AGENT_GLOBAL_NAMES);
-  pushMissing(problems, "syntax selectors", namedOptions(agentRules["no-restricted-syntax"], "selector"), REQUIRED_SYNTAX_SELECTORS);
+};
+
+const checkImportPolicy = (label, rules, allowedImports, expectedAllowHttpLive, problems) => {
+  const importPatterns = ruleOptions(rules["no-restricted-imports"]).flatMap((opt) =>
+    opt !== null && typeof opt === "object" && Array.isArray(opt.patterns) ? opt.patterns : [],
+  );
   const importGroups = new Set();
-  collectStrings(ruleOptions(agentRules["no-restricted-imports"]), importGroups);
-  for (const group of hostImportGroups) {
-    if (!importGroups.has(group)) {
-      problems.push(`host import ban is missing ${group}`);
+  for (const pattern of importPatterns) {
+    if (pattern !== null && typeof pattern === "object" && Array.isArray(pattern.group)) {
+      for (const entry of pattern.group) {
+        if (typeof entry === "string") importGroups.add(entry);
+      }
     }
   }
-  const properties = namedOptions(agentRules["no-restricted-properties"], "property");
-  if (!properties.includes(CLASSIFIED_PROPERTY)) {
-    problems.push("classified property access must stay banned");
+  for (const group of [...hostImportGroups, ...NODE_BUILTIN_DEFAULT_DENY]) {
+    if (!importGroups.has(group)) problems.push(`${label} host import ban is missing ${group}`);
   }
+  for (const restriction of CAPABILITY_RUNNER_RESTRICTIONS) {
+    const match = importPatterns.find((p) => p !== null && typeof p === "object" && p.regex === restriction.regex);
+    if (match === undefined) {
+      problems.push(`${label} capability import ban is missing pattern ${restriction.regex}`);
+      continue;
+    }
+    const restricted = Array.isArray(match.importNames) ? match.importNames : [];
+    for (const name of restriction.importNames) {
+      if (!allowedImports.includes(name) && !restricted.includes(name)) {
+        problems.push(`${label} capability import ban for ${restriction.regex} is missing ${name}`);
+      }
+    }
+  }
+  if (severityOf(rules["fence/module-boundary"]) !== "error") {
+    problems.push(`${label} must enable fence/module-boundary allowlist`);
+    return;
+  }
+  const mb = ruleOptions(rules["fence/module-boundary"])[0];
+  const pkgs = Array.isArray(mb?.allowedPackages) ? mb.allowedPackages : [];
+  if (
+    mb?.mode !== "src-allowlist" ||
+    pkgs.length !== ALLOWED_SRC_PACKAGES.length ||
+    !ALLOWED_SRC_PACKAGES.every((p) => pkgs.includes(p)) ||
+    !pkgs.every((p) => ALLOWED_SRC_PACKAGES.includes(p)) ||
+    Boolean(mb?.allowHttpTransportLiveImport) !== expectedAllowHttpLive ||
+    mb?.forbidHttpTransportLiveReexport !== true
+  ) {
+    problems.push(`${label} fence/module-boundary allowlist options are invalid or widened`);
+  }
+  checkNamedImportsOption(label, mb, problems);
+};
+
+const checkTsAgentRules = (label, config, { allowPredicate = false, allowHttpLive = false } = {}, problems) => {
+  if (config.linterOptions?.noInlineConfig !== true) problems.push(`${label} must set linterOptions.noInlineConfig`);
+  const unused = config.linterOptions?.reportUnusedDisableDirectives;
+  if (unused !== "error" && unused !== 2) problems.push(`${label} must report unused disable directives as errors`);
+  const rules = config.rules ?? {};
+  const required = [
+    "no-console", "no-eval", "no-new-func",
+    "@typescript-eslint/no-explicit-any", "@typescript-eslint/no-unsafe-argument",
+    "@typescript-eslint/no-unsafe-assignment", "@typescript-eslint/no-unsafe-call",
+    "@typescript-eslint/no-unsafe-member-access", "@typescript-eslint/no-unsafe-return",
+    "@typescript-eslint/consistent-type-assertions", "@typescript-eslint/ban-ts-comment",
+    "@typescript-eslint/no-require-imports", "@typescript-eslint/no-implied-eval",
+    "@typescript-eslint/restrict-template-expressions",
+    "no-restricted-syntax", "no-restricted-globals", "no-restricted-imports",
+    "no-restricted-properties", "no-warning-comments",
+    ...Object.keys(aiGuard.configs.strict.rules),
+  ];
+  for (const id of required) {
+    if (severityOf(rules[id]) !== "error") problems.push(`${label} must error on ${id}`);
+  }
+  const bansAssertions = ruleOptions(rules["@typescript-eslint/consistent-type-assertions"]).some(
+    (o) => o !== null && typeof o === "object" && o.assertionStyle === "never",
+  );
+  if (!bansAssertions) problems.push(`${label} must set consistent-type-assertions to never`);
+  pushMissing(problems, `${label} restricted globals`, namedOptions(rules["no-restricted-globals"], "name"), AGENT_GLOBAL_NAMES);
+  const expectedSelectors = allowPredicate
+    ? REQUIRED_SRC_SYNTAX_SELECTORS.filter((s) => !SYNTAX_TYPE_GUARD_EXEMPT_SELECTORS.includes(s))
+    : REQUIRED_SRC_SYNTAX_SELECTORS;
+  pushMissing(problems, `${label} syntax selectors`, namedOptions(rules["no-restricted-syntax"], "selector"), expectedSelectors);
+  const props = namedOptions(rules["no-restricted-properties"], "property");
+  pushMissing(problems, `${label} restricted properties`, props, [CLASSIFIED_PROPERTY, CONSTRUCTOR_PROPERTY]);
+  if (severityOf(rules["fence/no-dynamic-computed-key"]) !== "error") {
+    problems.push(`${label} must error on fence/no-dynamic-computed-key`);
+  }
+  if (severityOf(rules["fence/no-builtin-mutation"]) !== "error") {
+    problems.push(`${label} must error on fence/no-builtin-mutation`);
+  }
+  if (severityOf(rules["fence/no-effect-escape"]) !== "error") {
+    problems.push(`${label} must error on fence/no-effect-escape`);
+  }
+  if (severityOf(rules["fence/no-imported-member-mutation"]) !== "error") {
+    problems.push(`${label} must error on fence/no-imported-member-mutation`);
+  }
+  checkImportPolicy(label, rules, allowHttpLive ? ["HttpTransportLive"] : [], allowHttpLive, problems);
 };
 
 const checkLoggerConfig = (logger, problems) => {
-  const loggerRules = logger.rules ?? {};
-  if (severityOf(loggerRules["no-console"]) !== "off") {
-    problems.push("logger.ts is the only console adapter and must be exempt from no-console");
-  }
-  const loggerGlobals = namedOptions(loggerRules["no-restricted-globals"], "name");
-  if (loggerGlobals.includes("console")) {
-    problems.push("logger.ts must not ban the console identifier it is audited to use");
-  }
-  if (!loggerGlobals.includes("process") || !loggerGlobals.includes("globalThis")) {
-    problems.push("logger.ts must still ban process and globalThis");
-  }
-  if (severityOf(loggerRules["no-restricted-imports"]) !== "off") {
-    problems.push("src/capabilities/ must stay exempt from the host import ban");
-  }
+  const rules = logger.rules ?? {};
+  if (severityOf(rules["no-console"]) !== "off") problems.push("logger.ts must stay exempt from no-console");
+  const globals = namedOptions(rules["no-restricted-globals"], "name");
+  if (globals.includes("console")) problems.push("logger.ts must not ban console");
+  if (!globals.includes("process") || !globals.includes("globalThis")) problems.push("logger.ts must still ban process and globalThis");
+  pushMissing(problems, "logger syntax selectors", namedOptions(rules["no-restricted-syntax"], "selector"), SYNTAX_AMBIENT_DECLARATIONS);
+  if (severityOf(rules["no-restricted-imports"]) !== "off") problems.push("src/capabilities/ must stay exempt from host import ban");
 };
 
-const checkCapabilityConfig = (capability, problems) => {
-  const capabilityRules = capability.rules ?? {};
-  if (severityOf(capabilityRules["no-console"]) !== "error") {
-    problems.push("capabilities other than logger.ts must ban console");
+const checkCapabilityConfig = (cap, problems) => {
+  const rules = cap.rules ?? {};
+  if (severityOf(rules["no-console"]) !== "error") problems.push("capabilities other than logger.ts must ban console");
+  const globals = namedOptions(rules["no-restricted-globals"], "name");
+  if (!globals.includes("console") || !globals.includes("process") || !globals.includes("globalThis")) {
+    problems.push("capabilities other than logger.ts must ban console, process, and globalThis");
   }
-  if (!namedOptions(capabilityRules["no-restricted-globals"], "name").includes("console")) {
-    problems.push("capabilities other than logger.ts must ban the console global");
+  pushMissing(problems, "capability syntax selectors", namedOptions(rules["no-restricted-syntax"], "selector"), REQUIRED_SRC_SYNTAX_SELECTORS);
+  if (severityOf(rules["no-restricted-imports"]) !== "off") problems.push("src/capabilities/ must stay exempt from host import ban");
+  if (severityOf(rules["fence/no-dynamic-computed-key"]) !== "error") {
+    problems.push("src/capabilities/ must error on fence/no-dynamic-computed-key");
   }
-  if (severityOf(capabilityRules["no-restricted-imports"]) !== "off") {
-    problems.push("src/capabilities/ must stay exempt from the host import ban");
+  if (severityOf(rules["fence/no-builtin-mutation"]) !== "error") {
+    problems.push("src/capabilities/ must error on fence/no-builtin-mutation");
+  }
+  if (severityOf(rules["fence/no-effect-escape"]) !== "error") {
+    problems.push("src/capabilities/ must error on fence/no-effect-escape");
+  }
+  if (severityOf(rules["fence/no-imported-member-mutation"]) !== "error") {
+    problems.push("src/capabilities/ must error on fence/no-imported-member-mutation");
+  }
+  if (severityOf(rules["fence/module-boundary"]) !== "error") {
+    problems.push("src/capabilities/ must enable fence/module-boundary");
+  } else {
+    const mb = ruleOptions(rules["fence/module-boundary"])[0];
+    if (mb?.mode !== "capabilities-allowlist") {
+      problems.push("src/capabilities/ fence/module-boundary mode must be capabilities-allowlist");
+    }
+    checkNamedImportsOption("src/capabilities/other.ts", mb, problems);
   }
 };
 
 const checkPiiConfig = (pii, problems) => {
-  const piiRules = pii.rules ?? {};
-  if (severityOf(piiRules["no-restricted-properties"]) !== "error") {
-    problems.push("src/security/pii.ts must not be exempt from the classified property ban");
+  const rules = pii.rules ?? {};
+  if (severityOf(rules["no-restricted-properties"]) !== "error") problems.push("pii.ts must enforce no-restricted-properties");
+  pushMissing(problems, "pii.ts restricted properties", namedOptions(rules["no-restricted-properties"], "property"), [CLASSIFIED_PROPERTY, CONSTRUCTOR_PROPERTY]);
+  if (severityOf(rules["fence/no-dynamic-computed-key"]) !== "error") {
+    problems.push("pii.ts must error on fence/no-dynamic-computed-key");
   }
-  if (!namedOptions(piiRules["no-restricted-properties"], "property").includes(CLASSIFIED_PROPERTY)) {
-    problems.push("src/security/pii.ts must ban __classifiedValue");
+  if (severityOf(rules["fence/no-builtin-mutation"]) !== "error") {
+    problems.push("pii.ts must error on fence/no-builtin-mutation");
+  }
+  if (severityOf(rules["fence/no-effect-escape"]) !== "error") {
+    problems.push("pii.ts must error on fence/no-effect-escape");
+  }
+  if (severityOf(rules["fence/no-imported-member-mutation"]) !== "error") {
+    problems.push("pii.ts must error on fence/no-imported-member-mutation");
   }
 };
 
-const checkConfigFile = (configFile, problems) => {
-  const configRules = configFile.rules ?? {};
-  if (severityOf(configRules["no-eval"]) !== "error" || severityOf(configRules["no-console"]) !== "error") {
-    problems.push("eslint.config.mjs must be linted and must ban eval and console");
+const checkConfigFile = (cfg, problems) => {
+  const rules = cfg.rules ?? {};
+  if (severityOf(rules["no-eval"]) !== "error" || severityOf(rules["no-console"]) !== "error") {
+    problems.push("eslint.config.mjs must ban eval and console");
   }
-  if (!namedOptions(configRules["no-restricted-syntax"], "selector").includes("ImportExpression")) {
+  if (!namedOptions(rules["no-restricted-syntax"], "selector").includes("ImportExpression")) {
     problems.push("eslint.config.mjs must ban dynamic import()");
   }
-  if (configFile.linterOptions?.noInlineConfig !== true) {
-    problems.push("the fence config file must disable inline config");
+  if (cfg.linterOptions?.noInlineConfig !== true) problems.push("eslint.config.mjs must disable inline config");
+};
+
+const checkSrcJsConfig = (srcJs, problems) => {
+  const rules = srcJs.rules ?? {};
+  if (srcJs.linterOptions?.noInlineConfig !== true) problems.push("src/__fence_probe__.mjs must set linterOptions.noInlineConfig");
+  for (const id of ["no-console", "no-eval", "no-new-func", "no-implied-eval", "no-restricted-syntax", "no-restricted-globals", "no-restricted-imports", "no-restricted-properties"]) {
+    if (severityOf(rules[id]) !== "error") problems.push(`src/__fence_probe__.mjs must error on ${id}`);
+  }
+  pushMissing(problems, "src/__fence_probe__.mjs globals", namedOptions(rules["no-restricted-globals"], "name"), AGENT_GLOBAL_NAMES);
+  pushMissing(
+    problems,
+    "src/__fence_probe__.mjs syntax selectors",
+    namedOptions(rules["no-restricted-syntax"], "selector"),
+    [SYNTAX_SRC_JAVASCRIPT, ...REQUIRED_SRC_SYNTAX_SELECTORS.filter((s) => s !== SYNTAX_TYPE_PREDICATE)],
+  );
+  pushMissing(problems, "src/__fence_probe__.mjs properties", namedOptions(rules["no-restricted-properties"], "property"), [CLASSIFIED_PROPERTY, CONSTRUCTOR_PROPERTY]);
+  if (severityOf(rules["fence/no-dynamic-computed-key"]) !== "error") {
+    problems.push("src/__fence_probe__.mjs must error on fence/no-dynamic-computed-key");
+  }
+  if (severityOf(rules["fence/no-builtin-mutation"]) !== "error") {
+    problems.push("src/__fence_probe__.mjs must error on fence/no-builtin-mutation");
+  }
+  if (severityOf(rules["fence/no-effect-escape"]) !== "error") {
+    problems.push("src/__fence_probe__.mjs must error on fence/no-effect-escape");
+  }
+  if (severityOf(rules["fence/no-imported-member-mutation"]) !== "error") {
+    problems.push("src/__fence_probe__.mjs must error on fence/no-imported-member-mutation");
+  }
+  checkImportPolicy("src/__fence_probe__.mjs", rules, [], false, problems);
+};
+
+const checkTestProbeConfig = (label, cfg, problems) => {
+  const rules = cfg.rules ?? {};
+  for (const id of ["no-eval", "no-new-func", "no-console", "no-restricted-globals", "no-restricted-properties", "no-restricted-syntax", "no-restricted-imports"]) {
+    if (severityOf(rules[id]) !== "error") problems.push(`${label} must error on ${id}`);
+  }
+  pushMissing(problems, `${label} syntax selectors`, namedOptions(rules["no-restricted-syntax"], "selector"), REQUIRED_SYNTAX_SELECTORS);
+  pushMissing(problems, `${label} properties`, namedOptions(rules["no-restricted-properties"], "property"), [CLASSIFIED_PROPERTY, CONSTRUCTOR_PROPERTY]);
+  const groups = new Set(
+    ruleOptions(rules["no-restricted-imports"]).flatMap((opt) =>
+      (Array.isArray(opt?.patterns) ? opt.patterns : []).flatMap((p) => (Array.isArray(p?.group) ? p.group : [])),
+    ),
+  );
+  for (const g of hostImportGroups) {
+    if (!groups.has(g)) problems.push(`${label} host import ban is missing ${g}`);
   }
 };
 
-export const fenceProblems = async () => {
-  const problems = [];
-  const agent = await requireConfig("src/example.ts");
-  const logger = await requireConfig("src/capabilities/logger.ts");
-  const capability = await requireConfig("src/capabilities/other.ts");
-  const pii = await requireConfig("src/security/pii.ts");
-  const configFile = await requireConfig("eslint.config.mjs");
-  const loaded = [
-    ["src/example.ts", agent],
-    ["src/capabilities/logger.ts", logger],
-    ["src/capabilities/other.ts", capability],
-    ["src/security/pii.ts", pii],
-    ["eslint.config.mjs", configFile],
-  ];
-  for (const [label, config] of loaded) {
-    if (config === undefined) {
-      problems.push(`no eslint config for ${label}`);
+const EXACT_WIRING = ["src/decision/provider.ts", "src/review/llm-provider.ts"];
+const EXACT_TYPE_GUARDS = ["src/shared/type-guards.ts"];
+const EXACT_TEST_HARNESS = ["tests/review/cli-harness.mjs"];
+const EXACT_REVIEWED_PACKAGES = ["effect", "zod"];
+const EXACT_EFFECT_ALLOWLIST = ["Cause", "Context", "Data", "Effect", "Layer", "Option", "Schema", "SchemaGetter"];
+
+const literalString = (node) =>
+  node !== null && node !== undefined && node.type === "Literal" && typeof node.value === "string"
+    ? node.value
+    : null;
+
+const walkAstNodes = (node, visit) => {
+  if (node === null || node === undefined || typeof node !== "object") {
+    return;
+  }
+  visit(node);
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "parent") continue;
+    if (Array.isArray(value)) {
+      for (const child of value) walkAstNodes(child, visit);
+    } else if (value !== null && typeof value === "object") {
+      walkAstNodes(value, visit);
     }
   }
-  if (problems.length > 0 || agent === undefined || logger === undefined || capability === undefined || pii === undefined || configFile === undefined) {
+};
+
+const TS_SOURCE_EXT_RE = /\.(?:ts|tsx|mts|cts)$/i;
+
+const walkTsFiles = (dir, out, problems = [], repoRoot = root) => {
+  if (!existsSync(dir)) return;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isSymbolicLink()) {
+      const rel = path.relative(repoRoot, full).replaceAll("\\", "/");
+      problems.push(`src/ may not contain symbolic links: ${rel}`);
+      continue;
+    }
+    if (entry.isDirectory()) {
+      walkTsFiles(full, out, problems, repoRoot);
+    } else if (entry.isFile() && TS_SOURCE_EXT_RE.test(entry.name)) {
+      out.push(full);
+    }
+  }
+};
+
+const inspectSrcPackageUsage = (filePath, rel, allowedPackages, isCapabilities, problems) => {
+  const source = readFileSync(filePath, "utf8");
+  const { ast } = tseslint.parser.parseForESLint(source, { filePath, sourceType: "module" });
+  const allowEnvProfile =
+    rel === "src/capabilities/secret-exec.ts" || rel === "src/review/credentials.ts";
+  walkAstNodes(ast, (node) => {
+    if (
+      !allowEnvProfile &&
+      ((node.type === "Identifier" && node.name === "envProfile") ||
+        (node.type === "Literal" && node.value === "envProfile") ||
+        (node.type === "TemplateLiteral" &&
+          node.expressions.length === 0 &&
+          node.quasis?.[0]?.value?.cooked === "envProfile"))
+    ) {
+      problems.push(
+        `${rel} references restricted envProfile outside src/capabilities/secret-exec.ts and src/review/credentials.ts`,
+      );
+    }
+    if (node.type === "TSImportEqualsDeclaration") {
+      if (node.moduleReference?.type === "TSExternalModuleReference") {
+        const extSpec = literalString(node.moduleReference.expression);
+        problems.push(`${rel} uses import = require('${extSpec ?? "<dynamic>"}')`);
+      } else {
+        problems.push(`${rel} uses TypeScript import-equals alias`);
+      }
+      return;
+    }
+    let spec = null;
+    if (
+      (node.type === "ImportDeclaration" ||
+        node.type === "ExportNamedDeclaration" ||
+        node.type === "ExportAllDeclaration" ||
+        node.type === "ImportExpression") &&
+      node.source !== null &&
+      node.source !== undefined
+    ) {
+      spec = literalString(node.source);
+    } else if (node.type === "TSImportType") {
+      const target = node.source ?? node.argument;
+      spec =
+        target?.type === "TSLiteralType"
+          ? literalString(target.literal)
+          : literalString(target);
+    }
+    if (spec === null || spec.startsWith(".") || spec.includes("\\")) {
+      return;
+    }
+    if (isCapabilities) {
+      const isBuiltin = spec.startsWith("node:") || builtinModules.includes(spec);
+      if (!isBuiltin && (!isAllowedSrcPackageSpecifier(spec, allowedPackages) || !EXACT_REVIEWED_PACKAGES.includes(spec))) {
+        problems.push(`${rel} imports unreviewed package specifier '${spec}'`);
+        return;
+      }
+      if (isBuiltin) {
+        return;
+      }
+    } else if (!isAllowedSrcPackageSpecifier(spec, allowedPackages) || !EXACT_REVIEWED_PACKAGES.includes(spec)) {
+      problems.push(`${rel} imports unreviewed package specifier '${spec}'`);
+      return;
+    }
+
+    const allowedNamed = ALLOWED_SRC_PACKAGE_IMPORTS[spec];
+    if (!Array.isArray(allowedNamed)) {
+      return;
+    }
+    if (node.type === "ExportAllDeclaration") {
+      problems.push(`${rel} re-exports '${spec}' via export *`);
+      return;
+    }
+    if (node.type === "ExportNamedDeclaration") {
+      problems.push(`${rel} re-exports '${spec}'`);
+      return;
+    }
+    if (node.type === "ImportExpression") {
+      problems.push(`${rel} dynamically imports '${spec}'`);
+      return;
+    }
+    if (node.type === "TSImportType") {
+      problems.push(`${rel} uses inline type import('${spec}')`);
+      return;
+    }
+    if (node.type === "ImportDeclaration") {
+      const specifiers = node.specifiers ?? [];
+      if (specifiers.length === 0) {
+        problems.push(`${rel} side-effect imports '${spec}'`);
+        return;
+      }
+      for (const item of specifiers) {
+        if (item.type === "ImportNamespaceSpecifier" || item.type === "ImportDefaultSpecifier") {
+          problems.push(`${rel} uses namespace or default import of '${spec}'`);
+          continue;
+        }
+        if (item.type === "ImportSpecifier") {
+          const importedName =
+            item.imported?.type === "Identifier" ? item.imported.name : literalString(item.imported);
+          if (importedName !== null && !allowedNamed.includes(importedName)) {
+            problems.push(`${rel} imports unallowlisted member '${importedName}' from '${spec}'`);
+          }
+        }
+      }
+    }
+  });
+};
+
+const FORBIDDEN_COMPUTED_KEYS = new Set(["constructor", "__proto__", "prototype"]);
+
+const noSubTemplateString = (node) =>
+  node !== null &&
+  node !== undefined &&
+  node.type === "TemplateLiteral" &&
+  node.expressions.length === 0 &&
+  node.quasis.length === 1
+    ? (node.quasis[0]?.value?.cooked ?? null)
+    : null;
+
+const isAllowedComputedAstKeyInRepo = (keyNode, srcDeclaredEnums) => {
+  if (keyNode === null || keyNode === undefined) {
+    return false;
+  }
+  if (keyNode.type === "Literal") {
+    if (typeof keyNode.value === "string") {
+      return !FORBIDDEN_COMPUTED_KEYS.has(keyNode.value);
+    }
+    return typeof keyNode.value === "number";
+  }
+  const tplStr = noSubTemplateString(keyNode);
+  if (tplStr !== null) {
+    return !FORBIDDEN_COMPUTED_KEYS.has(tplStr);
+  }
+  if (
+    keyNode.type === "MemberExpression" &&
+    !keyNode.computed &&
+    keyNode.object.type === "Identifier" &&
+    keyNode.property.type === "Identifier"
+  ) {
+    return srcDeclaredEnums.get(keyNode.object.name)?.has(keyNode.property.name) === true;
+  }
+  return false;
+};
+
+const inspectSrcComputedKeysAndOverloads = (ast, rel, srcDeclaredEnums, problems) => {
+  walkAstNodes(ast, (node) => {
+    if (node.type === "TSDeclareFunction" && node.declare !== true) {
+      problems.push(`${rel} declares a TypeScript function overload signature`);
+      return;
+    }
+    if (node.type === "TSEmptyBodyFunctionExpression" || node.type === "TSDeclareMethod") {
+      problems.push(`${rel} declares a TypeScript method overload signature`);
+      return;
+    }
+    if (node.type === "BinaryExpression" && node.operator === "in") {
+      const left = node.left;
+      const isAllowedLeft =
+        left.type === "PrivateIdentifier" ||
+        (left.type === "Literal" &&
+          (typeof left.value === "number" ||
+            (typeof left.value === "string" && !FORBIDDEN_COMPUTED_KEYS.has(left.value)))) ||
+        (noSubTemplateString(left) !== null &&
+          !FORBIDDEN_COMPUTED_KEYS.has(noSubTemplateString(left)));
+      if (!isAllowedLeft) {
+        problems.push(`${rel} uses 'in' operator with non-literal left operand`);
+      }
+      return;
+    }
+    let keyNode = null;
+    if (node.type === "MemberExpression" && node.computed) {
+      keyNode = node.property;
+    } else if (
+      (node.type === "Property" ||
+        node.type === "MethodDefinition" ||
+        node.type === "PropertyDefinition" ||
+        node.type === "AccessorProperty" ||
+        node.type === "TSAbstractMethodDefinition" ||
+        node.type === "TSAbstractPropertyDefinition" ||
+        node.type === "TSPropertySignature" ||
+        node.type === "TSMethodSignature") &&
+      node.computed
+    ) {
+      keyNode = node.key;
+    }
+    if (keyNode !== null && !isAllowedComputedAstKeyInRepo(keyNode, srcDeclaredEnums)) {
+      problems.push(`${rel} uses dynamic or forbidden computed key`);
+    }
+  });
+};
+
+export const packageAllowlistProblems = (
+  allowedPackages = ALLOWED_SRC_PACKAGES,
+  repoRoot = root,
+  allowedPackageImports = ALLOWED_SRC_PACKAGE_IMPORTS,
+) => {
+  const problems = [];
+  const effectImports = Array.isArray(allowedPackageImports?.effect)
+    ? allowedPackageImports.effect
+    : [];
+  const zodImports = Array.isArray(allowedPackageImports?.zod)
+    ? allowedPackageImports.zod
+    : [];
+  const forbiddenSet = new Set(FORBIDDEN_EFFECT_IMPORTS);
+  for (const forbidden of FORBIDDEN_EFFECT_IMPORTS) {
+    if (effectImports.includes(forbidden)) {
+      problems.push(`ALLOWED_SRC_PACKAGE_IMPORTS.effect must never allow ambient/unsafe export '${forbidden}'`);
+    }
+  }
+  const nonForbiddenEffectImports = effectImports.filter((name) => !forbiddenSet.has(name));
+  if (
+    nonForbiddenEffectImports.length !== EXACT_EFFECT_ALLOWLIST.length ||
+    !EXACT_EFFECT_ALLOWLIST.every((n) => nonForbiddenEffectImports.includes(n)) ||
+    !nonForbiddenEffectImports.every((n) => EXACT_EFFECT_ALLOWLIST.includes(n))
+  ) {
+    problems.push(`ALLOWED_SRC_PACKAGE_IMPORTS.effect must stay limited to ${EXACT_EFFECT_ALLOWLIST.join(", ")}`);
+  }
+  if (
+    zodImports.length !== 1 ||
+    zodImports[0] !== "z"
+  ) {
+    problems.push("ALLOWED_SRC_PACKAGE_IMPORTS.zod must stay limited to z");
+  }
+  const unexpectedPackages = allowedPackages.filter((p) => !EXACT_REVIEWED_PACKAGES.includes(p));
+  const missingPackages = EXACT_REVIEWED_PACKAGES.filter((p) => !allowedPackages.includes(p));
+  if (unexpectedPackages.length > 0 || missingPackages.length > 0) {
+    problems.push(
+      `ALLOWED_SRC_PACKAGES must stay limited to ${EXACT_REVIEWED_PACKAGES.join(", ")} (got: ${allowedPackages.join(", ")})`,
+    );
+  }
+  const srcFiles = [];
+  walkTsFiles(path.join(repoRoot, "src"), srcFiles, problems, repoRoot);
+  const parsedSrcFiles = [];
+  const srcDeclaredEnums = new Map();
+  for (const filePath of srcFiles) {
+    const source = readFileSync(filePath, "utf8");
+    const { ast } = tseslint.parser.parseForESLint(source, { sourceType: "module" });
+    walkAstNodes(ast, (node) => {
+      if (node.type === "TSEnumDeclaration" && node.id?.type === "Identifier") {
+        const members = node.body?.members ?? node.members ?? [];
+        const names = new Set();
+        for (const member of members) {
+          if (member.id?.type === "Identifier") {
+            names.add(member.id.name);
+          } else if (member.id?.type === "Literal" && typeof member.id.value === "string") {
+            names.add(member.id.value);
+          }
+        }
+        srcDeclaredEnums.set(node.id.name, names);
+      }
+    });
+    parsedSrcFiles.push({ filePath, ast });
+  }
+  const capsPrefix = `${path.join(repoRoot, "src", "capabilities")}${path.sep}`;
+  for (const { filePath, ast } of parsedSrcFiles) {
+    const isCapabilities = filePath.startsWith(capsPrefix);
+    const rel = path.relative(repoRoot, filePath).replaceAll("\\", "/");
+    inspectSrcPackageUsage(filePath, rel, allowedPackages, isCapabilities, problems);
+    inspectSrcComputedKeysAndOverloads(ast, rel, srcDeclaredEnums, problems);
+  }
+  return problems;
+};
+
+const tokenizeCommandSegment = (segment) =>
+  segment
+    .trim()
+    .split(/\s+/)
+    .filter((token) => token.length > 0);
+
+const hasRequiredCodegenTokenSequence = (tokens, targetScript) => {
+  const nodeIdx = tokens.findIndex((t) => t === "node" || t.endsWith("/node"));
+  const scriptIdx = tokens.indexOf(targetScript);
+  if (nodeIdx === -1 || scriptIdx === -1 || scriptIdx <= nodeIdx) {
+    return false;
+  }
+  const nodeArgs = tokens.slice(nodeIdx + 1, scriptIdx);
+  if (nodeArgs.some((arg) => NEGATED_CODEGEN_FLAG_RE.test(arg))) {
+    return false;
+  }
+  const flagIdx = nodeArgs.lastIndexOf(CODEGEN_FLAG);
+  return flagIdx !== -1 && flagIdx === nodeArgs.length - 1;
+};
+
+const extractYamlRunLines = (ymlText) => {
+  const lines = ymlText.split(/\r?\n/);
+  const runLines = [];
+  let inBlock = false;
+  let blockIndent = -1;
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    const indent = rawLine.search(/\S/);
+    if (inBlock) {
+      if (trimmed.length === 0) {
+        continue;
+      }
+      if (indent <= blockIndent) {
+        inBlock = false;
+      } else {
+        if (!trimmed.startsWith("#")) {
+          runLines.push(trimmed);
+        }
+        continue;
+      }
+    }
+    const runMatch = /^(\s*)(?:-\s+)?run:\s*(.*)$/.exec(rawLine);
+    if (runMatch !== null) {
+      const rest = (runMatch[2] ?? "").trim();
+      if (rest === "|" || rest === "|-" || rest === ">" || rest === ">-") {
+        inBlock = true;
+        blockIndent = (runMatch[1] ?? "").length;
+      } else if (rest.length > 0 && !rest.startsWith("#")) {
+        runLines.push(rest);
+      }
+    }
+  }
+  return runLines;
+};
+
+const propKeyName = (prop) => {
+  if (prop?.type !== "Property") return null;
+  if (!prop.computed && prop.key?.type === "Identifier") return prop.key.name;
+  return literalString(prop.key);
+};
+
+export const codegenFlagProblems = (repoRoot = root) => {
+  const problems = [];
+  const readTextSafe = (relPath) => {
+    const full = path.join(repoRoot, relPath);
+    if (!existsSync(full)) {
+      problems.push(`missing file for codegen flag check: ${relPath}`);
+      return null;
+    }
+    return readFileSync(full, "utf8");
+  };
+
+  const pkgText = readTextSafe("package.json");
+  if (pkgText !== null) {
+    let parsedPkg = null;
+    try {
+      parsedPkg = JSON.parse(pkgText);
+    } catch {
+      problems.push("package.json is not valid JSON");
+    }
+    const scripts = parsedPkg?.scripts;
+    for (const name of ["review", "gate", "doctor"]) {
+      const cmd = scripts?.[name];
+      if (typeof cmd !== "string") {
+        problems.push(
+          `package.json scripts.${name} must invoke node ${CODEGEN_FLAG} scripts/ironcage.mjs`,
+        );
+        continue;
+      }
+      const segments = cmd.split(/&&|;/);
+      const invokesOk = segments.some((seg) =>
+        hasRequiredCodegenTokenSequence(tokenizeCommandSegment(seg), "scripts/ironcage.mjs"),
+      );
+      if (!invokesOk || cmd.includes("scripts/ironcage-cli.mjs")) {
+        problems.push(
+          `package.json scripts.${name} must invoke node ${CODEGEN_FLAG} scripts/ironcage.mjs`,
+        );
+      }
+    }
+    const publishedFiles = Array.isArray(parsedPkg?.files) ? parsedPkg.files : [];
+    for (const requiredFile of [
+      "scripts/ironcage.mjs",
+      "scripts/bootstrap-codegen.mjs",
+      "scripts/bootstrap-harden.mjs",
+      "scripts/harden-intrinsics.mjs",
+      "scripts/ironcage-cli.mjs",
+      "scripts/ironcage-cli-main.mjs",
+      "scripts/ironcage-cli-main.d.mts",
+      "scripts/cli-review.mjs",
+      "scripts/cli-runtime.mjs",
+    ]) {
+      if (!publishedFiles.includes(requiredFile)) {
+        problems.push(`package.json files must include ${requiredFile}`);
+      }
+    }
+  }
+
+  const reviewYml = readTextSafe(".github/workflows/review.yml");
+  if (reviewYml !== null) {
+    const runLines = extractYamlRunLines(reviewYml);
+    let foundIroncageCall = false;
+    for (const line of runLines) {
+      const strippedComment = line.replace(/\s+#.*$/, "");
+      if (
+        strippedComment.includes("scripts/ironcage-cli.mjs") ||
+        strippedComment.includes("scripts/ironcage-cli-main.mjs")
+      ) {
+        problems.push(
+          ".github/workflows/review.yml must invoke scripts/ironcage.mjs, not scripts/ironcage-cli.mjs or scripts/ironcage-cli-main.mjs",
+        );
+      }
+      if (strippedComment.includes("scripts/ironcage.mjs")) {
+        foundIroncageCall = true;
+      }
+      const tokens = tokenizeCommandSegment(strippedComment);
+      if (tokens.some((tok) => NEGATED_CODEGEN_FLAG_RE.test(tok.replace(/^["']|["']$/g, "")))) {
+        problems.push(".github/workflows/review.yml must not pass negated codegen flags");
+      }
+    }
+    if (!foundIroncageCall) {
+      problems.push(".github/workflows/review.yml must invoke scripts/ironcage.mjs");
+    }
+  }
+
+  const vitestCfg = readTextSafe("vitest.config.mjs");
+  if (vitestCfg !== null) {
+    let execArgvOk = false;
+    try {
+      const { ast } = tseslint.parser.parseForESLint(vitestCfg, { sourceType: "module" });
+      for (const stmt of ast.body) {
+        if (stmt.type !== "ExportDefaultDeclaration") continue;
+        const decl = stmt.declaration;
+        const cfgObj =
+          decl?.type === "CallExpression" &&
+          decl.arguments?.[0]?.type === "ObjectExpression"
+            ? decl.arguments[0]
+            : decl?.type === "ObjectExpression"
+              ? decl
+              : null;
+        const testProp = cfgObj?.properties?.find((p) => propKeyName(p) === "test");
+        const testObj = testProp?.value?.type === "ObjectExpression" ? testProp.value : null;
+        const execArgvProp = testObj?.properties?.find((p) => propKeyName(p) === "execArgv");
+        const arrExpr = execArgvProp?.value?.type === "ArrayExpression" ? execArgvProp.value : null;
+        if (arrExpr !== null) {
+          const items = arrExpr.elements.map((el) => literalString(el)).filter((v) => v !== null);
+          if (
+            items.includes(CODEGEN_FLAG) &&
+            !items.some((item) => NEGATED_CODEGEN_FLAG_RE.test(item))
+          ) {
+            execArgvOk = true;
+          }
+        }
+      }
+    } catch {
+      execArgvOk = false;
+    }
+    if (!execArgvOk) {
+      problems.push(`vitest.config.mjs must configure execArgv with ${CODEGEN_FLAG}`);
+    }
+  }
+
+  const hasGatedCliMainBody = (src) => {
+    try {
+      const { ast } = tseslint.parser.parseForESLint(src, { sourceType: "module" });
+      if (ast.body.length !== 3) {
+        return false;
+      }
+      const [s0, s1, s2] = ast.body;
+      const codegenSpecs = Array.isArray(s0?.specifiers) ? s0.specifiers : [];
+      const guardSpec =
+        s0?.type === "ImportDeclaration" &&
+        literalString(s0.source) === "./bootstrap-codegen.mjs" &&
+        codegenSpecs.length === 1 &&
+        codegenSpecs[0]?.type === "ImportSpecifier" &&
+        codegenSpecs[0].imported?.type === "Identifier" &&
+        codegenSpecs[0].imported.name === "isReexecChildRunning" &&
+        codegenSpecs[0].local?.type === "Identifier"
+          ? codegenSpecs[0]
+          : null;
+      if (guardSpec === null) {
+        return false;
+      }
+      const hardenOk =
+        s1?.type === "ImportDeclaration" &&
+        literalString(s1.source) === "./bootstrap-harden.mjs" &&
+        (!Array.isArray(s1.specifiers) || s1.specifiers.length === 0);
+      if (!hardenOk) {
+        return false;
+      }
+      if (s2?.type !== "IfStatement" || s2.alternate !== null) {
+        return false;
+      }
+      const testOk =
+        s2.test?.type === "UnaryExpression" &&
+        s2.test.operator === "!" &&
+        s2.test.argument?.type === "Identifier" &&
+        s2.test.argument.name === guardSpec.local.name;
+      if (!testOk) {
+        return false;
+      }
+      const stmt =
+        s2.consequent?.type === "BlockStatement" && s2.consequent.body.length === 1
+          ? s2.consequent.body[0]
+          : s2.consequent;
+      return (
+        stmt?.type === "ExpressionStatement" &&
+        stmt.expression?.type === "AwaitExpression" &&
+        stmt.expression.argument?.type === "ImportExpression" &&
+        literalString(stmt.expression.argument.source) === "./ironcage-cli-main.mjs"
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  const entrySrc = readTextSafe("scripts/ironcage.mjs");
+  if (entrySrc !== null && !hasGatedCliMainBody(entrySrc)) {
+    problems.push(
+      "scripts/ironcage.mjs must import ./bootstrap-codegen.mjs then ./bootstrap-harden.mjs and gate ./ironcage-cli-main.mjs on !isReexecChildRunning",
+    );
+  }
+
+  const cliEntrySrc = readTextSafe("scripts/ironcage-cli.mjs");
+  if (cliEntrySrc !== null && !hasGatedCliMainBody(cliEntrySrc)) {
+    problems.push(
+      "scripts/ironcage-cli.mjs must import ./bootstrap-codegen.mjs then ./bootstrap-harden.mjs and gate ./ironcage-cli-main.mjs on !isReexecChildRunning",
+    );
+  }
+
+  const bootstrapSrc = readTextSafe("scripts/bootstrap-codegen.mjs");
+  if (bootstrapSrc !== null) {
+    let bootstrapOk = false;
+    try {
+      const { ast } = tseslint.parser.parseForESLint(bootstrapSrc, { sourceType: "module" });
+      let exportsFlag = false;
+      let hasGuardEnv = false;
+      let hasExecArgv = false;
+      let hasSpawnShellFalse = false;
+      let hasEvalErrorTry = false;
+      let hasTopLevelCall = false;
+
+      for (const stmt of ast.body) {
+        if (
+          stmt.type === "ExpressionStatement" &&
+          stmt.expression?.type === "CallExpression" &&
+          stmt.expression.callee?.type === "Identifier" &&
+          stmt.expression.callee.name === "runCodegenBootstrap"
+        ) {
+          hasTopLevelCall = true;
+        }
+      }
+
+      walkAstNodes(ast, (node) => {
+        if (
+          node.type === "ExportNamedDeclaration" &&
+          node.declaration?.type === "VariableDeclaration"
+        ) {
+          for (const d of node.declaration.declarations) {
+            if (d.id?.name === "CODEGEN_FLAG" && literalString(d.init) === CODEGEN_FLAG) {
+              exportsFlag = true;
+            }
+          }
+        }
+        if (literalString(node) === "IRONCAGE_CODEGEN_REEXEC") {
+          hasGuardEnv = true;
+        }
+        if (
+          node.type === "MemberExpression" &&
+          !node.computed &&
+          node.property?.type === "Identifier" &&
+          node.property.name === "execArgv"
+        ) {
+          hasExecArgv = true;
+        }
+        if (
+          node.type === "CallExpression" &&
+          (node.callee?.name === "spawn" || node.callee?.name === "spawnFn")
+        ) {
+          const opts = node.arguments?.[2];
+          if (opts?.type === "ObjectExpression") {
+            const shellProp = opts.properties.find((p) => propKeyName(p) === "shell");
+            if (shellProp?.value?.type === "Literal" && shellProp.value.value === false) {
+              hasSpawnShellFalse = true;
+            }
+          }
+        }
+        if (node.type === "TryStatement") {
+          let sawEvalError = false;
+          walkAstNodes(node, (sub) => {
+            if (
+              sub.type === "BinaryExpression" &&
+              sub.operator === "instanceof" &&
+              sub.right?.type === "Identifier" &&
+              sub.right.name === "EvalError"
+            ) {
+              sawEvalError = true;
+            }
+          });
+          if (sawEvalError) {
+            hasEvalErrorTry = true;
+          }
+        }
+      });
+      bootstrapOk =
+        exportsFlag &&
+        hasGuardEnv &&
+        hasExecArgv &&
+        hasSpawnShellFalse &&
+        hasEvalErrorTry &&
+        hasTopLevelCall;
+    } catch {
+      bootstrapOk = false;
+    }
+    if (!bootstrapOk) {
+      problems.push(
+        `scripts/bootstrap-codegen.mjs must enforce ${CODEGEN_FLAG} via execArgv, spawn (shell: false), EvalError behavioral check, and loop guard`,
+      );
+    }
+  }
+
+  return problems;
+};
+
+export const runBootstrapSignalProbe = async (bootstrapFn, policyPath) => {
+  const proc = new EventEmitter();
+  proc.execPath = process.execPath;
+  proc.execArgv = [];
+  proc.argv = [process.execPath, path.join(root, "scripts", "ironcage.mjs"), "gate", "--policy", policyPath];
+  proc.env = { ...process.env };
+  delete proc.env.IRONCAGE_CODEGEN_REEXEC;
+  proc.platform = process.platform;
+  proc.pid = 999_999;
+  const stderrChunks = [];
+  proc.stderr = { write: (chunk) => stderrChunks.push(String(chunk)) };
+  let recordedExit = null;
+  let recordedSignal = null;
+  let resolveDone;
+  const done = new Promise((resolve) => {
+    resolveDone = resolve;
+  });
+  proc.kill = (_pid, sig) => {
+    recordedSignal = sig;
+  };
+  proc.exit = (code) => {
+    recordedExit = code;
+    resolveDone();
+  };
+  const { reexeced, child } = bootstrapFn({ proc, stdio: ["pipe", "pipe", "pipe"] });
+  if (!reexeced || child === null || typeof child.pid !== "number") {
+    return {
+      reexeced,
+      childAliveAfterTerm: true,
+      recordedExit,
+      recordedSignal,
+      stderr: stderrChunks.join(""),
+    };
+  }
+  let childAliveAfterTerm = true;
+  let timedOut = false;
+  let timerId = null;
+  try {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 250);
+    });
+    proc.emit("SIGTERM");
+    await Promise.race([
+      done,
+      new Promise((resolve) => {
+        timerId = setTimeout(() => {
+          timedOut = true;
+          resolve();
+        }, 3000);
+      }),
+    ]);
+    if (!timedOut) {
+      try {
+        process.kill(child.pid, 0);
+      } catch {
+        childAliveAfterTerm = false;
+      }
+    }
+  } finally {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+    }
+    if (childAliveAfterTerm) {
+      try {
+        process.kill(child.pid, "SIGKILL");
+      } catch {
+        // child already exited
+      }
+    }
+    child.stdin?.destroy?.();
+    child.stdout?.destroy?.();
+    child.stderr?.destroy?.();
+  }
+  return {
+    reexeced,
+    childAliveAfterTerm,
+    recordedExit,
+    recordedSignal,
+    stderr: stderrChunks.join(""),
+  };
+};
+
+const ALLOWED_REEXEC_SCRIPTS = new Map([
+  ["scripts/ironcage.mjs", path.join(root, "scripts", "ironcage.mjs")],
+  ["scripts/ironcage-cli.mjs", path.join(root, "scripts", "ironcage-cli.mjs")],
+]);
+const LOCKED_DIST_EVAL_PRELOAD = path.join(root, "tests", "fence", "dist-eval-preload.mjs");
+
+export const probeUnflaggedCliReexec = (
+  scriptRel,
+  args = [],
+  envOverrides = {},
+  options = {},
+) => {
+  const scriptPath = ALLOWED_REEXEC_SCRIPTS.get(scriptRel);
+  if (scriptPath === undefined) {
+    throw new Error(`probeUnflaggedCliReexec refuses script outside allowlist: ${String(scriptRel)}`);
+  }
+  const clean = { ...process.env };
+  for (const key of Object.keys(clean)) {
+    if (key.startsWith("IRONCAGE_") || key === "NODE_OPTIONS") {
+      delete clean[key];
+    }
+  }
+  const useDistEvalProbe = options?.distEvalProbe === true;
+  const probeDir = useDistEvalProbe
+    ? mkdtempSync(path.join(tmpdir(), "ironcage-dist-probe-"))
+    : null;
+  try {
+    const nodeArgs = useDistEvalProbe
+      ? ["--import", pathToFileURL(LOCKED_DIST_EVAL_PRELOAD).href, scriptPath, ...args]
+      : [scriptPath, ...args];
+    const childEnv =
+      probeDir !== null
+        ? { ...clean, ...envOverrides, IRONCAGE_DIST_EVAL_DIR: probeDir }
+        : { ...clean, ...envOverrides };
+    const result = spawnSync(process.execPath, nodeArgs, {
+      cwd: root,
+      env: childEnv,
+      encoding: "utf8",
+      shell: false,
+    });
+    const distEvalProcesses =
+      probeDir !== null
+        ? readdirSync(probeDir)
+            .filter((name) => name.startsWith("proc-") && name.endsWith(".json"))
+            .sort()
+            .map((name) => JSON.parse(readFileSync(path.join(probeDir, name), "utf8")))
+        : [];
+    return {
+      status: result.status ?? 1,
+      stdout: result.stdout ?? "",
+      stderr: result.stderr ?? "",
+      distEvalProcesses,
+    };
+  } finally {
+    if (probeDir !== null) {
+      rmSync(probeDir, { recursive: true, force: true });
+    }
+  }
+};
+
+export const listScriptMjsFiles = (repoRoot = root) => {
+  const scriptsDir = path.join(repoRoot, "scripts");
+  if (!existsSync(scriptsDir)) {
+    return [];
+  }
+  return readdirSync(scriptsDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".mjs"))
+    .map((entry) => `scripts/${entry.name}`)
+    .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+};
+
+export const scriptsContainmentProblems = (repoRoot = root) => {
+  const problems = [];
+  const checked = listScriptMjsFiles(repoRoot);
+  for (const rel of checked) {
+    if (rel === "scripts/cli-runtime.mjs") {
+      continue;
+    }
+    const source = readFileSync(path.join(repoRoot, rel), "utf8");
+    const { ast } = tseslint.parser.parseForESLint(source, { sourceType: "module" });
+    const boundEffectLocals = new Set();
+    walkAstNodes(ast, (node) => {
+      if (node.type === "ImportDeclaration") {
+        const spec = literalString(node.source);
+        if (spec === "effect" || (spec !== null && spec.startsWith("effect/"))) {
+          for (const item of node.specifiers ?? []) {
+            if (item.type === "ImportNamespaceSpecifier") {
+              boundEffectLocals.add(item.local.name);
+            } else if (item.type === "ImportSpecifier") {
+              const imported =
+                item.imported?.type === "Identifier"
+                  ? item.imported.name
+                  : literalString(item.imported);
+              if (imported === "Effect") {
+                boundEffectLocals.add(item.local.name);
+              } else if (imported !== null && /^run/.test(imported)) {
+                problems.push(
+                  `${rel} imports direct Effect runner '${imported}' outside scripts/cli-runtime.mjs`,
+                );
+              }
+            }
+          }
+        }
+        return;
+      }
+      if (node.type === "VariableDeclarator" && node.init?.type === "Identifier") {
+        if (boundEffectLocals.has(node.init.name) || node.init.name === "Effect") {
+          if (node.id.type === "Identifier") {
+            boundEffectLocals.add(node.id.name);
+          } else if (node.id.type === "ObjectPattern") {
+            for (const prop of node.id.properties ?? []) {
+              if (prop.type !== "Property") continue;
+              const keyName =
+                prop.key?.type === "Identifier" ? prop.key.name : literalString(prop.key);
+              if (keyName !== null && /^run/.test(keyName)) {
+                problems.push(
+                  `${rel} destructures Effect.${keyName} outside scripts/cli-runtime.mjs`,
+                );
+              }
+            }
+          }
+        }
+        return;
+      }
+      if (
+        node.type === "MemberExpression" &&
+        node.object?.type === "Identifier" &&
+        (boundEffectLocals.has(node.object.name) || node.object.name === "Effect")
+      ) {
+        const propName =
+          !node.computed && node.property?.type === "Identifier"
+            ? node.property.name
+            : literalString(node.property);
+        if (propName !== null && /^run/.test(propName)) {
+          problems.push(
+            `${rel} accesses Effect.${propName} outside scripts/cli-runtime.mjs`,
+          );
+        }
+      }
+    });
+  }
+  return problems;
+};
+
+export const npmrcProblems = (repoRoot = root) => {
+  const problems = [];
+  const npmrcPath = path.join(repoRoot, ".npmrc");
+  if (!existsSync(npmrcPath)) {
+    problems.push("missing .npmrc");
     return problems;
   }
-  checkAgentConfig(agent, problems);
-  checkLoggerConfig(logger, problems);
-  checkCapabilityConfig(capability, problems);
-  checkPiiConfig(pii, problems);
-  checkConfigFile(configFile, problems);
+  const st = lstatSync(npmrcPath);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    problems.push(".npmrc must be a regular file");
+    return problems;
+  }
+  const raw = readFileSync(npmrcPath, "utf8");
+  for (const [idx, rawLine] of raw.split(/\r?\n/).entries()) {
+    const trimmed = rawLine.trim();
+    if (trimmed.length === 0 || trimmed.startsWith("#") || trimmed.startsWith(";")) {
+      continue;
+    }
+    const eqIndex = trimmed.indexOf("=");
+    if (eqIndex === -1) {
+      problems.push(`.npmrc line ${idx + 1} must be comment-only; unexpected directive: ${trimmed}`);
+      continue;
+    }
+    const key = trimmed.slice(0, eqIndex).trim().toLowerCase();
+    problems.push(`.npmrc line ${idx + 1} must be comment-only; active setting '${key}' is forbidden`);
+  }
+  return problems;
+};
+
+export const fenceProblems = async (configLoader = requireConfig, repoRoot = root) => {
+  const problems = [
+    ...sourceTreeProblems(repoRoot),
+    ...capabilityExportProblems(CAPABILITY_RUNNER_RESTRICTIONS, repoRoot),
+    ...packageAllowlistProblems(ALLOWED_SRC_PACKAGES, repoRoot),
+    ...codegenFlagProblems(repoRoot),
+    ...scriptsContainmentProblems(repoRoot),
+    ...npmrcProblems(repoRoot),
+  ];
+  for (const requiredLockFile of [
+    ".npmrc",
+    "scripts/bootstrap-codegen.mjs",
+    "scripts/bootstrap-harden.mjs",
+    "scripts/cli-review.mjs",
+    "scripts/cli-runtime.mjs",
+    "scripts/eslint-worker.mjs",
+    "scripts/harden-intrinsics.mjs",
+    "scripts/ironcage-cli.mjs",
+    "scripts/ironcage-cli-main.mjs",
+    "src/security/pii.ts",
+    "tests/fence/dist-eval-preload.mjs",
+    "tests/fence/harden-preload.mjs",
+    "tests/fence/singleton-hostile-probe.mjs",
+  ]) {
+    if (!LOCK_FILES.includes(requiredLockFile)) {
+      problems.push(`LOCK_FILES must include ${requiredLockFile}`);
+    }
+  }
+  if (HTTP_TRANSPORT_WIRING_FILES.length !== EXACT_WIRING.length || !EXACT_WIRING.every((f) => HTTP_TRANSPORT_WIRING_FILES.includes(f))) {
+    problems.push("HTTP_TRANSPORT_WIRING_FILES must stay limited to src/decision/provider.ts and src/review/llm-provider.ts");
+  }
+  if (AUDITED_TYPE_GUARD_FILES.length !== EXACT_TYPE_GUARDS.length || AUDITED_TYPE_GUARD_FILES[0] !== EXACT_TYPE_GUARDS[0]) {
+    problems.push("AUDITED_TYPE_GUARD_FILES must stay limited to src/shared/type-guards.ts");
+  }
+  if (AUDITED_TEST_HARNESS_FILES.length !== EXACT_TEST_HARNESS.length || AUDITED_TEST_HARNESS_FILES[0] !== EXACT_TEST_HARNESS[0]) {
+    problems.push("AUDITED_TEST_HARNESS_FILES must stay limited to tests/review/cli-harness.mjs");
+  }
+  if (!LOCK_FILES.includes("src/shared/type-guards.ts")) {
+    problems.push("LOCK_FILES must include src/shared/type-guards.ts");
+  }
+  if (!LOCK_FILES.includes("tests/review/cli-harness.mjs")) {
+    problems.push("LOCK_FILES must include tests/review/cli-harness.mjs");
+  }
+  const expectedBuiltinGlobals = new Set([
+    ...EXPLICIT_INTRINSIC_NAMES,
+    ...BUILTIN_HOST_GLOBAL_NAMES,
+  ]);
+  if (
+    BUILTIN_GLOBAL_NAMES.size !== expectedBuiltinGlobals.size ||
+    [...expectedBuiltinGlobals].some((name) => !BUILTIN_GLOBAL_NAMES.has(name))
+  ) {
+    problems.push("BUILTIN_GLOBAL_NAMES in scripts/fence-policy.mjs drifted from EXPLICIT_INTRINSIC_NAMES");
+  }
+  for (const [flagName, value] of Object.entries(TS_TYPE_FLAGS)) {
+    if (ts.TypeFlags[flagName] !== value) {
+      problems.push(`TS_TYPE_FLAGS.${flagName} drifted from TypeScript TypeFlags`);
+    }
+  }
+  for (const [flagName, value] of Object.entries(TS_SYMBOL_FLAGS)) {
+    if (ts.SymbolFlags[flagName] !== value) {
+      problems.push(`TS_SYMBOL_FLAGS.${flagName} drifted from TypeScript SymbolFlags`);
+    }
+  }
+  if (TS_INDEX_KIND_NUMBER !== ts.IndexKind.Number) {
+    problems.push("TS_INDEX_KIND_NUMBER drifted from TypeScript IndexKind.Number");
+  }
+  const typeGuardsPath = path.join(repoRoot, "src/shared/type-guards.ts");
+  if (existsSync(typeGuardsPath)) {
+    const typeGuardExports = readValueExports(typeGuardsPath);
+    if (typeGuardExports.has("makeSealedClassifiedBoxGuard")) {
+      problems.push("src/shared/type-guards.ts must not export makeSealedClassifiedBoxGuard");
+    }
+  }
+  const targets = [
+    ["src/example.ts", (c) => checkTsAgentRules("src/example.ts", c, {}, problems)],
+    ["src/capabilities/logger.ts", (c) => checkLoggerConfig(c, problems)],
+    ["src/capabilities/other.ts", (c) => checkCapabilityConfig(c, problems)],
+    ["src/security/pii.ts", (c) => checkPiiConfig(c, problems)],
+    ["src/shared/type-guards.ts", (c) => checkTsAgentRules("src/shared/type-guards.ts", c, { allowPredicate: true }, problems)],
+    ["src/decision/provider.ts", (c) => checkTsAgentRules("src/decision/provider.ts", c, { allowHttpLive: true }, problems)],
+    ["src/review/llm-provider.ts", (c) => checkTsAgentRules("src/review/llm-provider.ts", c, { allowHttpLive: true }, problems)],
+    ["eslint.config.mjs", (c) => checkConfigFile(c, problems)],
+    ["src/__fence_probe__.mjs", (c) => checkSrcJsConfig(c, problems)],
+    ["src/__fence_probe__.mts", (c) => checkTsAgentRules("src/__fence_probe__.mts", c, {}, problems)],
+    ["tests/__fence_probe__.mts", (c) => checkTestProbeConfig("tests/__fence_probe__.mts", c, problems)],
+    ["tests/__fence_probe__.mjs", (c) => checkTestProbeConfig("tests/__fence_probe__.mjs", c, problems)],
+  ];
+  for (const [label, check] of targets) {
+    const config = await configLoader(label);
+    if (config === undefined || config === null) {
+      problems.push(`no eslint config for ${label}`);
+      continue;
+    }
+    check(config);
+  }
   return problems;
 };

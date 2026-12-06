@@ -1,0 +1,249 @@
+export const EXPLICIT_INTRINSIC_NAMES = [
+  "AggregateError",
+  "Array",
+  "ArrayBuffer",
+  "Atomics",
+  "BigInt",
+  "BigInt64Array",
+  "BigUint64Array",
+  "Boolean",
+  "Buffer",
+  "DataView",
+  "Date",
+  "Error",
+  "EvalError",
+  "FinalizationRegistry",
+  "Float32Array",
+  "Float64Array",
+  "Function",
+  "Int16Array",
+  "Int32Array",
+  "Int8Array",
+  "JSON",
+  "Map",
+  "Math",
+  "Number",
+  "Object",
+  "Promise",
+  "Proxy",
+  "RangeError",
+  "ReferenceError",
+  "Reflect",
+  "RegExp",
+  "Set",
+  "SharedArrayBuffer",
+  "String",
+  "Symbol",
+  "SyntaxError",
+  "TypeError",
+  "URIError",
+  "URL",
+  "URLSearchParams",
+  "Uint16Array",
+  "Uint32Array",
+  "Uint8Array",
+  "Uint8ClampedArray",
+  "WeakMap",
+  "WeakRef",
+  "WeakSet",
+];
+
+// Error.prototype is override-mistake tamed (name, message, toString, constructor converted to
+// receiver-assigning accessors) and frozen so Data.TaggedError subclass assignment works while
+// direct writes to Error.prototype throw TypeError.
+export const SKIPPED_PROTOTYPES = [];
+
+const ERROR_PROTOTYPE_TAMED_KEYS = ["name", "message", "toString", "constructor"];
+
+const tameErrorPrototype = () => {
+  for (const key of ERROR_PROTOTYPE_TAMED_KEYS) {
+    const desc = Object.getOwnPropertyDescriptor(Error.prototype, key);
+    if (desc === undefined || !("value" in desc)) {
+      continue;
+    }
+    const initialValue = desc.value;
+    Object.defineProperty(Error.prototype, key, {
+      enumerable: desc.enumerable,
+      configurable: true,
+      get() {
+        return initialValue;
+      },
+      set(value) {
+        if (this === Error.prototype) {
+          throw new TypeError(`Cannot assign to read only property '${key}' of Error.prototype`);
+        }
+        if (this === null || (typeof this !== "object" && typeof this !== "function")) {
+          throw new TypeError(`Cannot create property '${key}' on ${typeof this}`);
+        }
+        Object.defineProperty(this, key, {
+          value,
+          writable: true,
+          enumerable: false,
+          configurable: true,
+        });
+      },
+    });
+  }
+};
+
+const UPPERCASE_NAME_RE = /^[A-Z]/;
+
+const collectGlobalIntrinsicNames = () => {
+  const discovered = new Set(EXPLICIT_INTRINSIC_NAMES);
+  for (const name of Object.getOwnPropertyNames(globalThis)) {
+    if (!UPPERCASE_NAME_RE.test(name)) {
+      continue;
+    }
+    const value = globalThis[name];
+    if (typeof value === "function" || (typeof value === "object" && value !== null)) {
+      discovered.add(name);
+    }
+  }
+  return [...discovered].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+};
+
+export const INTRINSIC_NAMES = collectGlobalIntrinsicNames();
+
+const freezeIfPresent = (label, target, frozen, failed) => {
+  if (
+    target === null ||
+    target === undefined ||
+    (typeof target !== "object" && typeof target !== "function")
+  ) {
+    return;
+  }
+  try {
+    Object.freeze(target);
+    frozen.push(label);
+  } catch (error) {
+    failed.push({
+      label,
+      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    });
+  }
+};
+
+const collectHiddenIntrinsics = () => {
+  function* sampleGenerator() {}
+  async function sampleAsync() {}
+  async function* sampleAsyncGenerator() {}
+
+  const typedArrayCtor = Object.getPrototypeOf(Uint8Array);
+  const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
+  const arrayIterProto = Object.getPrototypeOf([][Symbol.iterator]());
+  const iteratorProto = Object.getPrototypeOf(arrayIterProto);
+  const stringIterProto = Object.getPrototypeOf(""[Symbol.iterator]());
+  const mapIterProto = Object.getPrototypeOf(new Map()[Symbol.iterator]());
+  const setIterProto = Object.getPrototypeOf(new Set()[Symbol.iterator]());
+  const regExpStringIterProto = Object.getPrototypeOf("a".matchAll(/a/g));
+  const generatorFnProto = Object.getPrototypeOf(sampleGenerator);
+  const generatorFnCtor = generatorFnProto.constructor;
+  const generatorProto = generatorFnProto.prototype;
+  const asyncFnProto = Object.getPrototypeOf(sampleAsync);
+  const asyncFnCtor = asyncFnProto.constructor;
+  const asyncGeneratorFnProto = Object.getPrototypeOf(sampleAsyncGenerator);
+  const asyncGeneratorFnCtor = asyncGeneratorFnProto.constructor;
+  const asyncGeneratorProto = asyncGeneratorFnProto.prototype;
+  const asyncIteratorProto = Object.getPrototypeOf(asyncGeneratorProto);
+
+  return [
+    ["Object.prototype", Object.prototype],
+    ["Function.prototype", Function.prototype],
+    ["%TypedArray%", typedArrayCtor],
+    ["%TypedArray%.prototype", typedArrayProto],
+    ["%IteratorPrototype%", iteratorProto],
+    ["%ArrayIteratorPrototype%", arrayIterProto],
+    ["%StringIteratorPrototype%", stringIterProto],
+    ["%MapIteratorPrototype%", mapIterProto],
+    ["%SetIteratorPrototype%", setIterProto],
+    ["%RegExpStringIteratorPrototype%", regExpStringIterProto],
+    ["%GeneratorFunction%", generatorFnCtor],
+    ["%GeneratorFunction%.prototype", generatorFnProto],
+    ["%GeneratorPrototype%", generatorProto],
+    ["%AsyncFunction%", asyncFnCtor],
+    ["%AsyncFunction%.prototype", asyncFnProto],
+    ["%AsyncGeneratorFunction%", asyncGeneratorFnCtor],
+    ["%AsyncGeneratorFunction%.prototype", asyncGeneratorFnProto],
+    ["%AsyncGeneratorPrototype%", asyncGeneratorProto],
+    ["%AsyncIteratorPrototype%", asyncIteratorProto],
+  ];
+};
+
+export const hardenIntrinsics = () => {
+  const frozen = [];
+  const failed = [];
+
+  try {
+    Object.defineProperty(Error, "prepareStackTrace", {
+      value: Error.prepareStackTrace,
+      writable: false,
+      configurable: false,
+    });
+  } catch (error) {
+    failed.push({
+      label: "Error.prepareStackTrace",
+      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    });
+  }
+
+  try {
+    tameErrorPrototype();
+  } catch (error) {
+    failed.push({
+      label: "Error.prototype",
+      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    });
+  }
+
+  for (const [label, target] of collectHiddenIntrinsics()) {
+    freezeIfPresent(label, target, frozen, failed);
+  }
+
+  for (const name of INTRINSIC_NAMES) {
+    const value = globalThis[name];
+    if (
+      value === null ||
+      value === undefined ||
+      (typeof value !== "function" && typeof value !== "object")
+    ) {
+      continue;
+    }
+    freezeIfPresent(name, value, frozen, failed);
+    if (typeof value === "function" && "prototype" in value) {
+      freezeIfPresent(`${name}.prototype`, value.prototype, frozen, failed);
+    }
+  }
+
+  return { frozen, skipped: [...SKIPPED_PROTOTYPES], failed };
+};
+
+export const inspectIntrinsicFreezeStatus = () => {
+  const frozenStatus = {};
+  for (const [label, target] of collectHiddenIntrinsics()) {
+    frozenStatus[label] = Object.isFrozen(target);
+  }
+  for (const name of EXPLICIT_INTRINSIC_NAMES) {
+    const value = globalThis[name];
+    if (
+      value === null ||
+      value === undefined ||
+      (typeof value !== "function" && typeof value !== "object")
+    ) {
+      continue;
+    }
+    frozenStatus[name] = Object.isFrozen(value);
+    if (typeof value === "function" && "prototype" in value) {
+      const protoLabel = `${name}.prototype`;
+      if (!SKIPPED_PROTOTYPES.includes(protoLabel)) {
+        frozenStatus[protoLabel] = Object.isFrozen(value.prototype);
+      }
+    }
+  }
+  const stackDesc = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
+  return {
+    weakMapProtoFrozen: Object.isFrozen(WeakMap.prototype),
+    prepareStackTraceWritable: stackDesc?.writable ?? true,
+    prepareStackTraceConfigurable: stackDesc?.configurable ?? true,
+    frozenStatus,
+  };
+};
