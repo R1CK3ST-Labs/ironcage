@@ -1,4 +1,3 @@
-import { builtinModules } from "node:module";
 import path from "node:path";
 import { EXPLICIT_INTRINSIC_NAMES, REGEXP_LEGACY_STATICS } from "./harden-intrinsics.mjs";
 
@@ -86,6 +85,15 @@ export const requiredHostImportSpecs = [
 ];
 
 export const NODE_BUILTIN_DEFAULT_DENY = ["node:*", "node:*/*"];
+
+export const ALLOWED_CAPABILITY_HOST_MODULES = Object.freeze([
+  "node:dns",
+  "node:http",
+  "node:https",
+  "node:net",
+]);
+
+export const SECRET_EXEC_ONLY_HOST_MODULES = Object.freeze(["node:child_process"]);
 
 export const ALLOWED_SRC_PACKAGES = ["effect", "zod"];
 
@@ -515,10 +523,72 @@ const checkRelativeSpecifier = ({
   }
 };
 
+const checkCapabilityHostImport = ({ context, node, spec, relFile, kind, specifiers }) => {
+  if (
+    !spec.startsWith("node:") ||
+    spec.includes("/") ||
+    spec.includes("\\") ||
+    spec.includes("..")
+  ) {
+    context.report({
+      node,
+      message: `Disallowed capability host import '${spec}'. Capability modules must use exact 'node:' host modules on the allowlist (${ALLOWED_CAPABILITY_HOST_MODULES.join(", ")}, or node:child_process in src/capabilities/secret-exec.ts only).`,
+    });
+    return;
+  }
+  const isSecretExecOnly = SECRET_EXEC_ONLY_HOST_MODULES.includes(spec);
+  const allowedHost =
+    ALLOWED_CAPABILITY_HOST_MODULES.includes(spec) ||
+    (isSecretExecOnly && relFile === "src/capabilities/secret-exec.ts");
+  if (!allowedHost) {
+    context.report({
+      node,
+      message: isSecretExecOnly
+        ? `Host module '${spec}' is restricted to src/capabilities/secret-exec.ts.`
+        : `Disallowed Node host module '${spec}' in src/capabilities/. Allowed host modules: ${ALLOWED_CAPABILITY_HOST_MODULES.join(", ")} (plus node:child_process in src/capabilities/secret-exec.ts).`,
+    });
+    return;
+  }
+  if (kind !== "import-decl") {
+    context.report({
+      node,
+      message: `Host module '${spec}' may only be imported with a static named import declaration in src/capabilities/.`,
+    });
+    return;
+  }
+  if (specifiers.length === 0) {
+    context.report({
+      node,
+      message: `Side-effect import of '${spec}' is banned in src/capabilities/.`,
+    });
+    return;
+  }
+  for (const item of specifiers) {
+    if (item.type !== "ImportSpecifier") {
+      context.report({
+        node: item,
+        message: `Namespace and default imports of '${spec}' are banned in src/capabilities/. Use explicit named imports.`,
+      });
+    }
+  }
+  if (spec === "node:http") {
+    const isTypeOnly =
+      node.importKind === "type" ||
+      specifiers.every((item) => item.type === "ImportSpecifier" && item.importKind === "type");
+    if (!isTypeOnly) {
+      context.report({
+        node,
+        message: "Imports from 'node:http' in src/capabilities/ must be type-only.",
+      });
+    }
+  }
+};
+
 const checkPackageSpecifier = ({
   context,
   node,
   spec,
+  relFile,
   allowedPackages,
   allowedPackageImports,
   boundEffectLocals,
@@ -526,7 +596,8 @@ const checkPackageSpecifier = ({
   kind,
   specifiers,
 }) => {
-  if (mode === "capabilities-allowlist" && (spec.startsWith("node:") || builtinModules.includes(spec))) {
+  if (mode === "capabilities-allowlist" && !isAllowedSrcPackageSpecifier(spec, allowedPackages)) {
+    checkCapabilityHostImport({ context, node, spec, relFile, kind, specifiers });
     return;
   }
   if (!isAllowedSrcPackageSpecifier(spec, allowedPackages)) {
@@ -779,6 +850,7 @@ export const fencePlugin = {
             context,
             node,
             spec,
+            relFile,
             allowedPackages,
             allowedPackageImports,
             boundEffectLocals,

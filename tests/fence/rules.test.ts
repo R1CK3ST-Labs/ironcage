@@ -1204,4 +1204,27 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
     );
     expect(destructureHits.some((h) => h.ruleId === "fence/no-regexp-legacy-statics")).toBe(true);
   }, 60_000);
+
+  it("enforces explicit node: host-module allowlist in src/capabilities/ and restricts node:child_process to secret-exec.ts (R9-2)", async () => {
+    for (const [label, snippet] of [
+      ["node:vm", 'import { runInNewContext } from "node:vm";\nexport const x = runInNewContext;\n'],
+      ["node:process", 'import { env } from "node:process";\nexport const x = env;\n'],
+      ["bare https", 'import { request } from "https";\nexport const x = request;\n'],
+      ["value node:http", 'import { request } from "node:http";\nexport const x = request;\n'],
+      [
+        "node:child_process outside secret-exec.ts",
+        'import { spawn } from "node:child_process";\nexport const x = spawn;\n',
+      ],
+    ] as const) {
+      const hits = await lintSnippet("src/capabilities/__probe_r9_2_cap.ts", snippet);
+      expect(
+        hits.some((h) => h.ruleId === "fence/module-boundary"),
+        `expected fence/module-boundary for ${label}`,
+      ).toBe(true);
+    }
+
+    expect(await lintExisting("src/capabilities/secret-exec.ts")).toEqual([]);
+    expect(await lintExisting("src/capabilities/llm-http.ts")).toEqual([]);
+    expect(await lintExisting("src/capabilities/reachability.ts")).toEqual([]);
+  }, 60_000);
 });

@@ -11,7 +11,6 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { builtinModules } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -22,6 +21,7 @@ import ts from "typescript";
 import tseslint from "typescript-eslint";
 import {
   AGENT_GLOBAL_NAMES,
+  ALLOWED_CAPABILITY_HOST_MODULES,
   ALLOWED_SRC_PACKAGE_IMPORTS,
   ALLOWED_SRC_PACKAGES,
   AUDITED_TEST_HARNESS_FILES,
@@ -38,6 +38,7 @@ import {
   NODE_BUILTIN_DEFAULT_DENY,
   REQUIRED_SRC_SYNTAX_SELECTORS,
   REQUIRED_SYNTAX_SELECTORS,
+  SECRET_EXEC_ONLY_HOST_MODULES,
   SYNTAX_AMBIENT_DECLARATIONS,
   SYNTAX_SRC_JAVASCRIPT,
   SYNTAX_TYPE_GUARD_EXEMPT_SELECTORS,
@@ -854,6 +855,8 @@ const EXACT_WIRING = ["src/decision/provider.ts", "src/review/llm-provider.ts"];
 const EXACT_TYPE_GUARDS = ["src/shared/type-guards.ts"];
 const EXACT_TEST_HARNESS = ["tests/review/cli-harness.mjs"];
 const EXACT_REVIEWED_PACKAGES = ["effect", "zod"];
+const EXACT_CAPABILITY_HOST_MODULES = ["node:dns", "node:http", "node:https", "node:net"];
+const EXACT_SECRET_EXEC_ONLY_HOST_MODULES = ["node:child_process"];
 const EXACT_EFFECT_ALLOWLIST = ["Cause", "Context", "Data", "Effect", "Layer", "Option", "Schema", "SchemaGetter"];
 
 const literalString = (node) =>
@@ -943,12 +946,49 @@ const inspectSrcPackageUsage = (filePath, rel, allowedPackages, isCapabilities, 
       return;
     }
     if (isCapabilities) {
-      const isBuiltin = spec.startsWith("node:") || builtinModules.includes(spec);
-      if (!isBuiltin && (!isAllowedSrcPackageSpecifier(spec, allowedPackages) || !EXACT_REVIEWED_PACKAGES.includes(spec))) {
-        problems.push(`${rel} imports unreviewed package specifier '${spec}'`);
-        return;
-      }
-      if (isBuiltin) {
+      const isReviewedPkg =
+        isAllowedSrcPackageSpecifier(spec, allowedPackages) &&
+        EXACT_REVIEWED_PACKAGES.includes(spec);
+      if (!isReviewedPkg) {
+        if (
+          !spec.startsWith("node:") ||
+          spec.includes("/") ||
+          spec.includes("\\") ||
+          spec.includes("..")
+        ) {
+          problems.push(`${rel} imports disallowed capability host/package specifier '${spec}'`);
+          return;
+        }
+        const allowedHost =
+          EXACT_CAPABILITY_HOST_MODULES.includes(spec) ||
+          (EXACT_SECRET_EXEC_ONLY_HOST_MODULES.includes(spec) &&
+            rel === "src/capabilities/secret-exec.ts");
+        if (!allowedHost) {
+          problems.push(`${rel} imports unallowlisted Node host module '${spec}'`);
+          return;
+        }
+        if (node.type !== "ImportDeclaration") {
+          problems.push(`${rel} must import host module '${spec}' via a static ImportDeclaration`);
+          return;
+        }
+        const specifiers = node.specifiers ?? [];
+        if (specifiers.length === 0) {
+          problems.push(`${rel} side-effect imports host module '${spec}'`);
+          return;
+        }
+        for (const item of specifiers) {
+          if (item.type !== "ImportSpecifier") {
+            problems.push(`${rel} uses namespace or default import of host module '${spec}'`);
+          }
+        }
+        if (spec === "node:http") {
+          const isTypeOnly =
+            node.importKind === "type" ||
+            specifiers.every((item) => item.type === "ImportSpecifier" && item.importKind === "type");
+          if (!isTypeOnly) {
+            problems.push(`${rel} imports value binding from 'node:http' (must be type-only)`);
+          }
+        }
         return;
       }
     } else if (!isAllowedSrcPackageSpecifier(spec, allowedPackages) || !EXACT_REVIEWED_PACKAGES.includes(spec)) {
@@ -1118,6 +1158,24 @@ export const packageAllowlistProblems = (
   if (unexpectedPackages.length > 0 || missingPackages.length > 0) {
     problems.push(
       `ALLOWED_SRC_PACKAGES must stay limited to ${EXACT_REVIEWED_PACKAGES.join(", ")} (got: ${allowedPackages.join(", ")})`,
+    );
+  }
+  if (
+    ALLOWED_CAPABILITY_HOST_MODULES.length !== EXACT_CAPABILITY_HOST_MODULES.length ||
+    !EXACT_CAPABILITY_HOST_MODULES.every((m) => ALLOWED_CAPABILITY_HOST_MODULES.includes(m)) ||
+    !ALLOWED_CAPABILITY_HOST_MODULES.every((m) => EXACT_CAPABILITY_HOST_MODULES.includes(m))
+  ) {
+    problems.push(
+      `ALLOWED_CAPABILITY_HOST_MODULES must stay limited to ${EXACT_CAPABILITY_HOST_MODULES.join(", ")}`,
+    );
+  }
+  if (
+    SECRET_EXEC_ONLY_HOST_MODULES.length !== EXACT_SECRET_EXEC_ONLY_HOST_MODULES.length ||
+    !EXACT_SECRET_EXEC_ONLY_HOST_MODULES.every((m) => SECRET_EXEC_ONLY_HOST_MODULES.includes(m)) ||
+    !SECRET_EXEC_ONLY_HOST_MODULES.every((m) => EXACT_SECRET_EXEC_ONLY_HOST_MODULES.includes(m))
+  ) {
+    problems.push(
+      `SECRET_EXEC_ONLY_HOST_MODULES must stay limited to ${EXACT_SECRET_EXEC_ONLY_HOST_MODULES.join(", ")}`,
     );
   }
   const srcFiles = [];
