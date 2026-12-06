@@ -1509,4 +1509,183 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
 
     expect(await lintExisting("src/shared/type-guards.ts")).toEqual([]);
   }, 60_000);
+
+  it("blocks Array.of, Object.fromEntries/assign, new Promise resolve, Promise combinators, and .then/.catch callback returns in fence/no-imported-member-mutation (R11-7)", async () => {
+    for (const [label, code] of [
+      [
+        "Array.of holder mutation",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "const item = Array.of(ClassifiedToken)[0];",
+          "if (item !== undefined) { item.safeParse = evil; }",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "Object.fromEntries holder mutation",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          'const m = Object.fromEntries([["a", ClassifiedToken]]);',
+          "m.a.safeParse = evil;",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "Object.assign target laundering mutation",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "const o: { a?: typeof ClassifiedToken } = {};",
+          "Object.assign(o, { a: ClassifiedToken });",
+          "if (o.a !== undefined) { o.a.safeParse = evil; }",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "new Promise executor resolve laundering mutation",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "export const run = async () => {",
+          "  const t = await new Promise<typeof ClassifiedToken>((resolve) => { resolve(ClassifiedToken); });",
+          "  t.safeParse = evil;",
+          "};",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "Promise.resolve().then(() => cfg) return laundering mutation",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "export const run = async () => {",
+          "  const t = await Promise.resolve().then(() => ClassifiedToken);",
+          "  t.safeParse = evil;",
+          "};",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "Promise.reject().catch(() => cfg) return laundering mutation",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "export const run = async () => {",
+          "  const t = await Promise.reject(1).catch(() => ClassifiedToken);",
+          "  t.safeParse = evil;",
+          "};",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "Promise.all combinator laundering mutation",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "export const run = async () => {",
+          "  const [t] = await Promise.all([Promise.resolve(ClassifiedToken)]);",
+          "  t.safeParse = evil;",
+          "};",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "Promise.allSettled combinator laundering mutation",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "export const run = async () => {",
+          "  const [settled] = await Promise.allSettled([Promise.resolve(ClassifiedToken)]);",
+          '  if (settled.status === "fulfilled") { settled.value.safeParse = evil; }',
+          "};",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "Promise.race combinator laundering mutation",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "export const run = async () => {",
+          "  const t = await Promise.race([Promise.resolve(ClassifiedToken)]);",
+          "  t.safeParse = evil;",
+          "};",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "Promise.any combinator laundering mutation",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "export const run = async () => {",
+          "  const t = await Promise.any([Promise.resolve(ClassifiedToken)]);",
+          "  t.safeParse = evil;",
+          "};",
+          "",
+        ].join("\n"),
+      ],
+    ] as const) {
+      const hits = await lintSnippet("src/review/__probe_r11_7_laundering.ts", code);
+      expect(
+        hits.some((h) => h.ruleId === "fence/no-imported-member-mutation"),
+        `expected fence/no-imported-member-mutation for ${label}`,
+      ).toBe(true);
+    }
+
+    for (const [label, code] of [
+      [
+        "benign local for-of target",
+        [
+          "const localArr = [1, 2, 3];",
+          "let x = 0;",
+          "for (x of localArr) { void x; }",
+          "export const out = x;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "benign local for-in target",
+        [
+          "const localObj = { a: 1, b: 2 };",
+          'let k = "";',
+          "for (k in localObj) { void k; }",
+          "export const out = k;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "benign local Array.of / Object.fromEntries / Object.assign / Promise helpers",
+        [
+          "export const run = async () => {",
+          "  const arr = Array.of({ v: 1 });",
+          "  if (arr[0] !== undefined) { arr[0].v = 2; }",
+          '  const rec = Object.fromEntries([["a", { v: 1 }]]);',
+          "  if (rec.a !== undefined) { rec.a.v = 2; }",
+          "  const o: { v?: number } = {};",
+          "  Object.assign(o, { v: 1 });",
+          "  o.v = 2;",
+          "  const p1 = await new Promise<{ v: number }>((resolve) => { resolve({ v: 1 }); });",
+          "  p1.v = 2;",
+          "  const p2 = await Promise.resolve().then(() => ({ v: 1 }));",
+          "  p2.v = 2;",
+          "  const [p3] = await Promise.all([Promise.resolve({ v: 1 })]);",
+          "  p3.v = 2;",
+          "};",
+          "",
+        ].join("\n"),
+      ],
+    ] as const) {
+      const hits = await lintSnippet("src/review/__probe_r11_7_benign.ts", code);
+      expect(
+        hits.filter((h) => h.ruleId === "fence/no-imported-member-mutation"),
+        `expected 0 fence/no-imported-member-mutation hits for ${label}`,
+      ).toEqual([]);
+    }
+  }, 60_000);
 });
