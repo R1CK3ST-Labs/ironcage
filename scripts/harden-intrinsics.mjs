@@ -48,29 +48,40 @@ export const EXPLICIT_INTRINSIC_NAMES = [
   "WeakSet",
 ];
 
-// Error.prototype is override-mistake tamed (name, message, toString, constructor converted to
-// receiver-assigning accessors) and frozen so Data.TaggedError subclass assignment works while
-// direct writes to Error.prototype throw TypeError.
+// Error.prototype and native Error subclass prototypes are override-mistake tamed
+// (name, message, toString, constructor converted to receiver-assigning accessors) and frozen
+// so Data.TaggedError and subclass assignments work while direct writes to the prototypes throw TypeError.
 export const SKIPPED_PROTOTYPES = [];
 
 const ERROR_PROTOTYPE_TAMED_KEYS = ["name", "message", "toString", "constructor"];
 
-const tameErrorPrototype = () => {
+const NATIVE_ERROR_PROTOTYPES = [
+  ["Error.prototype", Error.prototype],
+  ["TypeError.prototype", TypeError.prototype],
+  ["RangeError.prototype", RangeError.prototype],
+  ["SyntaxError.prototype", SyntaxError.prototype],
+  ["EvalError.prototype", EvalError.prototype],
+  ["ReferenceError.prototype", ReferenceError.prototype],
+  ["URIError.prototype", URIError.prototype],
+  ["AggregateError.prototype", AggregateError.prototype],
+];
+
+const tameErrorPrototype = (proto, label) => {
   for (const key of ERROR_PROTOTYPE_TAMED_KEYS) {
-    const desc = Object.getOwnPropertyDescriptor(Error.prototype, key);
+    const desc = Object.getOwnPropertyDescriptor(proto, key);
     if (desc === undefined || !("value" in desc)) {
       continue;
     }
     const initialValue = desc.value;
-    Object.defineProperty(Error.prototype, key, {
+    Object.defineProperty(proto, key, {
       enumerable: desc.enumerable,
       configurable: true,
       get() {
         return initialValue;
       },
       set(value) {
-        if (this === Error.prototype) {
-          throw new TypeError(`Cannot assign to read only property '${key}' of Error.prototype`);
+        if (this === proto) {
+          throw new TypeError(`Cannot assign to read only property '${key}' of ${label}`);
         }
         if (this === null || (typeof this !== "object" && typeof this !== "function")) {
           throw new TypeError(`Cannot create property '${key}' on ${typeof this}`);
@@ -186,13 +197,15 @@ export const hardenIntrinsics = () => {
     });
   }
 
-  try {
-    tameErrorPrototype();
-  } catch (error) {
-    failed.push({
-      label: "Error.prototype",
-      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-    });
+  for (const [label, proto] of NATIVE_ERROR_PROTOTYPES) {
+    try {
+      tameErrorPrototype(proto, label);
+    } catch (error) {
+      failed.push({
+        label,
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      });
+    }
   }
 
   for (const [label, target] of collectHiddenIntrinsics()) {

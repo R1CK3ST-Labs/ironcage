@@ -40,6 +40,7 @@ import { EXPLICIT_INTRINSIC_NAMES, SKIPPED_PROTOTYPES } from "../../scripts/hard
 import {
   isAllowedHarnessWritePath,
   probeBootstrapHardenFailClosed,
+  probeNativeErrorSubclassesHardened,
   probePackedHardenExport,
   readRepoText,
   readText,
@@ -1457,4 +1458,60 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       ).toBe(true);
     });
   });
+
+  it("tames Error.prototype and all 7 native Error subclass prototypes before freezing while killing throwaway receiver mutant (H3)", () => {
+    const res = probeNativeErrorSubclassesHardened();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        errorProtoFrozen: z.boolean(),
+        customOwnName: z.boolean(),
+        customName: z.string(),
+        subclasses: z.record(
+          z.string(),
+          z.object({
+            ctorName: z.string(),
+            subOwnName: z.boolean(),
+            subName: z.string().nullable(),
+            subError: z.string().nullable(),
+            plainName: z.string(),
+            protoFrozen: z.boolean(),
+            protoWriteThrew: z.boolean(),
+            protoWriteErrorName: z.string().nullable(),
+          }),
+        ),
+        taggedTag: z.string(),
+        taggedName: z.string(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.failedCount).toBe(0);
+    expect(parsed.errorProtoFrozen).toBe(true);
+    expect(parsed.customOwnName).toBe(true);
+    expect(parsed.customName).toBe("CustomErr");
+    expect(parsed.taggedTag).toBe("H3Tagged");
+    expect(parsed.taggedName).toBe("H3Tagged");
+
+    const entries = new Map(Object.entries(parsed.subclasses));
+    for (const ctorName of [
+      "TypeError",
+      "RangeError",
+      "SyntaxError",
+      "EvalError",
+      "ReferenceError",
+      "URIError",
+      "AggregateError",
+    ]) {
+      const entry = entries.get(ctorName);
+      expect(entry).toBeDefined();
+      expect(entry?.subError).toBeNull();
+      expect(entry?.subOwnName).toBe(true);
+      expect(entry?.subName).toBe("Sub");
+      expect(entry?.plainName).toBe(ctorName);
+      expect(entry?.protoFrozen).toBe(true);
+      expect(entry?.protoWriteThrew).toBe(true);
+      expect(entry?.protoWriteErrorName).toBe("TypeError");
+    }
+  }, 60_000);
 });

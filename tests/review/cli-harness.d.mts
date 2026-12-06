@@ -56,6 +56,8 @@ export function omitSecretExecLayer<T extends object>(ctx: T): T;
 
 export function listChecklistYaml(targetRoot?: string): readonly string[];
 
+export function probeNativeErrorSubclassesHardened(): CliResult;
+
 export function probeBootstrapHardenFailClosed(): CliResult;
 
 export function probePackedHardenExport(): {

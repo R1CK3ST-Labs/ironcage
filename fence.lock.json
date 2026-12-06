@@ -10,7 +10,7 @@
     "package.json": "41afa162c0117da9cdf6a1f3f9d9a6a47492a581899f776787113d8f8792b6ab",
     "package-lock.json": "9ac26b4bf880e7e0808d4ceb74c07f7a8f04d023373ba14b1661adfd80fde347",
     "scripts/bootstrap-harden.mjs": "3c99bcc7f624af36f6fc8c63ffe484e1d10bc3d9b990ede28c59294bab4d46d2",
-    "scripts/harden-intrinsics.mjs": "085188ea5243f97945c4403790212c51c50f70ddacff3d6f7d9716254100d877",
+    "scripts/harden-intrinsics.mjs": "cb2285e9742938ac38b58469213cfee059485c77ac7ffcde7544367c71f9de72",
     "tests/fence/harden-preload.mjs": "e2062d6fa3e8d1185460bb7129fe8c6afc40d59561918084a322d3fe5e88e19c",
     "scripts/bootstrap-codegen.mjs": "4e5ec4b4c5e3c3c61b0a9576b3a6a4a57407c2f7b82536aa0dc52ac6a1a45365",
     "scripts/cli-gate.mjs": "e81ed58f7027a27ae81a2f69f617099b6292547221280cf034f1cace592c83d5",
@@ -29,7 +29,7 @@
     "src/shared/type-guards.ts": "834f23aef5649eef17f2a16bf14ade7409e228550299bc09bd81d2d82915a5ac",
     "tests/fence/dist-eval-preload.mjs": "da140dce2032369be73c7eab4f8f8038b6712cc4d79d4e47cf3efbd707cea1ce",
     "tests/fence/singleton-hostile-probe.mjs": "de182a3ad07089dd3d65ee9d151754ea8c56f3dd4208a12aaeebd7791b23a5df",
-    "tests/review/cli-harness.mjs": "140d19094b19e1c4e58099ccfe3e4099ed72afcce544e2e362d44892079a8c62",
+    "tests/review/cli-harness.mjs": "c201e069e5ebaa22f13fc227d4d5069e8e1d27b0694b8d1fb594f7fe7afcbf56",
     "tsconfig.build.json": "223d5f2b6f506b6bd2d90ecf6016d8e4a0b8935d6e72c635be5d3dead17d8979",
     "tsconfig.json": "a2c4d058865606e4d0d9ea5b054551982990fad523e061fbc77e86d8cbce88c5",
     "vitest.config.mjs": "a9d3c469434005fb635b8b65d9785797e9ec5d5418b37624424e233fa167dcd8"
