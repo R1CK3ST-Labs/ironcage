@@ -531,7 +531,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       );
       expect(
         codegenFlagProblems(dir).some((p) =>
-          p.includes("scripts/ironcage.mjs must import ./bootstrap-codegen.mjs"),
+          p.includes("scripts/ironcage.mjs must statically import only ./bootstrap-codegen.mjs"),
         ),
       ).toBe(true);
 
