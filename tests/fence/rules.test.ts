@@ -1320,4 +1320,21 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
       ).toBe(true);
     }
   }, 60_000);
+
+  it("bans Zod global state accessors z.config, z.globalRegistry, z.core, z.regexes, and z.locales in src/ (R9-7)", async () => {
+    for (const [label, code] of [
+      ["z.config(...)", 'import { z } from "zod";\nexport const cfg = z.config();\n'],
+      ['z["config"]', 'import { z } from "zod";\nexport const cfg = z["config"];\n'],
+      ["z.globalRegistry", 'import { z } from "zod";\nexport const reg = z.globalRegistry;\n'],
+      ["z.core", 'import { z } from "zod";\nexport const core = z.core;\n'],
+      ["z.regexes", 'import { z } from "zod";\nexport const re = z.regexes;\n'],
+      ["z.locales", 'import { z } from "zod";\nexport const loc = z.locales;\n'],
+    ] as const) {
+      const hits = await lintSnippet("src/review/__probe_r9_7_zod_globals.ts", code);
+      expect(
+        hits.some((h) => h.ruleId === "no-restricted-syntax"),
+        `expected no-restricted-syntax for ${label}`,
+      ).toBe(true);
+    }
+  }, 60_000);
 });

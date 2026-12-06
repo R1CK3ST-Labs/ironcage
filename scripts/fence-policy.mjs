@@ -125,7 +125,16 @@ export const FORBIDDEN_EFFECT_IMPORTS = [
   "Glob",
 ];
 
-export const BANNED_ZOD_NAMED_IMPORTS = ["custom", "instanceof", "function"];
+export const BANNED_ZOD_NAMED_IMPORTS = [
+  "custom",
+  "instanceof",
+  "function",
+  "config",
+  "globalRegistry",
+  "core",
+  "regexes",
+  "locales",
+];
 
 export const isAllowedSrcPackageSpecifier = (
   spec,
@@ -250,10 +259,10 @@ export const SYNTAX_REFLECTION_SELECTORS = [
 ];
 
 export const SYNTAX_SCHEMA_LAUNDERING_SELECTORS = [
-  "MemberExpression[computed=false][property.name=/^(custom|instanceof|instanceOf|function)$/]",
-  "MemberExpression[computed=true][property.value=/^(custom|instanceof|instanceOf|function)$/]",
-  "MemberExpression[computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked=/^(custom|instanceof|instanceOf|function)$/]",
-  "ObjectPattern > Property[key.name=/^(custom|instanceof|instanceOf|function)$/], ObjectPattern > Property[key.value=/^(custom|instanceof|instanceOf|function)$/]",
+  "MemberExpression[computed=false][property.name=/^(custom|instanceof|instanceOf|function|config|globalRegistry|core|regexes|locales)$/]",
+  "MemberExpression[computed=true][property.value=/^(custom|instanceof|instanceOf|function|config|globalRegistry|core|regexes|locales)$/]",
+  "MemberExpression[computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked=/^(custom|instanceof|instanceOf|function|config|globalRegistry|core|regexes|locales)$/]",
+  "ObjectPattern > Property[key.name=/^(custom|instanceof|instanceOf|function|config|globalRegistry|core|regexes|locales)$/], ObjectPattern > Property[key.value=/^(custom|instanceof|instanceOf|function|config|globalRegistry|core|regexes|locales)$/]",
   "MemberExpression[computed=false][property.name=/^(declare|declareConstructor|declareRefinement)$/]",
   "MemberExpression[computed=true][property.value=/^(declare|declareConstructor|declareRefinement)$/]",
   "MemberExpression[computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked=/^(declare|declareConstructor|declareRefinement)$/]",
@@ -664,7 +673,7 @@ const checkPackageSpecifier = ({
       context.report({
         node: item,
         message:
-          "Type-laundering schema hooks (z.custom, z.instanceof, z.function, Schema.declare*) are banned in src/.",
+          "Type-laundering schema hooks and Zod global state accessors (z.custom, z.instanceof, z.function, z.config, z.globalRegistry, z.core, z.regexes, z.locales, Schema.declare*) are banned in src/.",
       });
     }
   }

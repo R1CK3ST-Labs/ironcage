@@ -156,7 +156,7 @@ const reflectionEntries = SYNTAX_REFLECTION_SELECTORS.map((selector) => ({
 const schemaLaunderingEntries = SYNTAX_SCHEMA_LAUNDERING_SELECTORS.map((selector) => ({
   selector,
   message:
-    "Type-laundering schema hooks (z.custom, z.instanceof, Schema.instanceOf, z.function, Schema.declare*) are banned in src/.",
+    "Type-laundering schema hooks and Zod global state accessors (z.custom, z.instanceof, Schema.instanceOf, z.function, z.config, z.globalRegistry, z.core, z.regexes, z.locales, Schema.declare*) are banned in src/.",
 }));
 
 const unsafeMemberEntries = SYNTAX_UNSAFE_MEMBER_SELECTORS.map((selector) => ({
