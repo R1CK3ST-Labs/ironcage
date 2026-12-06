@@ -24,7 +24,17 @@ export function inspectIntrinsicFreezeStatus(): {
   readonly frozenStatus: Readonly<Record<string, boolean>>;
 };
 
-export function hardenZodGlobals(): {
+export interface SubHardenReport {
   readonly frozen: readonly string[];
   readonly failed: readonly { readonly label: string; readonly error: string }[];
-};
+}
+
+export function hardenEffectPrimitives(): SubHardenReport;
+
+export function inspectEffectFreezeStatus(): Readonly<Record<string, boolean>>;
+
+export function hardenZodGlobals(): SubHardenReport;
+
+export function inspectZodFreezeStatus(): Readonly<Record<string, boolean>>;
+
+export function hardenRuntime(options?: HardenOptions): HardenReport;

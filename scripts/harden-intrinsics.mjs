@@ -1,3 +1,4 @@
+import { Context, Effect, Layer } from "effect";
 import { z } from "zod";
 
 export const REGEXP_LEGACY_STATICS = Object.freeze([
@@ -461,4 +462,78 @@ export const hardenZodGlobals = () => {
     }
   }
   return { frozen, failed };
+};
+
+const EFFECT_PRIMITIVE_TARGETS = [
+  [
+    "ServiceProto",
+    Object.getPrototypeOf(Context.Service("ironcage/__BootstrapServiceProtoProbe")),
+  ],
+  ["Layer.empty", Layer.empty],
+  ["Effect.void", Effect.void],
+  ["Effect.undefined", Effect.undefined],
+  ["Effect.succeedNone", Effect.succeedNone],
+  ["Effect.yieldNow", Effect.yieldNow],
+  ["Effect.never", Effect.never],
+  ["Effect.interrupt", Effect.interrupt],
+  ["Effect.Do", Effect.Do],
+  ["Effect.abortSignal", Effect.abortSignal],
+  ["Effect.currentParentSpan", Effect.currentParentSpan],
+  ["Effect.currentSpan", Effect.currentSpan],
+  ["Effect.fiber", Effect.fiber],
+  ["Effect.fiberId", Effect.fiberId],
+  ["Effect.tracer", Effect.tracer],
+  ["Effect.txRetry", Effect.txRetry],
+];
+
+export const hardenEffectPrimitives = () => {
+  const frozen = [];
+  const failed = [];
+  for (const [label, target] of EFFECT_PRIMITIVE_TARGETS) {
+    freezeIfPresent(label, target, frozen, failed);
+  }
+  return { frozen, failed };
+};
+
+export const inspectEffectFreezeStatus = () => {
+  const frozenStatus = {};
+  for (const [label, target] of EFFECT_PRIMITIVE_TARGETS) {
+    frozenStatus[label] = Object.isFrozen(target);
+  }
+  return frozenStatus;
+};
+
+export const inspectZodFreezeStatus = () => {
+  const frozenStatus = {};
+  try {
+    frozenStatus["zod.config"] = Object.isFrozen(z.config());
+  } catch {
+    frozenStatus["zod.config"] = false;
+  }
+  const cfgDesc = Object.getOwnPropertyDescriptor(globalThis, "__zod_globalConfig");
+  frozenStatus["globalThis.__zod_globalConfig"] =
+    cfgDesc !== undefined && cfgDesc.writable === false && cfgDesc.configurable === false;
+  frozenStatus["zod.globalRegistry"] = Object.isFrozen(z.globalRegistry);
+  if (z.regexes !== null && z.regexes !== undefined && typeof z.regexes === "object") {
+    for (const [key, value] of Object.entries(z.regexes)) {
+      if (value !== null && typeof value === "object") {
+        frozenStatus[`zod.regexes.${key}`] = !Object.isExtensible(value);
+      }
+    }
+  }
+  return frozenStatus;
+};
+
+export const hardenRuntime = (options = {}) => {
+  const throwOnFailure = options?.throwOnFailure ?? true;
+  const intrinsicReport = hardenIntrinsics({ ...options, throwOnFailure: false });
+  const effectReport = hardenEffectPrimitives();
+  const zodReport = hardenZodGlobals();
+  const frozen = [...intrinsicReport.frozen, ...effectReport.frozen, ...zodReport.frozen];
+  const failed = [...intrinsicReport.failed, ...effectReport.failed, ...zodReport.failed];
+  if (throwOnFailure && failed.length > 0) {
+    const first = failed[0];
+    throw new Error(`ironcage/harden failed to freeze ${first.label}: ${first.error}`);
+  }
+  return { frozen, skipped: [...intrinsicReport.skipped], failed };
 };

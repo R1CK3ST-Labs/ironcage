@@ -1,17 +1,17 @@
-import type { HardenOptions, HardenReport } from "./harden-intrinsics.mjs";
+import type { HardenOptions, HardenReport, SubHardenReport } from "./harden-intrinsics.mjs";
 
-export interface EffectHardenReport {
-  readonly frozen: readonly string[];
-  readonly failed: readonly { readonly label: string; readonly error: string }[];
-}
+export type EffectHardenReport = SubHardenReport;
 
-export function hardenEffectPrimitives(): EffectHardenReport;
-
-export function inspectEffectFreezeStatus(): Readonly<Record<string, boolean>>;
+export {
+  hardenEffectPrimitives,
+  hardenRuntime,
+  hardenZodGlobals,
+  inspectEffectFreezeStatus,
+  inspectZodFreezeStatus,
+} from "./harden-intrinsics.mjs";
 
 export function runBootstrapHarden(deps?: {
   readonly hardenFn?: (options?: HardenOptions) => HardenReport;
-  readonly effectHardenFn?: () => EffectHardenReport;
   readonly proc?: unknown;
 }): HardenReport;
 

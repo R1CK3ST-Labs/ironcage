@@ -41,6 +41,7 @@ import {
   isAllowedHarnessWritePath,
   probeBootstrapHardenFailClosed,
   probeHardenOptInFailClosed,
+  probeHardenRuntimeExport,
   probeNativeErrorSubclassesHardened,
   probePackedHardenExport,
   probeRegExpLegacyStaticsRemoved,
@@ -1774,5 +1775,29 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.configFrozen).toBe(true);
     expect(parsed.registryFrozen).toBe(true);
     expect(parsed.globalConfigLocked).toBe(true);
+  }, 60_000);
+
+  it("exports combined fail-closed hardenRuntime from ironcage/harden freezing ServiceProto, Layer.empty, Effect.void, and z.config() (R9-8)", () => {
+    const res = probeHardenRuntimeExport();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        serviceProtoFrozen: z.boolean(),
+        layerEmptyFrozen: z.boolean(),
+        effectVoidFrozen: z.boolean(),
+        zodConfigFrozen: z.boolean(),
+        effectStatusServiceProto: z.boolean(),
+        zodStatusConfig: z.boolean(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.failedCount).toBe(0);
+    expect(parsed.serviceProtoFrozen).toBe(true);
+    expect(parsed.layerEmptyFrozen).toBe(true);
+    expect(parsed.effectVoidFrozen).toBe(true);
+    expect(parsed.zodConfigFrozen).toBe(true);
+    expect(parsed.effectStatusServiceProto).toBe(true);
+    expect(parsed.zodStatusConfig).toBe(true);
   }, 60_000);
 });

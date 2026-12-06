@@ -930,3 +930,41 @@ export const probeZodRegexesHardened = () => {
     stderr: res.stderr ?? "",
   };
 };
+
+export const probeHardenRuntimeExport = () => {
+  const script = [
+    'import { Context, Effect, Layer } from "effect";',
+    'import { z } from "zod";',
+    'import { hardenRuntime, inspectEffectFreezeStatus, inspectZodFreezeStatus } from "ironcage/harden";',
+    "const report = hardenRuntime();",
+    'const serviceProto = Object.getPrototypeOf(Context.Service("ironcage/__R9_8_Probe"));',
+    "const effectStatus = inspectEffectFreezeStatus();",
+    "const zodStatus = inspectZodFreezeStatus();",
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedCount: report.failed.length,",
+    "    serviceProtoFrozen: Object.isFrozen(serviceProto),",
+    "    layerEmptyFrozen: Object.isFrozen(Layer.empty),",
+    "    effectVoidFrozen: Object.isFrozen(Effect.void),",
+    "    zodConfigFrozen: Object.isFrozen(z.config()),",
+    '    effectStatusServiceProto: effectStatus["ServiceProto"] ?? false,',
+    '    zodStatusConfig: zodStatus["zod.config"] ?? false,',
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};
