@@ -97,6 +97,23 @@ export function probeJsonRebindRedactProtected(): CliResult;
 
 export function probeTaggedErrorPrototypesHardened(): CliResult;
 
+export function probeNonEntryHostImportIroncageBin(): {
+  readonly status: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly distEvalProcesses: readonly {
+    readonly pid: number;
+    readonly ppid: number;
+    readonly isReexecChild: boolean;
+    readonly hasCodegenFlag: boolean;
+    readonly evalBlockedAtStart: boolean;
+    readonly evalBlockedAtExit: boolean;
+    readonly exitCode: number | null;
+    readonly distLoadCount: number;
+    readonly distModules: readonly { readonly url: string; readonly evalBlocked: boolean }[];
+  }[];
+};
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

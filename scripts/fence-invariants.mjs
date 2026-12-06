@@ -1463,17 +1463,30 @@ export const codegenFlagProblems = (repoRoot = root) => {
       }
       const [s0, s1, s2] = ast.body;
       const codegenSpecs = Array.isArray(s0?.specifiers) ? s0.specifiers : [];
-      const guardSpec =
-        s0?.type === "ImportDeclaration" &&
-        literalString(s0.source) === "./bootstrap-codegen.mjs" &&
-        codegenSpecs.length === 1 &&
-        codegenSpecs[0]?.type === "ImportSpecifier" &&
-        codegenSpecs[0].imported?.type === "Identifier" &&
-        codegenSpecs[0].imported.name === "isReexecChildRunning" &&
-        codegenSpecs[0].local?.type === "Identifier"
-          ? codegenSpecs[0]
-          : null;
-      if (guardSpec === null) {
+      if (
+        s0?.type !== "ImportDeclaration" ||
+        literalString(s0.source) !== "./bootstrap-codegen.mjs" ||
+        codegenSpecs.length !== 2
+      ) {
+        return false;
+      }
+      let reexecLocal = null;
+      let entryCheckLocal = null;
+      for (const spec of codegenSpecs) {
+        if (
+          spec?.type !== "ImportSpecifier" ||
+          spec.imported?.type !== "Identifier" ||
+          spec.local?.type !== "Identifier"
+        ) {
+          return false;
+        }
+        if (spec.imported.name === "isReexecChildRunning") {
+          reexecLocal = spec.local.name;
+        } else if (spec.imported.name === "isAllowedCliEntryArgv1") {
+          entryCheckLocal = spec.local.name;
+        }
+      }
+      if (reexecLocal === null || entryCheckLocal === null) {
         return false;
       }
       const hardenOk =
@@ -1486,23 +1499,86 @@ export const codegenFlagProblems = (repoRoot = root) => {
       if (s2?.type !== "IfStatement" || s2.alternate !== null) {
         return false;
       }
-      const testOk =
+      const outerTestOk =
         s2.test?.type === "UnaryExpression" &&
         s2.test.operator === "!" &&
         s2.test.argument?.type === "Identifier" &&
-        s2.test.argument.name === guardSpec.local.name;
-      if (!testOk) {
+        s2.test.argument.name === reexecLocal;
+      if (!outerTestOk) {
         return false;
       }
-      const stmt =
+      const inner =
         s2.consequent?.type === "BlockStatement" && s2.consequent.body.length === 1
           ? s2.consequent.body[0]
           : s2.consequent;
+      if (inner?.type !== "IfStatement" || inner.alternate === null) {
+        return false;
+      }
+      const isProcessArgv1 = (arg) =>
+        arg?.type === "MemberExpression" &&
+        arg.computed === true &&
+        arg.property?.type === "Literal" &&
+        arg.property.value === 1 &&
+        arg.object?.type === "MemberExpression" &&
+        !arg.object.computed &&
+        arg.object.object?.type === "Identifier" &&
+        arg.object.object.name === "process" &&
+        arg.object.property?.type === "Identifier" &&
+        arg.object.property.name === "argv";
+      const innerTestOk =
+        inner.test?.type === "UnaryExpression" &&
+        inner.test.operator === "!" &&
+        inner.test.argument?.type === "CallExpression" &&
+        inner.test.argument.callee?.type === "Identifier" &&
+        inner.test.argument.callee.name === entryCheckLocal &&
+        inner.test.argument.arguments.length === 1 &&
+        isProcessArgv1(inner.test.argument.arguments[0]);
+      if (!innerTestOk) {
+        return false;
+      }
+      const failBody =
+        inner.consequent?.type === "BlockStatement" ? inner.consequent.body : [inner.consequent];
+      const setsExitCode1 = failBody.some(
+        (stmt) =>
+          stmt?.type === "ExpressionStatement" &&
+          stmt.expression?.type === "AssignmentExpression" &&
+          stmt.expression.operator === "=" &&
+          stmt.expression.left?.type === "MemberExpression" &&
+          !stmt.expression.left.computed &&
+          stmt.expression.left.object?.type === "Identifier" &&
+          stmt.expression.left.object.name === "process" &&
+          stmt.expression.left.property?.type === "Identifier" &&
+          stmt.expression.left.property.name === "exitCode" &&
+          stmt.expression.right?.type === "Literal" &&
+          stmt.expression.right.value === 1,
+      );
+      const writesStderr = failBody.some(
+        (stmt) =>
+          stmt?.type === "ExpressionStatement" &&
+          stmt.expression?.type === "CallExpression" &&
+          stmt.expression.callee?.type === "MemberExpression" &&
+          !stmt.expression.callee.computed &&
+          stmt.expression.callee.property?.type === "Identifier" &&
+          stmt.expression.callee.property.name === "write" &&
+          stmt.expression.callee.object?.type === "MemberExpression" &&
+          !stmt.expression.callee.object.computed &&
+          stmt.expression.callee.object.object?.type === "Identifier" &&
+          stmt.expression.callee.object.object.name === "process" &&
+          stmt.expression.callee.object.property?.type === "Identifier" &&
+          stmt.expression.callee.object.property.name === "stderr",
+      );
+      if (!setsExitCode1 || !writesStderr) {
+        return false;
+      }
+      const elseStmt =
+        inner.alternate?.type === "BlockStatement" && inner.alternate.body.length === 1
+          ? inner.alternate.body[0]
+          : inner.alternate;
       return (
-        stmt?.type === "ExpressionStatement" &&
-        stmt.expression?.type === "AwaitExpression" &&
-        stmt.expression.argument?.type === "ImportExpression" &&
-        literalString(stmt.expression.argument.source) === "./ironcage-cli-main.mjs"
+        elseStmt?.type === "ExpressionStatement" &&
+        elseStmt.expression?.type === "AwaitExpression" &&
+        elseStmt.expression.argument?.type === "ImportExpression" &&
+        literalString(elseStmt.expression.argument.source) === "./ironcage-cli-main.mjs"
       );
     } catch {
       return false;
@@ -1582,7 +1658,7 @@ export const codegenFlagProblems = (repoRoot = root) => {
   const entrySrc = readTextSafe("scripts/ironcage.mjs");
   if (entrySrc !== null && !hasGatedCliMainBody(entrySrc)) {
     problems.push(
-      "scripts/ironcage.mjs must import ./bootstrap-codegen.mjs then ./bootstrap-harden.mjs and gate ./ironcage-cli-main.mjs on !isReexecChildRunning",
+      "scripts/ironcage.mjs must import ./bootstrap-codegen.mjs then ./bootstrap-harden.mjs and gate ./ironcage-cli-main.mjs on !isReexecChildRunning and fail closed on !isAllowedCliEntryArgv1(process.argv[1])",
     );
   }
 

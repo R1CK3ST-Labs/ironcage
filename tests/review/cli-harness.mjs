@@ -1310,3 +1310,32 @@ export const probeTaggedErrorPrototypesHardened = () => {
     stderr: res.stderr ?? "",
   };
 };
+
+const LOCKED_DIST_EVAL_PRELOAD = path.join(repoRoot, "tests", "fence", "dist-eval-preload.mjs");
+
+export const probeNonEntryHostImportIroncageBin = () =>
+  withTempDir((dir) => {
+    const hostScript = path.join(dir, "non-entry-host.mjs");
+    const binUrl = pathToFileURL(path.join(repoRoot, "scripts", "ironcage.mjs")).href;
+    writeFileSync(hostScript, `import ${JSON.stringify(binUrl)};\n`, "utf8");
+    const res = spawnSync(
+      process.execPath,
+      [CODEGEN_FLAG, "--import", pathToFileURL(LOCKED_DIST_EVAL_PRELOAD).href, hostScript],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({ IRONCAGE_DIST_EVAL_DIR: dir }),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    const distEvalProcesses = readdirSync(dir)
+      .filter((name) => name.startsWith("proc-") && name.endsWith(".json"))
+      .sort()
+      .map((name) => JSON.parse(readFileSync(path.join(dir, name), "utf8")));
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+      distEvalProcesses,
+    };
+  });

@@ -52,6 +52,7 @@ import {
   probeJsonRebindRedactProtected,
   probeLockPrepareStackTraceOption,
   probeNativeErrorSubclassesHardened,
+  probeNonEntryHostImportIroncageBin,
   probePackedHardenExport,
   probeRegExpLegacyStaticsRemoved,
   probeZodRegexesHardened,
@@ -2185,6 +2186,21 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.redactedContainsSecret).toBe(false);
     for (const name of ["JSON", "Math", "Reflect", "Intl", "Atomics", "WebAssembly"]) {
       expect(parsed.lockedGlobals[name], `expected globalThis.${name} locked`).toBe(true);
+    }
+  }, 60_000);
+
+  it("fails closed with exit 1 when scripts/ironcage.mjs bin is imported by a non-entry host (R10-4)", () => {
+    const probe = probeNonEntryHostImportIroncageBin();
+    expect(probe.status).toBe(1);
+    expect(probe.stderr).toContain("ironcage: must be run as the CLI entrypoint");
+    expect(probe.distEvalProcesses.length).toBe(1);
+    const hostProc = probe.distEvalProcesses[0];
+    expect(hostProc).toBeDefined();
+    if (hostProc !== undefined) {
+      expect(hostProc.isReexecChild).toBe(false);
+      expect(hostProc.hasCodegenFlag).toBe(true);
+      expect(hostProc.distLoadCount).toBe(0);
+      expect(hostProc.distModules).toEqual([]);
     }
   }, 60_000);
 });
