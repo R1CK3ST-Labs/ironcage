@@ -21,3 +21,5 @@ export interface ReviewProviderService {
 export class ReviewProvider extends Context.Service<ReviewProvider, ReviewProviderService>()(
   "ironcage/ReviewProvider",
 ) {}
+Object.freeze(ReviewProvider.prototype);
+Object.freeze(ReviewProvider);

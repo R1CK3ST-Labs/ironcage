@@ -55,6 +55,8 @@ export interface HttpTransportService {
 export class HttpTransport extends Context.Service<HttpTransport, HttpTransportService>()(
   "ironcage/HttpTransport",
 ) {}
+Object.freeze(HttpTransport.prototype);
+Object.freeze(HttpTransport);
 
 export interface AuthorizedHttpResponse {
   readonly status: number;

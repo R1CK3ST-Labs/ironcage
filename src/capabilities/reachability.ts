@@ -30,6 +30,8 @@ export interface ReachabilityService {
 export class Reachability extends Context.Service<Reachability, ReachabilityService>()(
   "ironcage/Reachability",
 ) {}
+Object.freeze(Reachability.prototype);
+Object.freeze(Reachability);
 
 const unreachable = (
   reason: "timeout" | "connection",

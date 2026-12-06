@@ -43,6 +43,8 @@ export class DecisionProvider extends Context.Service<
   DecisionProvider,
   DecisionProviderService
 >()("ironcage/DecisionProvider") {}
+Object.freeze(DecisionProvider.prototype);
+Object.freeze(DecisionProvider);
 
 export const DEFAULT_NOUL_GATE_POLICY: NoulGatePolicy = Object.freeze({
   maxAllowRisk: 0.1,

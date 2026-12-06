@@ -433,4 +433,90 @@ describe("R7-1 schema facades, frozen singletons, and hostile runtime probes", (
       }
     });
   }, 60_000);
+
+  it("freezes all 8 exported Context.Service tags and prototypes and freezes ServiceProto/Effect/Layer primitives in real CLI (H7)", () => {
+    for (const [label, tag] of [
+      ["HttpTransport", HttpTransport],
+      ["SecretExec", SecretExec],
+      ["AuditLog", AuditLog],
+      ["Clock", Clock],
+      ["Logger", Logger],
+      ["Reachability", Reachability],
+      ["DecisionProvider", DecisionProvider],
+      ["ReviewProvider", ReviewProvider],
+    ] as const) {
+      expect(Object.isFrozen(tag), `${label} tag must be frozen`).toBe(true);
+      expect(Object.isFrozen(tag.prototype), `${label}.prototype must be frozen`).toBe(true);
+    }
+    expect(() => {
+      Object.assign(HttpTransport, { key: "hijacked" });
+    }).toThrow(TypeError);
+
+    withTempDir((dir) => {
+      const outPath = path.join(dir, "h7-singleton-report.json");
+      const res = runIroncage(["--help"], {
+        mode: "singleton-probe",
+        env: { IRONCAGE_HARDEN_PROBE_OUT: outPath },
+      });
+      expect(res.status).toBe(0);
+      const PatchSchema = z.object({
+        threw: z.boolean(),
+        errorName: z.string().nullable(),
+      });
+      const H7Schema = z.object({
+        serviceTagPatch: PatchSchema,
+        effectVoidPatch: PatchSchema,
+        serviceProtoPatch: PatchSchema,
+        effectFreezeFlags: z.record(z.string(), z.boolean()),
+        serviceTagFreezeFlags: z.record(z.string(), z.boolean()),
+      });
+      const report = H7Schema.parse(JSON.parse(readText(outPath)));
+
+      expect(report.serviceTagPatch).toEqual({ threw: true, errorName: "TypeError" });
+      expect(report.effectVoidPatch).toEqual({ threw: true, errorName: "TypeError" });
+      expect(report.serviceProtoPatch).toEqual({ threw: true, errorName: "TypeError" });
+
+      for (const label of [
+        "ServiceProto",
+        "Layer.empty",
+        "Effect.void",
+        "Effect.undefined",
+        "Effect.succeedNone",
+        "Effect.yieldNow",
+        "Effect.never",
+        "Effect.interrupt",
+        "Effect.Do",
+        "Effect.abortSignal",
+        "Effect.currentParentSpan",
+        "Effect.currentSpan",
+        "Effect.fiber",
+        "Effect.fiberId",
+        "Effect.tracer",
+        "Effect.txRetry",
+      ]) {
+        expect(report.effectFreezeFlags[label], `expected ${label} frozen`).toBe(true);
+      }
+
+      for (const label of [
+        "HttpTransport",
+        "HttpTransport.prototype",
+        "SecretExec",
+        "SecretExec.prototype",
+        "AuditLog",
+        "AuditLog.prototype",
+        "Clock",
+        "Clock.prototype",
+        "Logger",
+        "Logger.prototype",
+        "Reachability",
+        "Reachability.prototype",
+        "DecisionProvider",
+        "DecisionProvider.prototype",
+        "ReviewProvider",
+        "ReviewProvider.prototype",
+      ]) {
+        expect(report.serviceTagFreezeFlags[label], `expected ${label} frozen`).toBe(true);
+      }
+    });
+  }, 60_000);
 });

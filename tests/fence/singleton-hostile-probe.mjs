@@ -1,11 +1,13 @@
-import { Effect, Layer } from "effect";
+import { Context, Effect, Layer } from "effect";
 import { isEvalBlockedByBehavior } from "../../scripts/bootstrap-codegen.mjs";
+import { inspectEffectFreezeStatus } from "../../scripts/bootstrap-harden.mjs";
 import { inspectIntrinsicFreezeStatus } from "../../scripts/harden-intrinsics.mjs";
 import { HttpTransport, HttpTransportLive } from "../../dist/capabilities/llm-http.js";
 import { Logger, LoggerLive } from "../../dist/capabilities/logger.js";
 import { Reachability, ReachabilityLive } from "../../dist/capabilities/reachability.js";
 import { makeSecretExecLive, SecretExec } from "../../dist/capabilities/secret-exec.js";
 import {
+  DecisionProvider,
   DEFAULT_NOUL_GATE_POLICY,
   DEFAULT_SCORE_GATE_POLICY,
   evaluateNoulGate,
@@ -16,9 +18,11 @@ import {
   envCredentialSource,
   resolveCredential,
 } from "../../dist/review/credentials.js";
+import { ReviewProvider } from "../../dist/review/provider.js";
 import {
   AuditLog,
   AuditLogLive,
+  Clock,
   ClockLive,
 } from "../../dist/security/audit.js";
 import {
@@ -200,6 +204,17 @@ registerAsyncHardenProbe(async () => {
     }).pipe(Effect.provide(secretExecLayer)),
   );
 
+  const serviceTagPatch = attemptPatch(() => {
+    HttpTransport.key = "hijacked";
+  });
+  const effectVoidPatch = attemptPatch(() => {
+    Effect.void.pipe = () => Effect.void;
+  });
+  const serviceProtoPatch = attemptPatch(() => {
+    const proto = Object.getPrototypeOf(Context.Service("ironcage/__ProbeServiceProto"));
+    proto.pipe = () => Effect.void;
+  });
+
   return {
     evalBlocked,
     weakMapProtoFrozen: intrinsics.weakMapProtoFrozen,
@@ -220,6 +235,28 @@ registerAsyncHardenProbe(async () => {
     httpServiceOutcome,
     secretExecLayerPatch,
     secretExecOutcome,
+    serviceTagPatch,
+    effectVoidPatch,
+    serviceProtoPatch,
+    effectFreezeFlags: inspectEffectFreezeStatus(),
+    serviceTagFreezeFlags: {
+      HttpTransport: Object.isFrozen(HttpTransport),
+      "HttpTransport.prototype": Object.isFrozen(HttpTransport.prototype),
+      SecretExec: Object.isFrozen(SecretExec),
+      "SecretExec.prototype": Object.isFrozen(SecretExec.prototype),
+      AuditLog: Object.isFrozen(AuditLog),
+      "AuditLog.prototype": Object.isFrozen(AuditLog.prototype),
+      Clock: Object.isFrozen(Clock),
+      "Clock.prototype": Object.isFrozen(Clock.prototype),
+      Logger: Object.isFrozen(Logger),
+      "Logger.prototype": Object.isFrozen(Logger.prototype),
+      Reachability: Object.isFrozen(Reachability),
+      "Reachability.prototype": Object.isFrozen(Reachability.prototype),
+      DecisionProvider: Object.isFrozen(DecisionProvider),
+      "DecisionProvider.prototype": Object.isFrozen(DecisionProvider.prototype),
+      ReviewProvider: Object.isFrozen(ReviewProvider),
+      "ReviewProvider.prototype": Object.isFrozen(ReviewProvider.prototype),
+    },
     frozenFlags: {
       LoggerLive: Object.isFrozen(LoggerLive),
       ClockLive: Object.isFrozen(ClockLive),

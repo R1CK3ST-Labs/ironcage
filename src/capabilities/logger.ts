@@ -17,6 +17,8 @@ export interface LoggerService {
 export class Logger extends Context.Service<Logger, LoggerService>()(
   "ironcage/Logger",
 ) {}
+Object.freeze(Logger.prototype);
+Object.freeze(Logger);
 
 type ConsoleLevel = "log" | "info" | "warn" | "error";
 

@@ -48,6 +48,8 @@ export interface SecretExecService {
 export class SecretExec extends Context.Service<SecretExec, SecretExecService>()(
   "ironcage/SecretExec",
 ) {}
+Object.freeze(SecretExec.prototype);
+Object.freeze(SecretExec);
 
 const bytesOf = (chunk: Buffer | string): Buffer =>
   typeof chunk === "string" ? Buffer.from(chunk) : chunk;
