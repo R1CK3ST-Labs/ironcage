@@ -24,11 +24,11 @@
     "scripts/ironcage.mjs": "5402a76cdc5c6d7bdfdbb755cc7ecac983d17cbc6d932d021eb65be64082ab7b",
     "scripts/load-checklist.mjs": "83eac99ac11f43d5673074c81557758352da611bdee8e807fbf055ba65616a86",
     "scripts/verify-fence.mjs": "b1c5e064f6534749186d90302d5e8c2305c451321aebb4434dc57f540f4cb3ed",
-    "src/security/pii.ts": "934f4bbcc93750e6ee2db837c6cc3451dfdfc5458657990a77df5595ec0d23d2",
+    "src/security/pii.ts": "a1c6d607d711c7249d2c8eedd11e994cb1b62a7362bbcfa7afa2924a9f41dfb1",
     "src/shared/type-guards.ts": "6875fced53214d88b41bd1a8e5405bee9625c702b57b8de6ea7910cd66ac9371",
     "tests/fence/dist-eval-preload.mjs": "da140dce2032369be73c7eab4f8f8038b6712cc4d79d4e47cf3efbd707cea1ce",
     "tests/fence/singleton-hostile-probe.mjs": "202384cd5f05e21b8141856bc632f2dcca14a7b17fe8a8644ad4a609fbedcac9",
-    "tests/review/cli-harness.mjs": "e7aab08a219ad0b7a91084493742de01f3472b07b12d079f603e2751d3c49707",
+    "tests/review/cli-harness.mjs": "5723a0b9cdcb4bff84df344f08efb0dd0ace8b0c7208f6346b6cf90dc4733a46",
     "tsconfig.build.json": "223d5f2b6f506b6bd2d90ecf6016d8e4a0b8935d6e72c635be5d3dead17d8979",
     "tsconfig.json": "a2c4d058865606e4d0d9ea5b054551982990fad523e061fbc77e86d8cbce88c5",
     "vitest.config.mjs": "a9d3c469434005fb635b8b65d9785797e9ec5d5418b37624424e233fa167dcd8"

@@ -16,6 +16,7 @@ import {
   ClassifiedPhone,
   ClassifiedSecret,
   ClassifiedToken,
+  EMAIL_PATTERN,
   declassify,
   isSealedClassifiedBox,
   makeClassifiedSchema,
@@ -410,8 +411,15 @@ describe("ClassifiedPhone, ClassifiedSecret, and makeClassifiedSchema", () => {
     }
   });
 
-  it("does not export redactSealedText from the package entry", () => {
+  it("does not export redactSealedText or EMAIL_PATTERN from the package entry, freezes EMAIL_PATTERN, and reports ZodIssue.code custom on invalid emails (R11-6)", () => {
     expect("redactSealedText" in ironcage).toBe(false);
+    expect("EMAIL_PATTERN" in ironcage).toBe(false);
+    expect(Object.isFrozen(EMAIL_PATTERN)).toBe(true);
+    const invalid = ClassifiedEmail.safeParse("not-an-email");
+    expect(invalid.success).toBe(false);
+    if (!invalid.success) {
+      expect(invalid.error.issues[0]?.code).toBe("custom");
+    }
   });
 
   it("does not store plaintext via WeakMap.prototype.set hooks", async () => {

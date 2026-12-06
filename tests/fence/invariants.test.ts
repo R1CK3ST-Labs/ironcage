@@ -2299,19 +2299,23 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.registryMutatorsNeutered).toBe(true);
   }, 60_000);
 
-  it("keeps ClassifiedEmail immune to unhardened z.regexes.email.compile poisoning via frozen EMAIL_PATTERN (R10-14)", () => {
+  it("keeps ClassifiedEmail immune to unhardened z.regexes.email.compile poisoning via frozen EMAIL_PATTERN (R10-14, R11-6)", () => {
     const res = probeClassifiedEmailIndependentOfZodRegexes();
     expect(res.status, res.stderr).toBe(0);
     const parsed = z
       .object({
         zEmailPoisonedAccepted: z.boolean(),
         classifiedInvalidAccepted: z.boolean(),
+        classifiedInvalidIssueCode: z.string().nullable(),
         classifiedValidAccepted: z.boolean(),
+        emailPatternFrozen: z.boolean(),
       })
       .parse(JSON.parse(res.stdout.trim()));
 
     expect(parsed.zEmailPoisonedAccepted).toBe(true);
+    expect(parsed.emailPatternFrozen).toBe(true);
     expect(parsed.classifiedInvalidAccepted).toBe(false);
+    expect(parsed.classifiedInvalidIssueCode).toBe("custom");
     expect(parsed.classifiedValidAccepted).toBe(true);
   }, 60_000);
 

@@ -115,7 +115,7 @@ export const makeClassifiedSchema = <Tag extends string>(
   });
 };
 
-const EMAIL_PATTERN = Object.freeze(
+export const EMAIL_PATTERN: RegExp = Object.freeze(
   /^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$/,
 );
 
