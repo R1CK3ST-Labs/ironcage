@@ -1737,3 +1737,154 @@ export const probeEffectAndZodInstancePrototypesHardened = () => {
     stderr: res.stderr ?? "",
   };
 };
+
+export const probeUnhardenedDistImportConsumerTaggedError = () => {
+  const llmHttpUrl = pathToFileURL(
+    path.join(repoRoot, "dist", "capabilities", "llm-http.js"),
+  ).href;
+  const script = [
+    'import { Data } from "effect";',
+    `import { HttpTransportError } from ${JSON.stringify(llmHttpUrl)};`,
+    'class ConsumerErr extends Data.TaggedError("ConsumerErr") {}',
+    "let threw = false;",
+    "let errorMessage = null;",
+    "let okValue = null;",
+    "let pipeValue = null;",
+    "try {",
+    '  const err = new ConsumerErr({ toJSON: () => ({ ok: 1 }), pipe: "p" });',
+    "  okValue = err.toJSON().ok;",
+    "  pipeValue = err.pipe;",
+    "} catch (error) {",
+    "  threw = true;",
+    '  errorMessage = error instanceof Error ? `${error.name}: ${error.message}` : String(error);',
+    "}",
+    "const anonBase = Object.getPrototypeOf(HttpTransportError);",
+    "const dataErrorCtor = Object.getPrototypeOf(anonBase);",
+    "const yieldableErrorCtor = Object.getPrototypeOf(dataErrorCtor);",
+    "console.log(",
+    "  JSON.stringify({",
+    "    threw,",
+    "    errorMessage,",
+    "    okValue,",
+    "    pipeValue,",
+    "    httpErrorFrozen: Object.isFrozen(HttpTransportError),",
+    "    httpErrorProtoFrozen: Object.isFrozen(HttpTransportError.prototype),",
+    "    dataErrorProtoFrozen: Object.isFrozen(dataErrorCtor.prototype),",
+    "    yieldableProtoFrozen: Object.isFrozen(yieldableErrorCtor.prototype),",
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};
+
+export const probeDistImportThenHardenAndUntamedPreFreezeFailClosed = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const llmHttpUrl = pathToFileURL(
+    path.join(repoRoot, "dist", "capabilities", "llm-http.js"),
+  ).href;
+  const afterImportScript = [
+    'import { Data } from "effect";',
+    `import { HttpTransportError } from ${JSON.stringify(llmHttpUrl)};`,
+    `import { hardenRuntime, inspectEffectFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    "const report = hardenRuntime({ throwOnFailure: false });",
+    "const status = inspectEffectFreezeStatus();",
+    'class ConsumerErr extends Data.TaggedError("ConsumerErr") {}',
+    "let consumerThrew = false;",
+    "let consumerError = null;",
+    "let okValue = null;",
+    "let pipeValue = null;",
+    "try {",
+    '  const err = new ConsumerErr({ toJSON: () => ({ ok: 1 }), pipe: "p" });',
+    "  okValue = err.toJSON().ok;",
+    "  pipeValue = err.pipe;",
+    "} catch (error) {",
+    "  consumerThrew = true;",
+    '  consumerError = error instanceof Error ? `${error.name}: ${error.message}` : String(error);',
+    "}",
+    "console.log(",
+    "  JSON.stringify({",
+    "    failed: report.failed,",
+    '    dataErrorProtoStatus: status["Data.Error.prototype"] ?? false,',
+    '    yieldableProtoStatus: status["YieldableError.prototype"] ?? false,',
+    "    httpErrorFrozen: Object.isFrozen(HttpTransportError),",
+    "    consumerThrew,",
+    "    consumerError,",
+    "    okValue,",
+    "    pipeValue,",
+    "  }),",
+    ");",
+  ].join("\n");
+  const untamedPreFreezeScript = [
+    'import { Data } from "effect";',
+    `import { hardenRuntime, inspectEffectFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    'class ProbeErr extends Data.TaggedError("ProbeErr") {}',
+    "const dataErrorCtor = Object.getPrototypeOf(Object.getPrototypeOf(ProbeErr));",
+    "Object.freeze(dataErrorCtor.prototype);",
+    "const nonThrowReport = hardenRuntime({ throwOnFailure: false });",
+    "const status = inspectEffectFreezeStatus();",
+    "let defaultThrew = false;",
+    "let defaultErrorMessage = null;",
+    "try {",
+    "  hardenRuntime();",
+    "} catch (error) {",
+    "  defaultThrew = true;",
+    '  defaultErrorMessage = error instanceof Error ? error.message : String(error);',
+    "}",
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedLabels: nonThrowReport.failed.map((f) => f.label),",
+    '    dataErrorProtoStatus: status["Data.Error.prototype"] ?? false,',
+    "    defaultThrew,",
+    "    defaultErrorMessage,",
+    "  }),",
+    ");",
+  ].join("\n");
+  const afterImportRes = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", afterImportScript],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  const untamedPreFreezeRes = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", untamedPreFreezeScript],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    afterImport: {
+      status: afterImportRes.status ?? 1,
+      stdout: afterImportRes.stdout ?? "",
+      stderr: afterImportRes.stderr ?? "",
+    },
+    untamedPreFreeze: {
+      status: untamedPreFreezeRes.status ?? 1,
+      stdout: untamedPreFreezeRes.stdout ?? "",
+      stderr: untamedPreFreezeRes.stderr ?? "",
+    },
+  };
+};

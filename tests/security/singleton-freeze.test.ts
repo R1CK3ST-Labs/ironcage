@@ -65,7 +65,9 @@ import {
   makeClassifiedSchema,
 } from "../../src/security/pii.js";
 import {
+  probeDistImportThenHardenAndUntamedPreFreezeFailClosed,
   probeTaggedErrorPrototypesHardened,
+  probeUnhardenedDistImportConsumerTaggedError,
   runIroncage,
   readText,
   withTempDir,
@@ -640,16 +642,106 @@ describe("R7-1 schema facades, frozen singletons, and hostile runtime probes", (
       expect(Object.isFrozen(tagAnonProto), `${name} anon base prototype must be frozen`).toBe(true);
       const dataErrorCtor: unknown = Object.getPrototypeOf(tagAnonBase);
       const dataErrorProto: unknown = Object.getPrototypeOf(tagAnonProto);
-      expect(Object.isFrozen(dataErrorCtor), `${name} Data.Error must be frozen`).toBe(true);
-      expect(Object.isFrozen(dataErrorProto), `${name} Data.Error.prototype must be frozen`).toBe(
-        true,
-      );
+      expect(
+        Object.isFrozen(dataErrorCtor),
+        `${name} shared Data.Error must stay unfrozen before hardenRuntime`,
+      ).toBe(false);
+      expect(
+        Object.isFrozen(dataErrorProto),
+        `${name} shared Data.Error.prototype must stay unfrozen before hardenRuntime`,
+      ).toBe(false);
       const yieldableCtor: unknown = Object.getPrototypeOf(dataErrorCtor);
       const yieldableProto: unknown = Object.getPrototypeOf(dataErrorProto);
-      expect(Object.isFrozen(yieldableCtor), `${name} YieldableError must be frozen`).toBe(true);
-      expect(Object.isFrozen(yieldableProto), `${name} YieldableError.prototype must be frozen`).toBe(
-        true,
-      );
+      expect(
+        Object.isFrozen(yieldableCtor),
+        `${name} shared YieldableError must stay unfrozen before hardenRuntime`,
+      ).toBe(false);
+      expect(
+        Object.isFrozen(yieldableProto),
+        `${name} shared YieldableError.prototype must stay unfrozen before hardenRuntime`,
+      ).toBe(false);
     }
+  }, 60_000);
+
+  it("keeps Data.Error and YieldableError unfrozen on unhardened dist import so consumer Data.TaggedError fields work (R11-3a)", () => {
+    const res = probeUnhardenedDistImportConsumerTaggedError();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        threw: z.boolean(),
+        errorMessage: z.string().nullable(),
+        okValue: z.number().nullable(),
+        pipeValue: z.string().nullable(),
+        httpErrorFrozen: z.boolean(),
+        httpErrorProtoFrozen: z.boolean(),
+        dataErrorProtoFrozen: z.boolean(),
+        yieldableProtoFrozen: z.boolean(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect({
+      threw: parsed.threw,
+      errorMessage: parsed.errorMessage,
+      okValue: parsed.okValue,
+      pipeValue: parsed.pipeValue,
+    }).toEqual({
+      threw: false,
+      errorMessage: null,
+      okValue: 1,
+      pipeValue: "p",
+    });
+    expect(parsed.httpErrorFrozen).toBe(true);
+    expect(parsed.httpErrorProtoFrozen).toBe(true);
+    expect(parsed.dataErrorProtoFrozen).toBe(false);
+    expect(parsed.yieldableProtoFrozen).toBe(false);
+  }, 60_000);
+
+  it("succeeds when hardening after dist import and fails closed when Data.Error.prototype is pre-frozen untamed (R11-3b)", () => {
+    const res = probeDistImportThenHardenAndUntamedPreFreezeFailClosed();
+    expect(res.afterImport.status, res.afterImport.stderr).toBe(0);
+    const afterImport = z
+      .object({
+        failed: z.array(z.object({ label: z.string(), error: z.string() })),
+        dataErrorProtoStatus: z.boolean(),
+        yieldableProtoStatus: z.boolean(),
+        httpErrorFrozen: z.boolean(),
+        consumerThrew: z.boolean(),
+        consumerError: z.string().nullable(),
+        okValue: z.number().nullable(),
+        pipeValue: z.string().nullable(),
+      })
+      .parse(JSON.parse(res.afterImport.stdout.trim()));
+
+    expect(afterImport.failed).toEqual([]);
+    expect(afterImport.dataErrorProtoStatus).toBe(true);
+    expect(afterImport.yieldableProtoStatus).toBe(true);
+    expect(afterImport.httpErrorFrozen).toBe(true);
+    expect({
+      consumerThrew: afterImport.consumerThrew,
+      consumerError: afterImport.consumerError,
+      okValue: afterImport.okValue,
+      pipeValue: afterImport.pipeValue,
+    }).toEqual({
+      consumerThrew: false,
+      consumerError: null,
+      okValue: 1,
+      pipeValue: "p",
+    });
+
+    expect(res.untamedPreFreeze.status, res.untamedPreFreeze.stderr).toBe(0);
+    const untamed = z
+      .object({
+        failedLabels: z.array(z.string()),
+        dataErrorProtoStatus: z.boolean(),
+        defaultThrew: z.boolean(),
+        defaultErrorMessage: z.string().nullable(),
+      })
+      .parse(JSON.parse(res.untamedPreFreeze.stdout.trim()));
+
+    expect(untamed.failedLabels).toContain("Data.Error.prototype.toJSON");
+    expect(untamed.dataErrorProtoStatus).toBe(false);
+    expect(untamed.defaultThrew).toBe(true);
+    expect(untamed.defaultErrorMessage).toContain("Data.Error.prototype");
+    expect(untamed.defaultErrorMessage).toContain("Cannot tame non-configurable data property");
   }, 60_000);
 });

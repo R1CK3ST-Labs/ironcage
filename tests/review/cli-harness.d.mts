@@ -129,6 +129,13 @@ export function probeAllGlobalThisBindingsLockedAndRedactPrimordials(): {
 
 export function probeEffectAndZodInstancePrototypesHardened(): CliResult;
 
+export function probeUnhardenedDistImportConsumerTaggedError(): CliResult;
+
+export function probeDistImportThenHardenAndUntamedPreFreezeFailClosed(): {
+  readonly afterImport: CliResult;
+  readonly untamedPreFreeze: CliResult;
+};
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

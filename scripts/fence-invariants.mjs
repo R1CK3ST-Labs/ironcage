@@ -2552,7 +2552,15 @@ const checkFreezeErrorClassHelper = (repoRoot, problems) => {
   let freezesCtorProto = false;
   let freezesAncestorCtor = false;
   let freezesAncestorProto = false;
+  let hasAncestorWalkLoop = false;
   walkAstNodes(helperFn.body, (node) => {
+    if (
+      node.type === "ForStatement" ||
+      node.type === "WhileStatement" ||
+      node.type === "DoWhileStatement"
+    ) {
+      hasAncestorWalkLoop = true;
+    }
     if (!isObjectFreezeCall(node)) {
       return;
     }
@@ -2584,12 +2592,17 @@ const checkFreezeErrorClassHelper = (repoRoot, problems) => {
   }
   if (!freezesAncestorProto) {
     problems.push(
-      `${rel} freezeErrorClass must freeze ancestor prototypes (Object.getPrototypeOf(${paramName}.prototype))`,
+      `${rel} freezeErrorClass must freeze 1-hop parent prototype (Object.getPrototypeOf(${paramName}.prototype))`,
     );
   }
   if (!freezesAncestorCtor) {
     problems.push(
-      `${rel} freezeErrorClass must freeze ancestor constructors (Object.getPrototypeOf(${paramName}))`,
+      `${rel} freezeErrorClass must freeze 1-hop parent constructor (Object.getPrototypeOf(${paramName}))`,
+    );
+  }
+  if (hasAncestorWalkLoop) {
+    problems.push(
+      `${rel} freezeErrorClass must stop at 1 hop and must not loop into shared Data.Error / YieldableError bases`,
     );
   }
 };

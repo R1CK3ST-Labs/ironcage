@@ -145,6 +145,7 @@ const tameErrorPrototype = (
   proto,
   label,
   keys = proto !== null && proto !== undefined ? Object.getOwnPropertyNames(proto) : [],
+  failed = null,
 ) => {
   if (proto === null || proto === undefined || (typeof proto !== "object" && typeof proto !== "function")) {
     return;
@@ -157,7 +158,16 @@ const tameErrorPrototype = (
     if ("get" in desc && typeof desc.set === "function") {
       continue;
     }
-    if (!("value" in desc) || desc.configurable === false) {
+    if ("value" in desc && desc.configurable === false) {
+      if (Array.isArray(failed)) {
+        failed.push({
+          label: `${label}.${String(key)}`,
+          error: `Cannot tame non-configurable data property '${String(key)}' on ${label} (already frozen without override-mistake taming)`,
+        });
+      }
+      continue;
+    }
+    if (!("value" in desc)) {
       continue;
     }
     const initialValue = desc.value;
@@ -520,7 +530,7 @@ export const hardenIntrinsics = (options = {}) => {
 
   for (const [label, proto] of NATIVE_ERROR_PROTOTYPES) {
     try {
-      tameErrorPrototype(proto, label, ERROR_PROTOTYPE_TAMED_KEYS);
+      tameErrorPrototype(proto, label, ERROR_PROTOTYPE_TAMED_KEYS, failed);
     } catch (error) {
       failed.push({
         label,
@@ -982,7 +992,7 @@ export const hardenEffectPrimitives = () => {
   const failed = [];
   for (const [label, proto] of EFFECT_TAMED_PROTOTYPES) {
     try {
-      tameErrorPrototype(proto, label, Object.getOwnPropertyNames(proto));
+      tameErrorPrototype(proto, label, Object.getOwnPropertyNames(proto), failed);
     } catch (error) {
       failed.push({
         label,
@@ -996,10 +1006,44 @@ export const hardenEffectPrimitives = () => {
   return { frozen, failed };
 };
 
+const EFFECT_TAMED_PROTOTYPE_LABELS = new Set(EFFECT_TAMED_PROTOTYPES.map(([label]) => label));
+const EFFECT_ERROR_BASE_PROTOTYPE_LABELS = new Set([
+  "Data.Error.prototype",
+  "YieldableError.prototype",
+]);
+
+const isEffectPrototypeTamedAndFrozen = (label, target) => {
+  if (
+    target === null ||
+    target === undefined ||
+    (typeof target !== "object" && typeof target !== "function") ||
+    !Object.isFrozen(target)
+  ) {
+    return false;
+  }
+  const requireSetterOnAll = EFFECT_ERROR_BASE_PROTOTYPE_LABELS.has(label);
+  for (const key of Object.getOwnPropertyNames(target)) {
+    const desc = Object.getOwnPropertyDescriptor(target, key);
+    if (desc === undefined || "value" in desc) {
+      return false;
+    }
+    if (requireSetterOnAll) {
+      if (!("get" in desc && typeof desc.set === "function")) {
+        return false;
+      }
+    } else if (typeof desc.get !== "function") {
+      return false;
+    }
+  }
+  return true;
+};
+
 export const inspectEffectFreezeStatus = () => {
   const frozenStatus = {};
   for (const [label, target] of EFFECT_PRIMITIVE_TARGETS) {
-    frozenStatus[label] = Object.isFrozen(target);
+    frozenStatus[label] = EFFECT_TAMED_PROTOTYPE_LABELS.has(label)
+      ? isEffectPrototypeTamedAndFrozen(label, target)
+      : Object.isFrozen(target);
   }
   return frozenStatus;
 };

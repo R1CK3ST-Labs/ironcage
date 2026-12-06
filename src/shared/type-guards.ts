@@ -129,36 +129,28 @@ export function freezeServiceTag(tag: { readonly prototype: object }): void {
   }
 }
 
-/** Freeze a `Data.TaggedError` class, its prototype, and its intermediate ancestor chain up to `Error` / `Error.prototype`. */
+/** Freeze a `Data.TaggedError` class, its prototype, and its 1-hop anonymous tagged-error base class/prototype (leaving shared `Data.Error` / `YieldableError` bases for runtime hardening). */
 export function freezeErrorClass(errCtor: { readonly prototype: object }): void {
   Object.freeze(errCtor.prototype);
   Object.freeze(errCtor);
-  const fnProto: unknown = Object.getPrototypeOf(freezeErrorClass);
-  let curProto: unknown = Object.getPrototypeOf(errCtor.prototype);
-  for (let depth = 0; depth < 6; depth += 1) {
-    if (
-      curProto === null ||
-      curProto === Error.prototype ||
-      curProto === Object.prototype ||
-      (typeof curProto !== "object" && typeof curProto !== "function")
-    ) {
-      break;
-    }
-    Object.freeze(curProto);
-    curProto = Object.getPrototypeOf(curProto);
+  const parentProto: unknown = Object.getPrototypeOf(errCtor.prototype);
+  if (
+    parentProto !== null &&
+    parentProto !== Error.prototype &&
+    parentProto !== Object.prototype &&
+    (typeof parentProto === "object" || typeof parentProto === "function")
+  ) {
+    Object.freeze(parentProto);
   }
-  let curCtor: unknown = Object.getPrototypeOf(errCtor);
-  for (let depth = 0; depth < 6; depth += 1) {
-    if (
-      curCtor === null ||
-      curCtor === Error ||
-      curCtor === fnProto ||
-      curCtor === Object.prototype ||
-      (typeof curCtor !== "object" && typeof curCtor !== "function")
-    ) {
-      break;
-    }
-    Object.freeze(curCtor);
-    curCtor = Object.getPrototypeOf(curCtor);
+  const fnProto: unknown = Object.getPrototypeOf(freezeErrorClass);
+  const parentCtor: unknown = Object.getPrototypeOf(errCtor);
+  if (
+    parentCtor !== null &&
+    parentCtor !== Error &&
+    parentCtor !== fnProto &&
+    parentCtor !== Object.prototype &&
+    (typeof parentCtor === "object" || typeof parentCtor === "function")
+  ) {
+    Object.freeze(parentCtor);
   }
 }
