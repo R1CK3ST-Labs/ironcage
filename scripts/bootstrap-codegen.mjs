@@ -1,9 +1,32 @@
 import { spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const CODEGEN_FLAG = "--disallow-code-generation-from-strings";
 export const REEXEC_GUARD_ENV = "IRONCAGE_CODEGEN_REEXEC";
 
 export let isReexecChildRunning = false;
+
+const normalizeEntryPath = (filePath) => {
+  try {
+    return realpathSync(filePath);
+  } catch {
+    return path.resolve(filePath);
+  }
+};
+
+const ALLOWED_CLI_ENTRY_PATHS = Object.freeze([
+  normalizeEntryPath(fileURLToPath(new URL("./ironcage.mjs", import.meta.url))),
+  normalizeEntryPath(fileURLToPath(new URL("./ironcage-cli-main.mjs", import.meta.url))),
+]);
+
+export const isAllowedCliEntryArgv1 = (argv1) => {
+  if (typeof argv1 !== "string" || argv1.length === 0) {
+    return false;
+  }
+  return ALLOWED_CLI_ENTRY_PATHS.includes(normalizeEntryPath(argv1));
+};
 
 const FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 const CANONICAL_CODEGEN_NAME = "disallow-code-generation-from-strings";
@@ -81,6 +104,10 @@ const forwardSignalToChild = (child, rawSignal, platform) => {
 
 export const runCodegenBootstrap = (deps = {}) => {
   const proc = deps.proc ?? process;
+  const argv1 = Array.isArray(proc.argv) ? proc.argv[1] : undefined;
+  if (deps.allowNonEntry !== true && !isAllowedCliEntryArgv1(argv1)) {
+    return { reexeced: false, child: null };
+  }
   const spawnFn = deps.spawnFn ?? spawn;
   const verifyEvalBlocked = deps.verifyEvalBlocked ?? isEvalBlockedByBehavior;
   const execArgv = Array.isArray(proc.execArgv) ? proc.execArgv : [];
@@ -179,4 +206,6 @@ export const runCodegenBootstrap = (deps = {}) => {
   return { reexeced: true, child };
 };
 
-runCodegenBootstrap();
+if (isAllowedCliEntryArgv1(process.argv[1])) {
+  runCodegenBootstrap();
+}

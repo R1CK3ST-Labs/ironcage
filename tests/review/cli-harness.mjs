@@ -13,7 +13,6 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 const CODEGEN_FLAG = "--disallow-code-generation-from-strings";
 const ALLOWED_CLI_SCRIPTS = new Map([
   ["scripts/ironcage.mjs", path.join(repoRoot, "scripts", "ironcage.mjs")],
-  ["scripts/ironcage-cli.mjs", path.join(repoRoot, "scripts", "ironcage-cli.mjs")],
 ]);
 const LOCKED_HARDEN_PRELOAD = path.join(repoRoot, "tests", "fence", "harden-preload.mjs");
 const LOCKED_SINGLETON_PROBE = path.join(repoRoot, "tests", "fence", "singleton-hostile-probe.mjs");

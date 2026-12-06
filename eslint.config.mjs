@@ -532,7 +532,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["scripts/ironcage.mjs", "scripts/ironcage-cli.mjs"],
+    files: ["scripts/ironcage.mjs"],
     rules: {
       "no-restricted-syntax": [
         "error",

@@ -6,7 +6,7 @@ export interface CliResult {
 
 export type HarnessMode = "plain" | "harden-probe" | "singleton-probe";
 
-export type AllowedCliEntry = "scripts/ironcage.mjs" | "scripts/ironcage-cli.mjs";
+export type AllowedCliEntry = "scripts/ironcage.mjs";
 
 export interface CliOptions {
   readonly cwd?: string;

@@ -263,8 +263,6 @@ const main = async () => {
   return deps.runReviewCommand(parsed, buildReviewContext(mode.mode, deps, secretExecLive));
 };
 
-export const runCliMain = main;
-
 const normalizeEntryPath = (filePath) => {
   try {
     return realpathSync(filePath);
@@ -279,10 +277,9 @@ const isCliEntrypoint = () => {
     return false;
   }
   const actual = normalizeEntryPath(argv1);
-  const cliPath = normalizeEntryPath(fileURLToPath(new URL("./ironcage-cli.mjs", import.meta.url)));
   const binPath = normalizeEntryPath(fileURLToPath(new URL("./ironcage.mjs", import.meta.url)));
   const mainPath = normalizeEntryPath(fileURLToPath(new URL("./ironcage-cli-main.mjs", import.meta.url)));
-  return actual === cliPath || actual === binPath || actual === mainPath;
+  return actual === binPath || actual === mainPath;
 };
 
 if (!isReexecChildRunning && isCliEntrypoint()) {

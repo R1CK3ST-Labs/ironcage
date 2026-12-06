@@ -14,6 +14,7 @@ import {
   lockProblems,
   npmrcProblems,
   packageAllowlistProblems,
+  probeNonEntryHostImportCliMain,
   probeUnflaggedCliReexec,
   runBootstrapSignalProbe,
   scriptsContainmentProblems,
@@ -790,12 +791,12 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
 
       copyLockedTree(dir);
       writeText(
-        `${dir}/scripts/ironcage-cli.mjs`,
-        readRepoText("scripts/ironcage-cli.mjs").replace('import "./bootstrap-harden.mjs";\n', ""),
+        `${dir}/scripts/ironcage.mjs`,
+        readRepoText("scripts/ironcage.mjs").replace('import "./bootstrap-harden.mjs";\n', ""),
       );
       expect(
         codegenFlagProblems(dir).some((p) =>
-          p.includes("scripts/ironcage-cli.mjs must import ./bootstrap-codegen.mjs then ./bootstrap-harden.mjs"),
+          p.includes("scripts/ironcage.mjs must import ./bootstrap-codegen.mjs then ./bootstrap-harden.mjs"),
         ),
       ).toBe(true);
     });
@@ -987,7 +988,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
   });
 
   it("evaluates 0 dist/ modules in unflagged parent and loads dist/ only when Function throws EvalError (R7-2)", async () => {
-    for (const entryScript of ["scripts/ironcage.mjs", "scripts/ironcage-cli.mjs"] as const) {
+    for (const entryScript of ["scripts/ironcage.mjs", "scripts/ironcage-cli-main.mjs"] as const) {
       const probe = probeUnflaggedCliReexec(entryScript, ["--help"], {}, { distEvalProbe: true });
       expect(probe.status).toBe(0);
       expect(probe.stdout).toContain("ironcage review");
@@ -1030,12 +1031,12 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
 
       copyLockedTree(dir);
       writeText(
-        `${dir}/scripts/ironcage-cli.mjs`,
-        'import { isReexecChildRunning } from "./bootstrap-codegen.mjs";\nimport "./bootstrap-harden.mjs";\nawait import("./ironcage-cli-main.mjs");\nvoid isReexecChildRunning;\n',
+        `${dir}/scripts/ironcage-cli-main.mjs`,
+        'import { isReexecChildRunning, isEvalBlockedByBehavior } from "./bootstrap-codegen.mjs";\nimport "./bootstrap-harden.mjs";\nimport "../dist/review/cli.js";\nvoid isReexecChildRunning;\nvoid isEvalBlockedByBehavior;\n',
       );
       expect(
         codegenFlagProblems(dir).some((p) =>
-          p.includes("scripts/ironcage-cli.mjs must import ./bootstrap-codegen.mjs then ./bootstrap-harden.mjs and gate ./ironcage-cli-main.mjs"),
+          p.includes("scripts/ironcage-cli-main.mjs must statically import ./bootstrap-codegen.mjs then ./bootstrap-harden.mjs with zero static ../dist/ imports"),
         ),
       ).toBe(true);
     });
@@ -1124,7 +1125,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(checked).toContain("scripts/cli-gate.mjs");
     expect(checked).toContain("scripts/cli-review.mjs");
     expect(checked).toContain("scripts/cli-runtime.mjs");
-    expect(checked).toContain("scripts/ironcage-cli.mjs");
+    expect(checked).toContain("scripts/ironcage-cli-main.mjs");
     expect(scriptsContainmentProblems()).toEqual([]);
 
     withTempDir((dir) => {
@@ -1132,25 +1133,25 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
         writeText(`${dir}/${rel}`, readRepoText(rel));
       }
       writeText(
-        `${dir}/scripts/ironcage-cli.mjs`,
-        `${readRepoText("scripts/ironcage-cli.mjs")}\nvoid Effect.runPromise(Effect.succeed(1));\n`,
+        `${dir}/scripts/ironcage-cli-main.mjs`,
+        `${readRepoText("scripts/ironcage-cli-main.mjs")}\nvoid Effect.runPromise(Effect.succeed(1));\n`,
       );
       const problems = scriptsContainmentProblems(dir);
       expect(
         problems.some((p) =>
-          p.includes("scripts/ironcage-cli.mjs accesses Effect.runPromise outside scripts/cli-runtime.mjs"),
+          p.includes("scripts/ironcage-cli-main.mjs accesses Effect.runPromise outside scripts/cli-runtime.mjs"),
         ),
       ).toBe(true);
     });
   });
 
-  it("enforces behavioral EvalError check, negation stripping, NODE_OPTIONS rejection, and direct ironcage-cli.mjs re-exec (R6-8)", () => {
-    // Direct run of scripts/ironcage-cli.mjs must re-exec with the flag and block loops
-    const directCli = probeUnflaggedCliReexec("scripts/ironcage-cli.mjs", ["--help"]);
+  it("enforces behavioral EvalError check, negation stripping, NODE_OPTIONS rejection, and direct ironcage-cli-main.mjs re-exec (R6-8)", () => {
+    // Direct run of scripts/ironcage-cli-main.mjs must re-exec with the flag and block loops
+    const directCli = probeUnflaggedCliReexec("scripts/ironcage-cli-main.mjs", ["--help"]);
     expect(directCli.status).toBe(0);
     expect(directCli.stdout).toContain("ironcage review");
 
-    const directLoop = probeUnflaggedCliReexec("scripts/ironcage-cli.mjs", ["--help"], {
+    const directLoop = probeUnflaggedCliReexec("scripts/ironcage-cli-main.mjs", ["--help"], {
       IRONCAGE_CODEGEN_REEXEC: "1",
     });
     expect(directLoop.status).toBe(1);
@@ -1341,7 +1342,6 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       "scripts/eslint-worker.mjs",
       "scripts/harden-intrinsics.mjs",
       "scripts/ironcage-cli-main.mjs",
-      "scripts/ironcage-cli.mjs",
       "src/security/pii.ts",
       "src/shared/type-guards.ts",
       "tests/fence/dist-eval-preload.mjs",
@@ -1942,4 +1942,63 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       ).toBe(true);
     });
   });
+
+  it("does not spawn re-exec children or load dist/ modules when an unflagged non-entry host imports scripts/ironcage-cli-main.mjs (R9-13)", () => {
+    const probe = probeNonEntryHostImportCliMain();
+    expect(probe.status, probe.stderr).toBe(0);
+    expect(probe.stdout).toContain('"imported":true');
+    expect(
+      probe.distEvalProcesses.length,
+      `expected 1 process (0 re-exec children), got ${String(probe.distEvalProcesses.length)}`,
+    ).toBe(1);
+    const hostProc = probe.distEvalProcesses[0];
+    expect(hostProc).toBeDefined();
+    if (hostProc !== undefined) {
+      expect(hostProc.isReexecChild).toBe(false);
+      expect(hostProc.hasCodegenFlag).toBe(false);
+      expect(hostProc.distLoadCount).toBe(0);
+      expect(hostProc.distModules).toEqual([]);
+    }
+
+    let spawnCalled = false;
+    const nonEntryRes = runCodegenBootstrap({
+      proc: {
+        execPath: "node",
+        execArgv: [],
+        argv: ["node", "some-non-entry-host.mjs"],
+        env: {},
+        platform: "linux",
+        pid: 1,
+        stderr: { write: () => {} },
+        on: () => {},
+        removeListener: () => {},
+        kill: () => {},
+        exit: () => {},
+      },
+      spawnFn: () => {
+        spawnCalled = true;
+        return { once: () => {}, kill: () => false };
+      },
+      verifyEvalBlocked: () => false,
+    });
+    expect(nonEntryRes.reexeced).toBe(false);
+    expect(spawnCalled).toBe(false);
+
+    // AST invariant must reject unconditional top-level runCodegenBootstrap()
+    withTempDir((dir) => {
+      copyLockedTree(dir);
+      writeText(
+        `${dir}/scripts/bootstrap-codegen.mjs`,
+        readRepoText("scripts/bootstrap-codegen.mjs").replace(
+          "if (isAllowedCliEntryArgv1(process.argv[1])) {\n  runCodegenBootstrap();\n}",
+          "runCodegenBootstrap();",
+        ),
+      );
+      expect(
+        codegenFlagProblems(dir).some((p) =>
+          p.includes("scripts/bootstrap-codegen.mjs must enforce"),
+        ),
+      ).toBe(true);
+    });
+  }, 60_000);
 });

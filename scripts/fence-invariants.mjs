@@ -71,7 +71,6 @@ export const LOCK_FILES = [
   "scripts/eslint-worker.mjs",
   "scripts/fence-invariants.mjs",
   "scripts/fence-policy.mjs",
-  "scripts/ironcage-cli.mjs",
   "scripts/ironcage-cli-main.mjs",
   "scripts/ironcage.mjs",
   "scripts/load-checklist.mjs",
@@ -1340,9 +1339,7 @@ export const codegenFlagProblems = (repoRoot = root) => {
       "scripts/bootstrap-codegen.mjs",
       "scripts/bootstrap-harden.mjs",
       "scripts/harden-intrinsics.mjs",
-      "scripts/ironcage-cli.mjs",
       "scripts/ironcage-cli-main.mjs",
-      "scripts/ironcage-cli-main.d.mts",
       "scripts/cli-review.mjs",
       "scripts/cli-runtime.mjs",
     ]) {
@@ -1547,13 +1544,6 @@ export const codegenFlagProblems = (repoRoot = root) => {
     );
   }
 
-  const cliEntrySrc = readTextSafe("scripts/ironcage-cli.mjs");
-  if (cliEntrySrc !== null && !hasGatedCliMainBody(cliEntrySrc)) {
-    problems.push(
-      "scripts/ironcage-cli.mjs must import ./bootstrap-codegen.mjs then ./bootstrap-harden.mjs and gate ./ironcage-cli-main.mjs on !isReexecChildRunning",
-    );
-  }
-
   const cliMainSrc = readTextSafe("scripts/ironcage-cli-main.mjs");
   if (cliMainSrc !== null && !hasSelfGatedCliMainBody(cliMainSrc)) {
     problems.push(
@@ -1575,12 +1565,24 @@ export const codegenFlagProblems = (repoRoot = root) => {
 
       for (const stmt of ast.body) {
         if (
-          stmt.type === "ExpressionStatement" &&
-          stmt.expression?.type === "CallExpression" &&
-          stmt.expression.callee?.type === "Identifier" &&
-          stmt.expression.callee.name === "runCodegenBootstrap"
+          stmt.type === "IfStatement" &&
+          stmt.alternate === null &&
+          stmt.test?.type === "CallExpression" &&
+          stmt.test.callee?.type === "Identifier" &&
+          stmt.test.callee.name === "isAllowedCliEntryArgv1"
         ) {
-          hasTopLevelCall = true;
+          const bodyStmt =
+            stmt.consequent?.type === "BlockStatement" && stmt.consequent.body.length === 1
+              ? stmt.consequent.body[0]
+              : stmt.consequent;
+          if (
+            bodyStmt?.type === "ExpressionStatement" &&
+            bodyStmt.expression?.type === "CallExpression" &&
+            bodyStmt.expression.callee?.type === "Identifier" &&
+            bodyStmt.expression.callee.name === "runCodegenBootstrap"
+          ) {
+            hasTopLevelCall = true;
+          }
         }
       }
 
@@ -1739,7 +1741,6 @@ export const runBootstrapSignalProbe = async (bootstrapFn, policyPath) => {
 
 const ALLOWED_REEXEC_SCRIPTS = new Map([
   ["scripts/ironcage.mjs", path.join(root, "scripts", "ironcage.mjs")],
-  ["scripts/ironcage-cli.mjs", path.join(root, "scripts", "ironcage-cli.mjs")],
   ["scripts/ironcage-cli-main.mjs", path.join(root, "scripts", "ironcage-cli-main.mjs")],
 ]);
 const LOCKED_DIST_EVAL_PRELOAD = path.join(root, "tests", "fence", "dist-eval-preload.mjs");
@@ -1795,6 +1796,50 @@ export const probeUnflaggedCliReexec = (
     if (probeDir !== null) {
       rmSync(probeDir, { recursive: true, force: true });
     }
+  }
+};
+
+export const probeNonEntryHostImportCliMain = () => {
+  const clean = { ...process.env };
+  for (const key of Object.keys(clean)) {
+    if (key.startsWith("IRONCAGE_") || key === "NODE_OPTIONS") {
+      delete clean[key];
+    }
+  }
+  const probeDir = mkdtempSync(path.join(tmpdir(), "ironcage-non-entry-probe-"));
+  try {
+    const hostScript = path.join(probeDir, "host-app.mjs");
+    const cliMainUrl = pathToFileURL(path.join(root, "scripts", "ironcage-cli-main.mjs")).href;
+    writeFileSync(
+      hostScript,
+      [
+        `import ${JSON.stringify(cliMainUrl)};`,
+        'process.stdout.write(JSON.stringify({ imported: true }) + "\\n");',
+      ].join("\n"),
+      "utf8",
+    );
+    const result = spawnSync(
+      process.execPath,
+      ["--import", pathToFileURL(LOCKED_DIST_EVAL_PRELOAD).href, hostScript],
+      {
+        cwd: root,
+        env: { ...clean, IRONCAGE_DIST_EVAL_DIR: probeDir },
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    const distEvalProcesses = readdirSync(probeDir)
+      .filter((name) => name.startsWith("proc-") && name.endsWith(".json"))
+      .sort()
+      .map((name) => JSON.parse(readFileSync(path.join(probeDir, name), "utf8")));
+    return {
+      status: result.status ?? 1,
+      stdout: result.stdout ?? "",
+      stderr: result.stderr ?? "",
+      distEvalProcesses,
+    };
+  } finally {
+    rmSync(probeDir, { recursive: true, force: true });
   }
 };
 
@@ -2276,7 +2321,6 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
     "scripts/cli-runtime.mjs",
     "scripts/eslint-worker.mjs",
     "scripts/harden-intrinsics.mjs",
-    "scripts/ironcage-cli.mjs",
     "scripts/ironcage-cli-main.mjs",
     "src/security/pii.ts",
     "tests/fence/dist-eval-preload.mjs",
