@@ -1,6 +1,6 @@
 import type { Schema } from "effect";
 import type { SourceMode } from "../review/key-sources.js";
-import { hasSealedClassifiedBox, type ClassifiedBox } from "../security/pii.js";
+import type { ClassifiedBox } from "../security/pii.js";
 
 const FORBIDDEN_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -78,6 +78,16 @@ const hasBoxShape = (value: object): value is ClassifiedBox<string> =>
   "valueOf" in value &&
   typeof value.valueOf === "function";
 
+let registeredBrandCheck: ((value: unknown) => boolean) | null = null;
+
+/** One-shot registration hook for `src/security/pii.ts` to bind `SealedBox.hasSecret` without a value import cycle. */
+export const registerClassifiedBrandCheck = (fn: (value: unknown) => boolean): void => {
+  if (registeredBrandCheck !== null) {
+    throw new Error("classified brand check already registered");
+  }
+  registeredBrandCheck = fn;
+};
+
 /** Runtime guard for `ClassifiedBox` instances sealed by `src/security/pii.ts`. */
 export function isSealedClassifiedBox<Tag extends string = string>(
   value: unknown,
@@ -86,7 +96,8 @@ export function isSealedClassifiedBox<Tag extends string = string>(
   if (
     typeof value !== "object" ||
     value === null ||
-    !hasSealedClassifiedBox(value) ||
+    registeredBrandCheck === null ||
+    !registeredBrandCheck(value) ||
     !hasBoxShape(value)
   ) {
     return false;

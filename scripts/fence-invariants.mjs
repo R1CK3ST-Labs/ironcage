@@ -965,7 +965,49 @@ const inspectSrcPackageUsage = (filePath, rel, allowedPackages, isCapabilities, 
           ? literalString(target.literal)
           : literalString(target);
     }
-    if (spec === null || spec.startsWith(".") || spec.includes("\\")) {
+    if (spec === null || spec.includes("\\")) {
+      return;
+    }
+    if (spec.startsWith(".")) {
+      if (rel !== "src/security/pii.ts") {
+        const resolved = path.posix
+          .normalize(path.posix.join(path.posix.dirname(rel), spec))
+          .replace(/\.[cm]?[jt]sx?$/i, "");
+        if (resolved === "src/shared/type-guards") {
+          if (node.type === "ExportAllDeclaration") {
+            problems.push(
+              `${rel} may not re-export registerClassifiedBrandCheck via export * from src/shared/type-guards`,
+            );
+          } else if (node.type === "ImportDeclaration") {
+            for (const item of node.specifiers ?? []) {
+              if (item.type === "ImportNamespaceSpecifier") {
+                problems.push(
+                  `${rel} may not namespace-import src/shared/type-guards (exposes registerClassifiedBrandCheck)`,
+                );
+              } else if (
+                item.type === "ImportSpecifier" &&
+                (item.imported?.type === "Identifier"
+                  ? item.imported.name
+                  : literalString(item.imported)) === "registerClassifiedBrandCheck"
+              ) {
+                problems.push(
+                  `${rel} may not import registerClassifiedBrandCheck outside src/security/pii.ts`,
+                );
+              }
+            }
+          } else if (node.type === "ExportNamedDeclaration") {
+            for (const item of node.specifiers ?? []) {
+              const localName =
+                item.local?.type === "Identifier" ? item.local.name : literalString(item.local);
+              if (localName === "registerClassifiedBrandCheck") {
+                problems.push(
+                  `${rel} may not re-export registerClassifiedBrandCheck outside src/security/pii.ts`,
+                );
+              }
+            }
+          }
+        }
+      }
       return;
     }
     if (isCapabilities) {
@@ -2434,6 +2476,27 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
     const typeGuardExports = readValueExports(typeGuardsPath);
     if (typeGuardExports.has("makeSealedClassifiedBoxGuard")) {
       problems.push("src/shared/type-guards.ts must not export makeSealedClassifiedBoxGuard");
+    }
+    const { ast: typeGuardsAst } = tseslint.parser.parseForESLint(
+      readFileSync(typeGuardsPath, "utf8"),
+      { sourceType: "module" },
+    );
+    for (const stmt of typeGuardsAst.body) {
+      if (stmt.type !== "ImportDeclaration") {
+        continue;
+      }
+      const specifiers = stmt.specifiers ?? [];
+      const isTypeOnly =
+        stmt.importKind === "type" ||
+        (specifiers.length > 0 &&
+          specifiers.every(
+            (spec) => spec.type === "ImportSpecifier" && spec.importKind === "type",
+          ));
+      if (!isTypeOnly) {
+        problems.push(
+          `src/shared/type-guards.ts must have zero value ImportDeclarations (found import from '${literalString(stmt.source) ?? "<unknown>"}')`,
+        );
+      }
     }
   }
   const targets = [

@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { z } from "zod";
 import { Logger } from "../capabilities/logger.js";
+import { registerClassifiedBrandCheck } from "../shared/type-guards.js";
 import {
   AuditError,
   AuditLog,
@@ -92,6 +93,8 @@ class SealedBox<Tag extends string> implements ClassifiedBox<Tag> {
       : undefined;
   }
 }
+
+registerClassifiedBrandCheck((value: unknown) => SealedBox.hasSecret(value));
 
 const seal = <Tag extends string>(tag: Tag, value: string): ClassifiedBox<Tag> =>
   new SealedBox(tag, value);

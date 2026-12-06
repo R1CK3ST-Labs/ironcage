@@ -494,10 +494,50 @@ const checkCapabilityRestriction = ({
   context.report({ node, message: restriction.message });
 };
 
+const checkTypeGuardsBrandRegistrationRestriction = ({
+  context,
+  node,
+  resolved,
+  relFile,
+  kind,
+  specifiers,
+}) => {
+  const resolvedBase = resolved.replace(EXT_SUFFIX_RE, "");
+  if (resolvedBase !== "src/shared/type-guards" || relFile === "src/security/pii.ts") {
+    return;
+  }
+  const msg =
+    "registerClassifiedBrandCheck from src/shared/type-guards.ts may only be imported by src/security/pii.ts.";
+  if (kind === "import-decl") {
+    for (const item of specifiers) {
+      if (item.type === "ImportNamespaceSpecifier") {
+        context.report({ node: item, message: msg });
+        continue;
+      }
+      if (item.type === "ImportSpecifier" && exportedNameOf(item.imported) === "registerClassifiedBrandCheck") {
+        context.report({ node: item, message: msg });
+      }
+    }
+    return;
+  }
+  if (kind === "export-named") {
+    for (const item of specifiers) {
+      if (exportedNameOf(item.local) === "registerClassifiedBrandCheck") {
+        context.report({ node: item, message: msg });
+      }
+    }
+    return;
+  }
+  if (kind === "export-all") {
+    context.report({ node, message: msg });
+  }
+};
+
 const checkRelativeSpecifier = ({
   context,
   node,
   spec,
+  relFile,
   importerDir,
   allowHttpTransportLiveImport,
   forbidHttpTransportLiveReexport,
@@ -526,6 +566,14 @@ const checkRelativeSpecifier = ({
     });
     return;
   }
+  checkTypeGuardsBrandRegistrationRestriction({
+    context,
+    node,
+    resolved,
+    relFile,
+    kind,
+    specifiers,
+  });
   if (!skipCapabilityRestrictions) {
     checkCapabilityRestriction({
       context,
@@ -853,6 +901,7 @@ export const fencePlugin = {
               context,
               node,
               spec,
+              relFile,
               importerDir,
               allowHttpTransportLiveImport,
               forbidHttpTransportLiveReexport,

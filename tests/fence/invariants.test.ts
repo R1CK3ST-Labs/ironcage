@@ -1,6 +1,8 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { ClassifiedToken } from "../../src/security/pii.js";
+import { registerClassifiedBrandCheck } from "../../src/shared/type-guards.js";
 import {
   calculateFileConfig,
   capabilityExportProblems,
@@ -2058,5 +2060,41 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
         ),
       ).toBe(true);
     });
+  }, 60_000);
+
+  it("breaks pii.ts <-> type-guards.ts value import cycle with zero runtime imports in type-guards and one-shot registerClassifiedBrandCheck (R9-18)", async () => {
+    // 1. dist/shared/type-guards.js and src/shared/type-guards.ts have zero runtime value imports
+    const distTypeGuards = readRepoText("dist/shared/type-guards.js");
+    expect(
+      /^\s*import\b/m.test(distTypeGuards),
+      `dist/shared/type-guards.js must have zero runtime imports, found:\n${distTypeGuards.slice(0, 300)}`,
+    ).toBe(false);
+
+    const srcTypeGuards = readRepoText("src/shared/type-guards.ts");
+    const importLines = srcTypeGuards
+      .split(/\r?\n/)
+      .filter((line) => /^\s*import\b/.test(line));
+    expect(importLines.length).toBeGreaterThan(0);
+    expect(importLines.every((line) => /^\s*import\s+type\b/.test(line))).toBe(true);
+
+    // 2. pii.ts already registered the brand check at module load; a second registration throws
+    const token = ClassifiedToken.parse("tok-r9-18");
+    expect(token._tag).toBe("ClassifiedToken");
+    expect(() => {
+      registerClassifiedBrandCheck(() => true);
+    }).toThrow("classified brand check already registered");
+
+    // 3. Non-pii src/ files cannot import registerClassifiedBrandCheck (ESLint fence/module-boundary)
+    const illegalImportHits = await lintSnippet(
+      "src/example.ts",
+      'import { registerClassifiedBrandCheck } from "./shared/type-guards.js";\nexport const x = registerClassifiedBrandCheck;\n',
+    );
+    expect(
+      illegalImportHits.some(
+        (h) =>
+          h.ruleId === "fence/module-boundary" &&
+          h.message.includes("registerClassifiedBrandCheck"),
+      ),
+    ).toBe(true);
   }, 60_000);
 });
