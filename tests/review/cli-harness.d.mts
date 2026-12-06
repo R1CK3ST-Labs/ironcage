@@ -137,6 +137,10 @@ export function captureConsoleDefaultCalls<T>(
   readonly calls: readonly string[];
 }>;
 
+export function deleteRefDefaultCacheEntry(serviceRef: unknown, cacheKey: string): void;
+
+export function hasRefDefaultCacheEntry(serviceRef: unknown, cacheKey: string): boolean;
+
 export function captureLoggerDefaultCalls<T>(
   currentLoggersRef: unknown,
   customLogger: unknown,

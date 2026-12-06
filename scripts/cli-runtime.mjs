@@ -43,6 +43,7 @@ const saveAndOverrideRef = (ref, val, cacheKey = DEFAULT_VALUE_CACHE_KEY) => {
   const hasKey = typeof cacheKey === "string" && cacheKey.length > 0;
   const hadCached = hasKey && Object.hasOwn(ref, cacheKey);
   const cachedValue = hadCached ? ref[cacheKey] : undefined;
+  const hadDefaultCached = Object.hasOwn(ref, DEFAULT_VALUE_CACHE_KEY);
   const defaultValue = ref.defaultValue;
   ref.defaultValue = () => val;
   if (hasKey) {
@@ -56,6 +57,9 @@ const saveAndOverrideRef = (ref, val, cacheKey = DEFAULT_VALUE_CACHE_KEY) => {
       } else {
         delete ref[cacheKey];
       }
+    }
+    if (!hadDefaultCached && (!hasKey || cacheKey !== DEFAULT_VALUE_CACHE_KEY)) {
+      delete ref[DEFAULT_VALUE_CACHE_KEY];
     }
   };
 };

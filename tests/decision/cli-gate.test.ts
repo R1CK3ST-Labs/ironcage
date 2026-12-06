@@ -5,6 +5,7 @@ import { runReviewCommand } from "../../scripts/cli-review.mjs";
 import {
   CLI_CONTAINMENT_LAYER,
   runContainedPromise,
+  silentConsole,
 } from "../../scripts/cli-runtime.mjs";
 import {
   SecretExec,
@@ -32,6 +33,8 @@ import {
 import {
   captureConsoleDefaultCalls,
   captureHostConsoleCalls,
+  deleteRefDefaultCacheEntry,
+  hasRefDefaultCacheEntry,
   omitSecretExecLayer,
   runIroncage,
   withTempDir,
@@ -738,5 +741,46 @@ describe("runGateCommand and runFastGatePreflight mocked provider paths", () => 
     expect(Effect.runSync(Logger.CurrentLoggers)).toBe(warmedLoggers);
     expect(Effect.runSync(Console.Console)).toBe(warmedConsole);
     expect(Effect.runSync(ConfigProvider.ConfigProvider)).toBe(warmedConfig);
+  });
+
+  it("clears unseeded default-value cache entries on cold-ref restore after reads inside containment (R10-12)", async () => {
+    const cacheKey = "~effect/Context/defaultValue";
+    const originalLoggers = Effect.runSync(Logger.CurrentLoggers);
+    const originalConsole = Effect.runSync(Console.Console);
+    const originalPath = Effect.runSync(Config.String("PATH").pipe(Effect.option));
+    expect(originalLoggers.size).toBeGreaterThan(0);
+    expect(originalConsole).not.toBe(silentConsole);
+    expect(Option.isSome(originalPath)).toBe(true);
+
+    // Put all three refs into a cold (uncached) state before entering containment
+    deleteRefDefaultCacheEntry(Logger.CurrentLoggers, cacheKey);
+    deleteRefDefaultCacheEntry(Console.Console, cacheKey);
+    deleteRefDefaultCacheEntry(ConfigProvider.ConfigProvider, cacheKey);
+    expect(hasRefDefaultCacheEntry(Logger.CurrentLoggers, cacheKey)).toBe(false);
+    expect(hasRefDefaultCacheEntry(Console.Console, cacheKey)).toBe(false);
+    expect(hasRefDefaultCacheEntry(ConfigProvider.ConfigProvider, cacheKey)).toBe(false);
+
+    const inside = await runContainedPromise(
+      Effect.sync(() => ({
+        loggerCount: Effect.runSync(Logger.CurrentLoggers).size,
+        consoleIsSilent: Effect.runSync(Console.Console) === silentConsole,
+        pathIsNone: Option.isNone(Effect.runSync(Config.String("PATH").pipe(Effect.option))),
+      })),
+    );
+    expect(inside).toEqual({
+      loggerCount: 0,
+      consoleIsSilent: true,
+      pathIsNone: true,
+    });
+
+    // After exiting containment, no stale silent cache entries may remain on the cold refs
+    expect(hasRefDefaultCacheEntry(Logger.CurrentLoggers, cacheKey)).toBe(false);
+    expect(hasRefDefaultCacheEntry(Console.Console, cacheKey)).toBe(false);
+    expect(hasRefDefaultCacheEntry(ConfigProvider.ConfigProvider, cacheKey)).toBe(false);
+
+    // Subsequent reads must re-derive the original uncontained defaults
+    expect(Effect.runSync(Logger.CurrentLoggers).size).toBeGreaterThan(0);
+    expect(Effect.runSync(Console.Console)).not.toBe(silentConsole);
+    expect(Option.isSome(Effect.runSync(Config.String("PATH").pipe(Effect.option)))).toBe(true);
   });
 });

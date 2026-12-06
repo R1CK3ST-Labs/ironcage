@@ -349,6 +349,17 @@ export const captureConsoleDefaultCalls = async (consoleServiceRef, fn) => {
   }
 };
 
+export const deleteRefDefaultCacheEntry = (serviceRef, cacheKey) => {
+  if (serviceRef !== null && (typeof serviceRef === "object" || typeof serviceRef === "function")) {
+    delete serviceRef[cacheKey];
+  }
+};
+
+export const hasRefDefaultCacheEntry = (serviceRef, cacheKey) =>
+  serviceRef !== null &&
+  (typeof serviceRef === "object" || typeof serviceRef === "function") &&
+  Object.hasOwn(serviceRef, cacheKey);
+
 export const captureLoggerDefaultCalls = async (currentLoggersRef, customLogger, fn) => {
   const saved = currentLoggersRef.defaultValue;
   currentLoggersRef.defaultValue = () => new Set([customLogger]);
