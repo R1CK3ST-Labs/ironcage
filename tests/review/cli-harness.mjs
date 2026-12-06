@@ -1043,3 +1043,53 @@ export const probeLockPrepareStackTraceOption = (lockPrepareStackTrace) => {
     stderr: res.stderr ?? "",
   };
 };
+
+export const probeHardenLateGlobalAndFrozenLists = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const script = [
+    `import { EXPLICIT_INTRINSIC_NAMES, INTRINSIC_NAMES, SKIPPED_PROTOTYPES, hardenIntrinsics } from ${JSON.stringify(hardenUrl)};`,
+    "const attemptPush = (arr) => {",
+    "  try {",
+    '    arr.push("Poison");',
+    "    return { threw: false, errorName: null };",
+    "  } catch (error) {",
+    '    return { threw: true, errorName: error instanceof Error ? error.name : typeof error };',
+    "  }",
+    "};",
+    "const explicitPush = attemptPush(EXPLICIT_INTRINSIC_NAMES);",
+    "const skippedPush = attemptPush(SKIPPED_PROTOTYPES);",
+    "const intrinsicPush = attemptPush(INTRINSIC_NAMES);",
+    "class LateCustomGlobal {",
+    "  marker() { return 1; }",
+    "}",
+    "globalThis.LateCustomGlobal = LateCustomGlobal;",
+    "const report = hardenIntrinsics();",
+    "console.log(",
+    "  JSON.stringify({",
+    "    explicitPush,",
+    "    skippedPush,",
+    "    intrinsicPush,",
+    "    failedCount: report.failed.length,",
+    "    lateGlobalFrozen: Object.isFrozen(globalThis.LateCustomGlobal),",
+    "    lateGlobalProtoFrozen: Object.isFrozen(globalThis.LateCustomGlobal.prototype),",
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};

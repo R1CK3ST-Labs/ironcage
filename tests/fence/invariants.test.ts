@@ -42,6 +42,7 @@ import { EXPLICIT_INTRINSIC_NAMES, SKIPPED_PROTOTYPES } from "../../scripts/hard
 import {
   isAllowedHarnessWritePath,
   probeBootstrapHardenFailClosed,
+  probeHardenLateGlobalAndFrozenLists,
   probeHardenOptInFailClosed,
   probeHardenRuntimeExport,
   probeLockPrepareStackTraceOption,
@@ -2000,5 +2001,31 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
         ),
       ).toBe(true);
     });
+  }, 60_000);
+
+  it("freezes exported intrinsic lists and recomputes discovered globals in hardenIntrinsics (R9-16)", () => {
+    const res = probeHardenLateGlobalAndFrozenLists();
+    expect(res.status, res.stderr).toBe(0);
+    const PushSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+    });
+    const parsed = z
+      .object({
+        explicitPush: PushSchema,
+        skippedPush: PushSchema,
+        intrinsicPush: PushSchema,
+        failedCount: z.number(),
+        lateGlobalFrozen: z.boolean(),
+        lateGlobalProtoFrozen: z.boolean(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.explicitPush).toEqual({ threw: true, errorName: "TypeError" });
+    expect(parsed.skippedPush).toEqual({ threw: true, errorName: "TypeError" });
+    expect(parsed.intrinsicPush).toEqual({ threw: true, errorName: "TypeError" });
+    expect(parsed.failedCount).toBe(0);
+    expect(parsed.lateGlobalFrozen).toBe(true);
+    expect(parsed.lateGlobalProtoFrozen).toBe(true);
   }, 60_000);
 });

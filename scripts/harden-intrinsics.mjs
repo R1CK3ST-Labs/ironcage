@@ -23,7 +23,7 @@ export const REGEXP_LEGACY_STATICS = Object.freeze([
   "$9",
 ]);
 
-export const EXPLICIT_INTRINSIC_NAMES = [
+export const EXPLICIT_INTRINSIC_NAMES = Object.freeze([
   "AggregateError",
   "Array",
   "ArrayBuffer",
@@ -71,12 +71,12 @@ export const EXPLICIT_INTRINSIC_NAMES = [
   "WeakMap",
   "WeakRef",
   "WeakSet",
-];
+]);
 
 // Error.prototype and native Error subclass prototypes are override-mistake tamed
 // (name, message, toString, constructor converted to receiver-assigning accessors) and frozen
 // so Data.TaggedError and subclass assignments work while direct writes to the prototypes throw TypeError.
-export const SKIPPED_PROTOTYPES = [];
+export const SKIPPED_PROTOTYPES = Object.freeze([]);
 
 const ERROR_PROTOTYPE_TAMED_KEYS = ["name", "message", "toString", "constructor"];
 
@@ -138,7 +138,7 @@ const collectGlobalIntrinsicNames = () => {
   return [...discovered].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
 };
 
-export const INTRINSIC_NAMES = collectGlobalIntrinsicNames();
+export const INTRINSIC_NAMES = Object.freeze(collectGlobalIntrinsicNames());
 
 const freezeIfPresent = (label, target, frozen, failed) => {
   if (
@@ -375,7 +375,7 @@ export const hardenIntrinsics = (options = {}) => {
     }
   }
 
-  for (const name of INTRINSIC_NAMES) {
+  for (const name of collectGlobalIntrinsicNames()) {
     const value = globalThis[name];
     if (
       value === null ||

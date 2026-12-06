@@ -87,6 +87,8 @@ export function probeHardenRuntimeExport(): CliResult;
 
 export function probeLockPrepareStackTraceOption(lockPrepareStackTrace?: boolean): CliResult;
 
+export function probeHardenLateGlobalAndFrozenLists(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{
