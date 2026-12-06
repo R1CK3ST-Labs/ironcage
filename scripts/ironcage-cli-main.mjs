@@ -1,8 +1,11 @@
-import { realpathSync, writeFileSync } from "node:fs";
-import path from "node:path";
+import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Effect, Exit, Layer } from "effect";
-import { isEvalBlockedByBehavior, isReexecChildRunning } from "./bootstrap-codegen.mjs";
+import {
+  isAllowedCliEntryArgv1,
+  isEvalBlockedByBehavior,
+  isReexecChildRunning,
+} from "./bootstrap-codegen.mjs";
 import { runInitCommand } from "./cli-init.mjs";
 import { runContainedPromiseExit } from "./cli-runtime.mjs";
 
@@ -262,26 +265,7 @@ const main = async () => {
   return deps.runReviewCommand(parsed, buildReviewContext(mode.mode, deps, secretExecLive));
 };
 
-const normalizeEntryPath = (filePath) => {
-  try {
-    return realpathSync(filePath);
-  } catch {
-    return path.resolve(filePath);
-  }
-};
-
-const isCliEntrypoint = () => {
-  const argv1 = process.argv[1];
-  if (typeof argv1 !== "string" || argv1.length === 0) {
-    return false;
-  }
-  const actual = normalizeEntryPath(argv1);
-  const binPath = normalizeEntryPath(fileURLToPath(new URL("./ironcage.mjs", import.meta.url)));
-  const mainPath = normalizeEntryPath(fileURLToPath(new URL("./ironcage-cli-main.mjs", import.meta.url)));
-  return actual === binPath || actual === mainPath;
-};
-
-if (!isReexecChildRunning && isCliEntrypoint()) {
+if (!isReexecChildRunning && isAllowedCliEntryArgv1(process.argv[1])) {
   await import("./bootstrap-harden.mjs");
   process.exitCode = await main();
 }

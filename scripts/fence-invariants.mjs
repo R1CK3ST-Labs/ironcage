@@ -1591,7 +1591,33 @@ export const codegenFlagProblems = (repoRoot = root) => {
       let codegenImportIdx = -1;
       let codegenImportsOk = false;
       let guardLocalName = null;
+      let allowedEntryLocalName = null;
       let hasTopLevelGatedHardenAndMain = false;
+      let hasDuplicateEntryHelper = false;
+
+      const isProcessArgv1 = (arg) =>
+        arg?.type === "MemberExpression" &&
+        arg.computed === true &&
+        arg.property?.type === "Literal" &&
+        arg.property.value === 1 &&
+        arg.object?.type === "MemberExpression" &&
+        !arg.object.computed &&
+        arg.object.object?.type === "Identifier" &&
+        arg.object.object.name === "process" &&
+        arg.object.property?.type === "Identifier" &&
+        arg.object.property.name === "argv";
+
+      walkAstNodes(ast, (node) => {
+        if (
+          (node.type === "FunctionDeclaration" ||
+            node.type === "VariableDeclarator" ||
+            node.type === "ClassDeclaration") &&
+          node.id?.type === "Identifier" &&
+          (node.id.name === "normalizeEntryPath" || node.id.name === "isCliEntrypoint")
+        ) {
+          hasDuplicateEntryHelper = true;
+        }
+      });
 
       for (let i = 0; i < ast.body.length; i += 1) {
         const stmt = ast.body[i];
@@ -1620,10 +1646,18 @@ export const codegenFlagProblems = (repoRoot = root) => {
                 ) {
                   guardLocalName = item.local.name;
                 }
+                if (
+                  item.imported.name === "isAllowedCliEntryArgv1" &&
+                  item.local?.type === "Identifier"
+                ) {
+                  allowedEntryLocalName = item.local.name;
+                }
               }
             }
             codegenImportsOk =
-              names.has("isReexecChildRunning") && names.has("isEvalBlockedByBehavior");
+              names.has("isReexecChildRunning") &&
+              names.has("isEvalBlockedByBehavior") &&
+              names.has("isAllowedCliEntryArgv1");
           }
         }
         if (
@@ -1637,7 +1671,10 @@ export const codegenFlagProblems = (repoRoot = root) => {
           stmt.test.left.argument.name === guardLocalName &&
           stmt.test.right?.type === "CallExpression" &&
           stmt.test.right.callee?.type === "Identifier" &&
-          stmt.test.right.callee.name === "isCliEntrypoint" &&
+          allowedEntryLocalName !== null &&
+          stmt.test.right.callee.name === allowedEntryLocalName &&
+          stmt.test.right.arguments.length === 1 &&
+          isProcessArgv1(stmt.test.right.arguments[0]) &&
           stmt.consequent?.type === "BlockStatement"
         ) {
           const bodyStmts = stmt.consequent.body;
@@ -1667,7 +1704,12 @@ export const codegenFlagProblems = (repoRoot = root) => {
         }
       }
 
-      return codegenImportsOk && codegenImportIdx !== -1 && hasTopLevelGatedHardenAndMain;
+      return (
+        codegenImportsOk &&
+        codegenImportIdx !== -1 &&
+        !hasDuplicateEntryHelper &&
+        hasTopLevelGatedHardenAndMain
+      );
     } catch {
       return false;
     }
@@ -1732,7 +1774,7 @@ export const codegenFlagProblems = (repoRoot = root) => {
   const cliMainSrc = readTextSafe("scripts/ironcage-cli-main.mjs");
   if (cliMainSrc !== null && !hasSelfGatedCliMainBody(cliMainSrc)) {
     problems.push(
-      "scripts/ironcage-cli-main.mjs must statically import ./bootstrap-codegen.mjs with zero static ../dist/ or ./bootstrap-harden.mjs imports and gate ./bootstrap-harden.mjs and main() on !isReexecChildRunning && isCliEntrypoint()",
+      "scripts/ironcage-cli-main.mjs must statically import ./bootstrap-codegen.mjs with zero static ../dist/ or ./bootstrap-harden.mjs imports, reuse isAllowedCliEntryArgv1(process.argv[1]) without local normalizeEntryPath/isCliEntrypoint duplicates, and gate ./bootstrap-harden.mjs and main() on !isReexecChildRunning && isAllowedCliEntryArgv1(process.argv[1])",
     );
   }
 
@@ -2010,7 +2052,7 @@ export const probeNonEntryHostImportCliMain = () => {
       hostScript,
       [
         `import ${JSON.stringify(cliMainUrl)};`,
-        'process.stdout.write(JSON.stringify({ imported: true }) + "\\n");',
+        'process.stdout.write(JSON.stringify({ imported: true, objectProtoFrozen: Object.isFrozen(Object.prototype) }) + "\\n");',
       ].join("\n"),
       "utf8",
     );

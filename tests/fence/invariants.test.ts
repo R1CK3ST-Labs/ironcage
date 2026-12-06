@@ -2369,4 +2369,42 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(BUILTIN_GLOBAL_NAMES.has("x")).toBe(false);
     expect(BUILTIN_GLOBAL_NAMES.has("URL")).toBe(true);
   });
+
+  it("reuses isAllowedCliEntryArgv1 in scripts/ironcage-cli-main.mjs without local duplicates and leaves host Object.prototype unfrozen on non-entry import (R10-11, R10-16)", () => {
+    expect(codegenFlagProblems()).toEqual([]);
+
+    withTempDir((dir) => {
+      copyLockedTree(dir);
+      const cliMain = readRepoText("scripts/ironcage-cli-main.mjs");
+      const withLocalDuplicate = `${cliMain}\nconst isCliEntrypoint = () => false;\n`;
+      writeText(`${dir}/scripts/ironcage-cli-main.mjs`, withLocalDuplicate);
+      expect(
+        codegenFlagProblems(dir).some((p) =>
+          p.includes("scripts/ironcage-cli-main.mjs must statically import ./bootstrap-codegen.mjs"),
+        ),
+      ).toBe(true);
+
+      const withLocalGuardCall = cliMain.replace(
+        "if (!isReexecChildRunning && isAllowedCliEntryArgv1(process.argv[1])) {",
+        "const isCliEntrypoint = () => false;\nif (!isReexecChildRunning && isCliEntrypoint()) {",
+      );
+      writeText(`${dir}/scripts/ironcage-cli-main.mjs`, withLocalGuardCall);
+      expect(
+        codegenFlagProblems(dir).some((p) =>
+          p.includes("reuse isAllowedCliEntryArgv1(process.argv[1])"),
+        ),
+      ).toBe(true);
+    });
+
+    const probe = probeNonEntryHostImportCliMain();
+    expect(probe.status, probe.stderr).toBe(0);
+    const parsed = z
+      .object({
+        imported: z.boolean(),
+        objectProtoFrozen: z.boolean(),
+      })
+      .parse(JSON.parse(probe.stdout.trim()));
+    expect(parsed.imported).toBe(true);
+    expect(parsed.objectProtoFrozen).toBe(false);
+  }, 60_000);
 });
