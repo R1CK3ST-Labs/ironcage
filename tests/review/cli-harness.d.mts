@@ -82,7 +82,7 @@ export function probePackedHardenExport(): {
 export function probeRegExpLegacyStaticsRemoved(): CliResult;
 
 export function captureHostConsoleCalls<T>(
-  fn: () => Promise<T>,
+  fn: () => T | Promise<T>,
 ): Promise<{
   readonly result: T;
   readonly calls: readonly string[];

@@ -5,6 +5,9 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { Console as EffectConsole } from "effect";
+
+const hostGlobalConsole = EffectConsole.Console.defaultValue();
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const CODEGEN_FLAG = "--disallow-code-generation-from-strings";
@@ -286,19 +289,27 @@ export const registerAsyncHardenProbe = (runFn) => {
 export const captureHostConsoleCalls = async (fn) => {
   const calls = [];
   const methods = ["log", "info", "warn", "error", "debug"];
-  const saved = new Map();
-  for (const method of methods) {
-    saved.set(method, nodeConsole[method]);
-    nodeConsole[method] = (...args) => {
-      calls.push(args.map((a) => String(a)).join(" "));
-    };
+  const targets =
+    hostGlobalConsole !== null &&
+    typeof hostGlobalConsole === "object" &&
+    hostGlobalConsole !== nodeConsole
+      ? [hostGlobalConsole, nodeConsole]
+      : [nodeConsole];
+  const saved = [];
+  for (const target of targets) {
+    for (const method of methods) {
+      saved.push([target, method, target[method]]);
+      target[method] = (...args) => {
+        calls.push(args.map((a) => String(a)).join(" "));
+      };
+    }
   }
   try {
     const result = await fn();
     return { result, calls };
   } finally {
-    for (const [method, original] of saved.entries()) {
-      nodeConsole[method] = original;
+    for (const [target, method, original] of saved) {
+      target[method] = original;
     }
   }
 };

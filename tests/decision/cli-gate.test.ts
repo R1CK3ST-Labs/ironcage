@@ -544,6 +544,11 @@ describe("runGateCommand and runFastGatePreflight mocked provider paths", () => 
   it("overrides warmed Console.Console default cache for nested Effect.runSync inside runContainedPromise (H2)", async () => {
     Effect.runSync(Console.Console);
 
+    const { calls: positiveControlCalls } = await captureHostConsoleCalls(() => {
+      Effect.runSync(Console.log("H2_UNCONTAINED_POSITIVE_CONTROL"));
+    });
+    expect(positiveControlCalls).toEqual(["H2_UNCONTAINED_POSITIVE_CONTROL"]);
+
     const { calls } = await captureHostConsoleCalls(() =>
       runContainedPromise(
         Effect.sync(() => {
