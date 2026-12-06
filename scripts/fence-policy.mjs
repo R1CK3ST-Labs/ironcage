@@ -165,7 +165,7 @@ export const CAPABILITY_RUNNER_RESTRICTIONS = [
   {
     modulePath: "src/capabilities/llm-http",
     regex: "(^|/)capabilities/llm-http(\\.[cm]?[jt]sx?)?$",
-    importNames: ["executeHttps", "HttpTransportLive"],
+    importNames: ["executeHttps", "HttpTransportLive", "resolvePinnedAddress", "makePinnedLookup"],
     auditedFacadeExports: ["executeAuthorizedHttp"],
     message: "Use executeAuthorizedHttp or the HttpTransport service.",
   },

@@ -144,12 +144,13 @@ const isPrivateIpv6 = (rawHost: string): boolean => {
   if ((h0 & 0xffc0) === 0xfe80 || (h0 & 0xffc0) === 0xfec0 || (h0 & 0xfe00) === 0xfc00 || (h0 & 0xff00) === 0xff00) {
     return true;
   }
-  // Local-use NAT64 (64:ff9b:1::/48), 6to4 (2002::/16), discard-only (100::/64), Teredo (2001::/32), doc (2001:db8::/32)
+  // Local-use NAT64 (64:ff9b:1::/48), 6to4 (2002::/16), discard-only (100::/64), Teredo (2001::/32), doc (2001:db8::/32, 3fff::/20)
   if (
     (h0 === 0x0064 && h1 === 0xff9b && h2 === 0x0001) ||
     h0 === 0x2002 ||
     (h0 === 0x0100 && h1 === 0 && h2 === 0 && h3 === 0) ||
-    (h0 === 0x2001 && (h1 === 0 || h1 === 0x0db8))
+    (h0 === 0x2001 && (h1 === 0 || h1 === 0x0db8)) ||
+    (h0 === 0x3fff && (h1 & 0xf000) === 0)
   ) {
     return true;
   }

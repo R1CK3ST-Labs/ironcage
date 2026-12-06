@@ -1,11 +1,15 @@
 import { request } from "node:https";
+import { isIP } from "node:net";
 import { Context, Effect, Layer } from "effect";
 import { freezeServiceTag } from "../shared/type-guards.js";
+import { parsePublicHttpsUrl } from "../shared/validation.js";
+import { makePinnedLookup, resolvePinnedAddress, type HostLookup } from "./llm-http.js";
 
 export const DEFAULT_REACHABILITY_TIMEOUT_MS = 10_000;
 
 export interface ProbeHttpsOptions {
   readonly timeoutMs?: number;
+  readonly lookup?: HostLookup;
 }
 
 /**
@@ -41,6 +45,9 @@ const unreachable = (
   reason,
 });
 
+const stripBrackets = (hostname: string): string =>
+  hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+
 export const probeHttps = (
   url: string,
   options?: ProbeHttpsOptions,
@@ -49,48 +56,79 @@ export const probeHttps = (
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     return Effect.succeed(unreachable("timeout"));
   }
-  return Effect.tryPromise(
-    () =>
-      new Promise<ReachabilityObservation>((resolve) => {
-        let settled = false;
-        let timer: ReturnType<typeof setTimeout> | null = null;
-        const finish = (value: ReachabilityObservation): void => {
-          if (settled) {
+  return parsePublicHttpsUrl(url, "reachability URL").pipe(
+    Effect.flatMap((parsedUrl) =>
+      Effect.tryPromise((signal) =>
+        new Promise<ReachabilityObservation>((resolve) => {
+          let settled = false;
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          let reqRef: ReturnType<typeof request> | null = null;
+          const onAbort = (): void => {
+            reqRef?.destroy();
+            finish(unreachable("connection"));
+          };
+          const finish = (value: ReachabilityObservation): void => {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            if (timer !== null) {
+              clearTimeout(timer);
+              timer = null;
+            }
+            signal.removeEventListener("abort", onAbort);
+            resolve(value);
+          };
+          if (signal.aborted) {
+            finish(unreachable("connection"));
             return;
           }
-          settled = true;
-          if (timer !== null) {
-            clearTimeout(timer);
-            timer = null;
-          }
-          resolve(value);
-        };
-        const req = request(
-          url,
-          {
-            method: "GET",
-            headers: { accept: "application/json" },
-          },
-          (response) => {
-            response.resume();
-            const status = response.statusCode;
-            finish({
-              outcome: "reachable",
-              httpStatus: typeof status === "number" ? status : null,
-              reason: "http",
-            });
-          },
-        );
-        timer = setTimeout(() => {
-          req.destroy();
-          finish(unreachable("timeout"));
-        }, timeoutMs);
-        req.on("error", () => {
-          finish(unreachable("connection"));
-        });
-        req.end();
-      }),
-  ).pipe(
+          signal.addEventListener("abort", onAbort, { once: true });
+          timer = setTimeout(() => {
+            reqRef?.destroy();
+            finish(unreachable("timeout"));
+          }, timeoutMs);
+          resolvePinnedAddress(parsedUrl.hostname, options?.lookup).then(
+            (pinned) => {
+              if (settled) {
+                return;
+              }
+              const cleanHost = stripBrackets(parsedUrl.hostname);
+              const req = request(
+                parsedUrl,
+                {
+                  method: "GET",
+                  headers: { accept: "application/json" },
+                  lookup: makePinnedLookup(pinned),
+                  ...(isIP(cleanHost) === 0 ? { servername: cleanHost } : {}),
+                },
+                (response) => {
+                  response.resume();
+                  const status = response.statusCode;
+                  finish({
+                    outcome: "reachable",
+                    httpStatus: typeof status === "number" ? status : null,
+                    reason: "http",
+                  });
+                },
+              );
+              reqRef = req;
+              req.setTimeout(timeoutMs, () => {
+                req.destroy();
+                finish(unreachable("timeout"));
+              });
+              req.on("error", () => {
+                finish(unreachable("connection"));
+              });
+              req.end();
+            },
+            () => {
+              finish(unreachable("connection"));
+            },
+          );
+        }),
+      ),
+    ),
     Effect.match({
       onFailure: (): ReachabilityObservation => unreachable("connection"),
       onSuccess: (value) => value,

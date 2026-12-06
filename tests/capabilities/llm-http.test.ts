@@ -311,6 +311,106 @@ describe("capabilities/llm-http redaction and custom auth", () => {
       expect(failureDetails(exit)).toContain("non-public address");
     }
   });
+  it("blocks RFC 9637 3fff::/20 prefix, enforces pre-DNS timeout in executeHttps and probeHttps, and rejects non-public URLs/DNS in probeHttps (security-5)", async () => {
+    // 1. 3fff::/20 RFC 9637 documentation prefix rejected as literal URL and DNS answer
+    for (const blockedUrl of ["https://[3fff::1]/v1", "https://[3fff:0fff::1]/v1"]) {
+      const exit = await Effect.runPromiseExit(
+        executeHttps(
+          {
+            method: "POST",
+            url: blockedUrl,
+            headers: { "content-type": "application/json" },
+            body: "{}",
+          },
+          { lookup: () => Promise.resolve([{ address: "127.0.0.1", family: 4 }]) },
+        ),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(failureDetails(exit)).toContain("public host");
+    }
+
+    for (const docAddr of ["3fff::1", "3fff:0fff::abcd"]) {
+      const exit = await Effect.runPromiseExit(
+        executeHttps(
+          {
+            method: "POST",
+            url: "https://rfc9637.example.com/v1",
+            headers: { "content-type": "application/json" },
+            body: "{}",
+          },
+          { lookup: () => Promise.resolve([{ address: docAddr, family: 6 }]) },
+        ),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(failureDetails(exit)).toContain("non-public address");
+    }
+
+    // 2. Pre-DNS timeout in executeHttps (slow lookup resolves at 150ms > 30ms timeout)
+    const slowLookup = (): Promise<readonly [{ readonly address: string; readonly family: 4 }]> =>
+      new Promise((resolve) => {
+        setTimeout(() => {
+          resolve([{ address: "127.0.0.1", family: 4 }]);
+        }, 150);
+      });
+
+    const slowHttpExit = await Effect.runPromiseExit(
+      executeHttps(
+        {
+          method: "POST",
+          url: "https://slow-dns.example.com/v1",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+        },
+        { timeoutMs: 30, lookup: slowLookup },
+      ),
+    );
+    expect(Exit.isFailure(slowHttpExit)).toBe(true);
+    expect(failureDetails(slowHttpExit)).toContain("timed out");
+
+    // 3. Pre-DNS timeout in probeHttps
+    const slowProbe = await Effect.runPromise(
+      probeHttps("https://slow-dns.example.com/v1", { timeoutMs: 30, lookup: slowLookup }),
+    );
+    expect(slowProbe).toEqual({
+      outcome: "unreachable",
+      httpStatus: null,
+      reason: "timeout",
+    });
+
+    // 4. Non-public literal URL and non-public DNS rejection in probeHttps
+    let probeLookupCalls = 0;
+    const literalPrivateProbe = await Effect.runPromise(
+      probeHttps("https://[3fff::1]/v1", {
+        timeoutMs: 500,
+        lookup: () => {
+          probeLookupCalls += 1;
+          return Promise.resolve([{ address: "93.184.216.34", family: 4 }]);
+        },
+      }),
+    );
+    expect(literalPrivateProbe).toEqual({
+      outcome: "unreachable",
+      httpStatus: null,
+      reason: "connection",
+    });
+    expect(probeLookupCalls).toBe(0);
+
+    const dnsPrivateProbe = await Effect.runPromise(
+      probeHttps("https://rebind.example.com/v1", {
+        timeoutMs: 500,
+        lookup: () => {
+          probeLookupCalls += 1;
+          return Promise.resolve([{ address: "169.254.169.254", family: 4 }]);
+        },
+      }),
+    );
+    expect(dnsPrivateProbe).toEqual({
+      outcome: "unreachable",
+      httpStatus: null,
+      reason: "connection",
+    });
+    expect(probeLookupCalls).toBe(1);
+  });
 });
 
 describe("capabilities reachability & secret-exec option bounds", () => {

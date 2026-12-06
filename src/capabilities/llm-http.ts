@@ -116,7 +116,7 @@ const defaultDnsLookup: HostLookup = (hostname) =>
     });
   });
 
-const resolvePinnedAddress = (
+export const resolvePinnedAddress = (
   hostname: string,
   lookup: HostLookup | undefined,
 ): Promise<ResolvedHostAddress> => {
@@ -141,7 +141,7 @@ const resolvePinnedAddress = (
   });
 };
 
-const makePinnedLookup =
+export const makePinnedLookup =
   (pinned: ResolvedHostAddress): LookupFunction =>
   (_hostname, lookupOptions, callback) => {
     if (lookupOptions.all === true) {
@@ -196,6 +196,10 @@ const performHttpsPost = (
       return;
     }
     signal?.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(() => {
+      reqRef?.destroy();
+      fail(new Error("https request timed out"));
+    }, timeoutMs);
     resolvePinnedAddress(url.hostname, lookup).then(
       (pinned) => {
         if (settled) {
@@ -225,10 +229,6 @@ const performHttpsPost = (
         req.on("error", (error: Error) => {
           fail(error);
         });
-        timer = setTimeout(() => {
-          req.destroy();
-          fail(new Error("https request timed out"));
-        }, timeoutMs);
         req.write(call.body);
         req.end();
       },
