@@ -72,6 +72,8 @@ export function packageAllowlistProblems(
 
 export function npmrcProblems(repoRoot?: string): readonly string[];
 
+export function singletonFreezeProblems(repoRoot?: string): readonly string[];
+
 export function fenceProblems(
   configLoader?: (relativePath: string) => Promise<unknown>,
   repoRoot?: string,

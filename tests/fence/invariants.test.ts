@@ -17,6 +17,7 @@ import {
   probeUnflaggedCliReexec,
   runBootstrapSignalProbe,
   scriptsContainmentProblems,
+  singletonFreezeProblems,
   sourceTreeProblems,
   withTemporarySourceFile,
   withTemporarySourceFileAsync,
@@ -1863,4 +1864,82 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(unlocked.assignThrew).toBe(false);
     expect(unlocked.customStack).toMatch(/^custom:\d+$/);
   }, 60_000);
+
+  it("enforces freezeServiceTag on all Context.Service tags and Object.freeze on singleton Layers/factories/policies via singletonFreezeProblems (R9-11)", () => {
+    expect(singletonFreezeProblems()).toEqual([]);
+
+    const singletonSourceFiles = [
+      "src/shared/type-guards.ts",
+      "src/capabilities/llm-http.ts",
+      "src/capabilities/logger.ts",
+      "src/capabilities/reachability.ts",
+      "src/capabilities/secret-exec.ts",
+      "src/security/audit.ts",
+      "src/decision/gate.ts",
+      "src/decision/presets.ts",
+      "src/decision/provider.ts",
+      "src/review/provider.ts",
+      "src/review/llm-provider.ts",
+    ];
+
+    withTempDir((tmpRoot) => {
+      for (const rel of singletonSourceFiles) {
+        writeText(path.join(tmpRoot, rel), readRepoText(rel));
+      }
+      expect(singletonFreezeProblems(tmpRoot)).toEqual([]);
+
+      // Mutation 1: delete freezeServiceTag(ReviewProvider)
+      const reviewProviderSrc = readRepoText("src/review/provider.ts");
+      writeText(
+        path.join(tmpRoot, "src/review/provider.ts"),
+        reviewProviderSrc.replace("freezeServiceTag(ReviewProvider);", ""),
+      );
+      const missingTagFreeze = singletonFreezeProblems(tmpRoot);
+      expect(
+        missingTagFreeze.some(
+          (p) =>
+            p.includes("src/review/provider.ts") &&
+            p.includes("ReviewProvider") &&
+            p.includes("freezeServiceTag(ReviewProvider)"),
+        ),
+        `expected missing freezeServiceTag problem, got: ${missingTagFreeze.join("; ")}`,
+      ).toBe(true);
+      writeText(path.join(tmpRoot, "src/review/provider.ts"), reviewProviderSrc);
+
+      // Mutation 2: unwrap Object.freeze on DEFAULT_NOUL_GATE_POLICY
+      const gateSrc = readRepoText("src/decision/gate.ts");
+      writeText(
+        path.join(tmpRoot, "src/decision/gate.ts"),
+        gateSrc.replace(
+          "export const DEFAULT_NOUL_GATE_POLICY: NoulGatePolicy = Object.freeze({",
+          "export const DEFAULT_NOUL_GATE_POLICY: NoulGatePolicy = ({",
+        ),
+      );
+      const unfrozenPolicy = singletonFreezeProblems(tmpRoot);
+      expect(
+        unfrozenPolicy.some(
+          (p) =>
+            p.includes("src/decision/gate.ts") &&
+            p.includes("DEFAULT_NOUL_GATE_POLICY") &&
+            p.includes("Object.freeze"),
+        ),
+        `expected unfrozen policy problem, got: ${unfrozenPolicy.join("; ")}`,
+      ).toBe(true);
+      writeText(path.join(tmpRoot, "src/decision/gate.ts"), gateSrc);
+
+      // Mutation 3: remove Object.freeze(parent) in freezeServiceTag helper
+      const typeGuardsSrc = readRepoText("src/shared/type-guards.ts");
+      writeText(
+        path.join(tmpRoot, "src/shared/type-guards.ts"),
+        typeGuardsSrc.replace("Object.freeze(parent);", ""),
+      );
+      const brokenHelper = singletonFreezeProblems(tmpRoot);
+      expect(
+        brokenHelper.some(
+          (p) => p.includes("src/shared/type-guards.ts") && p.includes("parent KeyClass"),
+        ),
+        `expected broken freezeServiceTag helper problem, got: ${brokenHelper.join("; ")}`,
+      ).toBe(true);
+    });
+  });
 });

@@ -1911,6 +1911,353 @@ export const npmrcProblems = (repoRoot = root) => {
   return problems;
 };
 
+const KNOWN_SERVICE_TAGS = [
+  "HttpTransport",
+  "SecretExec",
+  "AuditLog",
+  "Clock",
+  "Logger",
+  "Reachability",
+  "DecisionProvider",
+  "ReviewProvider",
+];
+
+const FROZEN_SINGLETON_EXPORTS = [
+  { rel: "src/capabilities/llm-http.ts", name: "HttpTransportLive", kind: "value" },
+  { rel: "src/capabilities/logger.ts", name: "LoggerLive", kind: "value" },
+  { rel: "src/capabilities/reachability.ts", name: "ReachabilityLive", kind: "value" },
+  { rel: "src/capabilities/secret-exec.ts", name: "makeSecretExecLive", kind: "factory" },
+  { rel: "src/security/audit.ts", name: "ClockLive", kind: "value" },
+  { rel: "src/security/audit.ts", name: "AuditLogLive", kind: "value" },
+  { rel: "src/security/audit.ts", name: "makeMemoryAuditLog", kind: "factory" },
+  { rel: "src/decision/provider.ts", name: "makeDecisionLayer", kind: "factory" },
+  { rel: "src/review/llm-provider.ts", name: "makeReviewLayer", kind: "factory" },
+  { rel: "src/decision/gate.ts", name: "DEFAULT_NOUL_GATE_POLICY", kind: "value" },
+  { rel: "src/decision/gate.ts", name: "DEFAULT_SCORE_GATE_POLICY", kind: "value" },
+  { rel: "src/decision/presets.ts", name: "DEFAULT_DIFF_GATE_POLICY", kind: "value" },
+];
+
+const isObjectMethodCall = (node, methodName) =>
+  node !== null &&
+  node !== undefined &&
+  node.type === "CallExpression" &&
+  node.callee?.type === "MemberExpression" &&
+  !node.callee.computed &&
+  node.callee.object?.type === "Identifier" &&
+  node.callee.object.name === "Object" &&
+  node.callee.property?.type === "Identifier" &&
+  node.callee.property.name === methodName &&
+  Array.isArray(node.arguments) &&
+  node.arguments.length >= 1;
+
+const isObjectFreezeCall = (node) => isObjectMethodCall(node, "freeze");
+
+const isPrototypeMemberOf = (node, idName) =>
+  node !== null &&
+  node !== undefined &&
+  node.type === "MemberExpression" &&
+  !node.computed &&
+  node.object?.type === "Identifier" &&
+  node.object.name === idName &&
+  node.property?.type === "Identifier" &&
+  node.property.name === "prototype";
+
+const isContextServiceSuperClass = (node) => {
+  let cur = node;
+  for (let depth = 0; depth < 3 && cur?.type === "CallExpression"; depth += 1) {
+    cur = cur.callee;
+  }
+  return (
+    cur !== null &&
+    cur !== undefined &&
+    cur.type === "MemberExpression" &&
+    !cur.computed &&
+    cur.object?.type === "Identifier" &&
+    cur.object.name === "Context" &&
+    cur.property?.type === "Identifier" &&
+    cur.property.name === "Service"
+  );
+};
+
+const collectDirectReturnNodes = (node, out) => {
+  if (node === null || node === undefined || typeof node !== "object") {
+    return;
+  }
+  if (
+    node.type === "FunctionDeclaration" ||
+    node.type === "FunctionExpression" ||
+    node.type === "ArrowFunctionExpression"
+  ) {
+    return;
+  }
+  if (node.type === "ReturnStatement") {
+    out.push(node);
+    return;
+  }
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "parent") continue;
+    if (Array.isArray(value)) {
+      for (const child of value) collectDirectReturnNodes(child, out);
+    } else if (value !== null && typeof value === "object") {
+      collectDirectReturnNodes(value, out);
+    }
+  }
+};
+
+const checkFreezeServiceTagHelper = (repoRoot, problems) => {
+  const rel = "src/shared/type-guards.ts";
+  const fullPath = path.join(repoRoot, rel);
+  if (!existsSync(fullPath)) {
+    problems.push(`singletonFreezeProblems: missing ${rel}`);
+    return;
+  }
+  let ast;
+  try {
+    ({ ast } = tseslint.parser.parseForESLint(readFileSync(fullPath, "utf8"), {
+      sourceType: "module",
+    }));
+  } catch {
+    problems.push(`singletonFreezeProblems: failed to parse ${rel}`);
+    return;
+  }
+  let helperFn = null;
+  for (const stmt of ast.body) {
+    if (stmt.type !== "ExportNamedDeclaration" || stmt.exportKind === "type") {
+      continue;
+    }
+    const decl = stmt.declaration;
+    if (decl?.type === "FunctionDeclaration" && decl.id?.name === "freezeServiceTag") {
+      helperFn = decl;
+      break;
+    }
+    if (decl?.type === "VariableDeclaration") {
+      for (const item of decl.declarations) {
+        if (
+          item.id?.type === "Identifier" &&
+          item.id.name === "freezeServiceTag" &&
+          (item.init?.type === "ArrowFunctionExpression" || item.init?.type === "FunctionExpression")
+        ) {
+          helperFn = item.init;
+          break;
+        }
+      }
+    }
+  }
+  if (helperFn === null) {
+    problems.push(`${rel} must define and export freezeServiceTag`);
+    return;
+  }
+  const firstParam = helperFn.params?.[0];
+  const paramName =
+    firstParam?.type === "Identifier"
+      ? firstParam.name
+      : firstParam?.type === "AssignmentPattern" && firstParam.left?.type === "Identifier"
+        ? firstParam.left.name
+        : null;
+  if (paramName === null) {
+    problems.push(`${rel} freezeServiceTag must accept a named tag parameter`);
+    return;
+  }
+  const parentVars = new Set();
+  const parentProtoVars = new Set();
+  walkAstNodes(helperFn.body, (node) => {
+    if (node.type === "VariableDeclarator" && node.id?.type === "Identifier") {
+      if (isObjectMethodCall(node.init, "getPrototypeOf")) {
+        const arg = node.init.arguments[0];
+        if (arg?.type === "Identifier" && arg.name === paramName) {
+          parentVars.add(node.id.name);
+        } else if (isPrototypeMemberOf(arg, paramName)) {
+          parentProtoVars.add(node.id.name);
+        }
+      } else if (
+        node.init?.type === "MemberExpression" &&
+        !node.init.computed &&
+        node.init.object?.type === "Identifier" &&
+        parentVars.has(node.init.object.name) &&
+        node.init.property?.type === "Identifier" &&
+        node.init.property.name === "prototype"
+      ) {
+        parentProtoVars.add(node.id.name);
+      }
+    }
+  });
+  let freezesTag = false;
+  let freezesTagProto = false;
+  let freezesParent = false;
+  let freezesParentProto = false;
+  walkAstNodes(helperFn.body, (node) => {
+    if (!isObjectFreezeCall(node)) {
+      return;
+    }
+    const arg = node.arguments[0];
+    if (arg?.type === "Identifier" && arg.name === paramName) {
+      freezesTag = true;
+    } else if (isPrototypeMemberOf(arg, paramName)) {
+      freezesTagProto = true;
+    } else if (
+      (arg?.type === "Identifier" && parentVars.has(arg.name)) ||
+      (isObjectMethodCall(arg, "getPrototypeOf") &&
+        arg.arguments[0]?.type === "Identifier" &&
+        arg.arguments[0].name === paramName)
+    ) {
+      freezesParent = true;
+    } else if (
+      (arg?.type === "Identifier" && parentProtoVars.has(arg.name)) ||
+      (isObjectMethodCall(arg, "getPrototypeOf") &&
+        isPrototypeMemberOf(arg.arguments[0], paramName)) ||
+      (arg?.type === "MemberExpression" &&
+        !arg.computed &&
+        arg.object?.type === "Identifier" &&
+        parentVars.has(arg.object.name) &&
+        arg.property?.type === "Identifier" &&
+        arg.property.name === "prototype")
+    ) {
+      freezesParentProto = true;
+    }
+  });
+  if (!freezesTagProto) {
+    problems.push(`${rel} freezeServiceTag must call Object.freeze(${paramName}.prototype)`);
+  }
+  if (!freezesTag) {
+    problems.push(`${rel} freezeServiceTag must call Object.freeze(${paramName})`);
+  }
+  if (!freezesParentProto) {
+    problems.push(`${rel} freezeServiceTag must freeze parent prototype (Object.getPrototypeOf(${paramName}.prototype))`);
+  }
+  if (!freezesParent) {
+    problems.push(`${rel} freezeServiceTag must freeze parent KeyClass (Object.getPrototypeOf(${paramName}))`);
+  }
+};
+
+export const singletonFreezeProblems = (repoRoot = root) => {
+  const problems = [];
+  checkFreezeServiceTagHelper(repoRoot, problems);
+
+  const srcDir = path.join(repoRoot, "src");
+  const srcFiles = [];
+  walkTsFiles(srcDir, srcFiles, problems, repoRoot);
+
+  const astByRel = new Map();
+  const discoveredTags = new Set();
+
+  for (const filePath of srcFiles) {
+    const rel = path.relative(repoRoot, filePath).replaceAll("\\", "/");
+    if (/\.d\./i.test(path.basename(filePath))) {
+      continue;
+    }
+    let ast;
+    try {
+      ({ ast } = tseslint.parser.parseForESLint(readFileSync(filePath, "utf8"), {
+        sourceType: "module",
+      }));
+    } catch {
+      problems.push(`singletonFreezeProblems: failed to parse ${rel}`);
+      continue;
+    }
+    astByRel.set(rel, ast);
+
+    const topLevelFrozenTags = new Set();
+    for (const stmt of ast.body) {
+      if (
+        stmt.type === "ExpressionStatement" &&
+        stmt.expression?.type === "CallExpression" &&
+        stmt.expression.callee?.type === "Identifier" &&
+        stmt.expression.callee.name === "freezeServiceTag" &&
+        stmt.expression.arguments.length === 1 &&
+        stmt.expression.arguments[0]?.type === "Identifier"
+      ) {
+        topLevelFrozenTags.add(stmt.expression.arguments[0].name);
+      }
+    }
+
+    walkAstNodes(ast, (node) => {
+      if (node.type === "ClassDeclaration" && isContextServiceSuperClass(node.superClass)) {
+        const tagName = node.id?.name ?? "<anonymous>";
+        discoveredTags.add(tagName);
+        if (!topLevelFrozenTags.has(tagName)) {
+          problems.push(
+            `${rel} Context.Service tag '${tagName}' must call top-level freezeServiceTag(${tagName})`,
+          );
+        }
+      }
+    });
+  }
+
+  for (const requiredTag of KNOWN_SERVICE_TAGS) {
+    if (!discoveredTags.has(requiredTag)) {
+      problems.push(
+        `singletonFreezeProblems: expected Context.Service tag '${requiredTag}' was not found in src/`,
+      );
+    }
+  }
+
+  for (const entry of FROZEN_SINGLETON_EXPORTS) {
+    const ast = astByRel.get(entry.rel);
+    if (ast === undefined) {
+      problems.push(
+        `singletonFreezeProblems: missing ${entry.rel} for frozen export '${entry.name}'`,
+      );
+      continue;
+    }
+    let exportInit = null;
+    let found = false;
+    for (const stmt of ast.body) {
+      if (stmt.type !== "ExportNamedDeclaration" || stmt.exportKind === "type") {
+        continue;
+      }
+      const decl = stmt.declaration;
+      if (decl?.type === "VariableDeclaration") {
+        for (const item of decl.declarations) {
+          if (item.id?.type === "Identifier" && item.id.name === entry.name) {
+            found = true;
+            exportInit = item.init;
+          }
+        }
+      } else if (decl?.type === "FunctionDeclaration" && decl.id?.name === entry.name) {
+        found = true;
+        exportInit = decl;
+      }
+    }
+    if (!found || exportInit === null) {
+      problems.push(`${entry.rel} must export ${entry.name}`);
+      continue;
+    }
+    if (entry.kind === "value") {
+      if (!isObjectFreezeCall(exportInit)) {
+        problems.push(`${entry.rel} export '${entry.name}' must wrap its value in Object.freeze(...)`);
+      }
+    } else {
+      const fn =
+        exportInit.type === "ArrowFunctionExpression" ||
+        exportInit.type === "FunctionExpression" ||
+        exportInit.type === "FunctionDeclaration"
+          ? exportInit
+          : null;
+      if (fn === null) {
+        problems.push(`${entry.rel} export '${entry.name}' must be a factory function returning Object.freeze(...)`);
+        continue;
+      }
+      if (fn.body?.type !== "BlockStatement") {
+        if (!isObjectFreezeCall(fn.body)) {
+          problems.push(
+            `${entry.rel} factory '${entry.name}' must wrap its returned value in Object.freeze(...)`,
+          );
+        }
+      } else {
+        const returns = [];
+        collectDirectReturnNodes(fn.body, returns);
+        if (returns.length === 0 || !returns.every((ret) => isObjectFreezeCall(ret.argument))) {
+          problems.push(
+            `${entry.rel} factory '${entry.name}' must wrap every returned value in Object.freeze(...)`,
+          );
+        }
+      }
+    }
+  }
+
+  return problems;
+};
+
 export const fenceProblems = async (configLoader = requireConfig, repoRoot = root) => {
   const problems = [
     ...sourceTreeProblems(repoRoot),
@@ -1919,6 +2266,7 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
     ...codegenFlagProblems(repoRoot),
     ...scriptsContainmentProblems(repoRoot),
     ...npmrcProblems(repoRoot),
+    ...singletonFreezeProblems(repoRoot),
   ];
   for (const requiredLockFile of [
     ".npmrc",

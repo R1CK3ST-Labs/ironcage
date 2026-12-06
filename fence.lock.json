@@ -18,7 +18,7 @@
     "scripts/cli-review.mjs": "c3e9540804063f438b918e415f0eaf26f9751d68da4533f4983330fb0d787539",
     "scripts/cli-runtime.mjs": "00715c02207cb435a6348ab601efc159cbeb54a2076e678a53ec1bdc0bb61c43",
     "scripts/eslint-worker.mjs": "3f05ad2ff03236c3d5e5acff80fc6ed7a60566ee2cdac289de2bd2ebf5ddc77d",
-    "scripts/fence-invariants.mjs": "570fe6de4ee0fa112f5470d2921e36d20cbf3024c01a7caf69981d58a2925da0",
+    "scripts/fence-invariants.mjs": "54aeff987971c92781442ab18313e04445ae22889cd52b80ec8fd51beaae903e",
     "scripts/fence-policy.mjs": "0716a491853a9eeb80a2621a7e804e81803c594f07b47dcb97f1c339a0be8058",
     "scripts/ironcage-cli.mjs": "aa1f84100d17a9d6fca55da7f8bea65adff51ebd535739e97624e4eb309e8b4c",
     "scripts/ironcage-cli-main.mjs": "2e764d94f888146670cfa87197c5a1c5e1a18dc2ebc915753034089f83605b2b",
