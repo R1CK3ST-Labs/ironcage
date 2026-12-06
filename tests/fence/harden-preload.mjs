@@ -70,6 +70,22 @@ const mutators = [
       iterHelperProto.next = () => ({ done: true, value: undefined });
     },
   ],
+  [
+    "crypto.getRandomValues",
+    () => {
+      Object.defineProperty(crypto, "getRandomValues", {
+        value: (arr) => arr,
+      });
+    },
+  ],
+  [
+    "performance.now",
+    () => {
+      Object.defineProperty(performance, "now", {
+        value: () => 0,
+      });
+    },
+  ],
 ];
 
 registerHardenProbe({

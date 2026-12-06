@@ -257,6 +257,37 @@ const collectHiddenIntrinsics = () => {
     }
   }
 
+  if (typeof globalThis.crypto === "object" && globalThis.crypto !== null) {
+    hidden.push(["crypto", globalThis.crypto]);
+    const cryptoProto = Object.getPrototypeOf(globalThis.crypto);
+    if (cryptoProto !== null) {
+      hidden.push(["%CryptoPrototype%", cryptoProto]);
+    }
+    if (typeof globalThis.crypto.subtle === "object" && globalThis.crypto.subtle !== null) {
+      hidden.push(["crypto.subtle", globalThis.crypto.subtle]);
+      const subtleProto = Object.getPrototypeOf(globalThis.crypto.subtle);
+      if (subtleProto !== null) {
+        hidden.push(["%SubtleCryptoPrototype%", subtleProto]);
+      }
+    }
+  }
+
+  if (typeof globalThis.performance === "object" && globalThis.performance !== null) {
+    hidden.push(["performance", globalThis.performance]);
+    const perfProto = Object.getPrototypeOf(globalThis.performance);
+    if (perfProto !== null) {
+      hidden.push(["%PerformancePrototype%", perfProto]);
+    }
+  }
+
+  if (typeof globalThis.navigator === "object" && globalThis.navigator !== null) {
+    hidden.push(["navigator", globalThis.navigator]);
+    const navProto = Object.getPrototypeOf(globalThis.navigator);
+    if (navProto !== null) {
+      hidden.push(["%NavigatorPrototype%", navProto]);
+    }
+  }
+
   return hidden;
 };
 

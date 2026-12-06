@@ -39,10 +39,10 @@ export const resolveDecisionEndpoint = (
     const trimmedPath = url.pathname.endsWith("/")
       ? url.pathname.slice(0, -1)
       : url.pathname;
-    url.pathname = trimmedPath.endsWith(DECISIONS_SUFFIX)
+    const finalPath = trimmedPath.endsWith(DECISIONS_SUFFIX)
       ? trimmedPath
       : `${trimmedPath}${DECISIONS_SUFFIX}`;
-    return url.toString();
+    return `${url.origin}${finalPath}`;
   });
 
 /** Internal builder returning the frozen validated snapshot + deferred `HttpCall`. */

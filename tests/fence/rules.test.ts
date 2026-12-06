@@ -1227,4 +1227,31 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
     expect(await lintExisting("src/capabilities/llm-http.ts")).toEqual([]);
     expect(await lintExisting("src/capabilities/reachability.ts")).toEqual([]);
   }, 60_000);
+
+  it("blocks mutation of lowercase web globals (crypto, performance, navigator) in fence/no-builtin-mutation (R9-4)", async () => {
+    for (const [label, code] of [
+      [
+        "Object.defineProperty(crypto, ...)",
+        'Object.defineProperty(crypto, "getRandomValues", { value: (a: Uint8Array) => a });\nexport const x = 1;\n',
+      ],
+      [
+        "performance.now assignment",
+        "performance.now = () => 0;\nexport const x = 1;\n",
+      ],
+      [
+        "aliased crypto mutation",
+        "const c = crypto;\nc.getRandomValues = <T extends ArrayBufferView | null>(a: T): T => a;\nexport const x = 1;\n",
+      ],
+      [
+        "Object.defineProperty(navigator, ...)",
+        'Object.defineProperty(navigator, "userAgent", { value: "fake" });\nexport const x = 1;\n',
+      ],
+    ] as const) {
+      const hits = await lintSnippet("src/review/__probe_r9_4_web_globals.ts", code);
+      expect(
+        hits.some((h) => h.ruleId === "fence/no-builtin-mutation"),
+        `expected fence/no-builtin-mutation for ${label}`,
+      ).toBe(true);
+    }
+  }, 60_000);
 });

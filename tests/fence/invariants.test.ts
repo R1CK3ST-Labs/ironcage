@@ -1709,4 +1709,45 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.regexpLegacyStaticsRemoved).toBe(true);
     expect(parsed.legacyStaticsFrozenFlag).toBe(true);
   }, 60_000);
+
+  it("freezes lowercase web globals (crypto, crypto.subtle, performance, navigator) and rejects writes with TypeError (R9-4)", () => {
+    const ReportSchema = z.object({
+      writes: z.record(
+        z.string(),
+        z.object({
+          threw: z.boolean(),
+          errorName: z.string().nullable(),
+        }),
+      ),
+      frozenStatus: z.record(z.string(), z.boolean()),
+    });
+
+    withTempDir((dir) => {
+      const outPath = path.join(dir, "harden-r9-4-report.json");
+      const res = runIroncage(["--help"], {
+        mode: "harden-probe",
+        env: { IRONCAGE_HARDEN_PROBE_OUT: outPath },
+      });
+      expect(res.status).toBe(0);
+      const report = ReportSchema.parse(JSON.parse(readText(outPath)));
+      const writes = new Map(Object.entries(report.writes));
+
+      for (const writeTarget of ["crypto.getRandomValues", "performance.now"]) {
+        expect(writes.get(writeTarget)).toEqual({ threw: true, errorName: "TypeError" });
+      }
+
+      for (const label of [
+        "crypto",
+        "%CryptoPrototype%",
+        "crypto.subtle",
+        "%SubtleCryptoPrototype%",
+        "performance",
+        "%PerformancePrototype%",
+        "navigator",
+        "%NavigatorPrototype%",
+      ]) {
+        expect(report.frozenStatus[label], `expected ${label} frozen`).toBe(true);
+      }
+    });
+  }, 60_000);
 });

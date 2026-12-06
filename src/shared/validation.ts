@@ -301,10 +301,14 @@ const formatEscape = (cp: number): string =>
 const formatCodePointLabel = (cp: number): string =>
   `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`;
 
+const fillRandomValues: (array: Uint8Array<ArrayBuffer>) => Uint8Array<ArrayBuffer> =
+  crypto.getRandomValues.bind(crypto);
+Object.freeze(fillRandomValues);
+
 /** Mint a 128-bit random hex nonce for per-run untrusted boundary tags. */
 export const mintBoundaryNonce = (): string => {
   const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
+  fillRandomValues(bytes);
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 };
 

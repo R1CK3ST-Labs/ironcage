@@ -6,7 +6,15 @@ import { EXPLICIT_INTRINSIC_NAMES, REGEXP_LEGACY_STATICS } from "./harden-intrin
  * requires the loaded config to still contain it.
  */
 
-export const BUILTIN_HOST_GLOBAL_NAMES = ["console", "global", "globalThis", "process"];
+export const BUILTIN_HOST_GLOBAL_NAMES = [
+  "console",
+  "crypto",
+  "global",
+  "globalThis",
+  "navigator",
+  "performance",
+  "process",
+];
 
 export const BUILTIN_GLOBAL_NAMES = new Set([
   ...EXPLICIT_INTRINSIC_NAMES,
@@ -1051,7 +1059,10 @@ export const fencePlugin = {
           if (program !== null && program.isSourceFileDefaultLibrary(sf)) {
             return true;
           }
-          return /[\\/](?:lib\.[^\\/]+\.d\.ts|globals\.global\.d\.ts)$/i.test(sf.fileName);
+          return (
+            /[\\/](?:lib\.[^\\/]+\.d\.ts|globals\.global\.d\.ts)$/i.test(sf.fileName) ||
+            /[\\/]node_modules[\\/]@types[\\/]node[\\/]/i.test(sf.fileName)
+          );
         };
 
         const resolvesToDefaultLib = (expr) => {
