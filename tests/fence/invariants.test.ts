@@ -1653,6 +1653,8 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
         "only declassification is in `executeAuthorizedHttp`",
         "and only `executeAuthorizedHttp` declassifies it",
         "prototype hooks cannot intercept sealed credentials",
+        "seals env key",
+        "passes strings and sealed ClassifiedToken into Effect",
       ]) {
         expect(docText, `${docName} must not contain stale claim: ${bannedClaim}`).not.toContain(
           bannedClaim,

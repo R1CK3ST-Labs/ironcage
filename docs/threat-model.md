@@ -22,10 +22,10 @@ As runtime defense in depth against string code evaluation and prototype poisoni
 authoring session
     |  writes a diff and, optionally, ironcage.author.json or PR trailers
     v
-scripts/ironcage.mjs -> ironcage-cli-main.mjs   reads process.env, files, argv; seals env key
-    |  passes strings and sealed ClassifiedToken into Effect
+scripts/ironcage.mjs -> ironcage-cli-main.mjs   reads process.env, files, and argv
+    |  passes strings into src/review (sealing happens in src/review/credentials.ts; see Residual risk)
     v
-src/review                    pure checks: format, independence, checklist, findings
+src/review                    checks format, independence, checklist, findings; resolves & seals credential
     |
     +--> SecretExec            keychain or helper, shell false, stdout only on exit 0
     +--> ClassifiedToken       seals the credential

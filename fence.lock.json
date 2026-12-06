@@ -4,7 +4,7 @@
     ".github/CODEOWNERS": "4d4777569c0cd7403275edb623e36739c6d3e44ca67ebffc8c01189f7d5a9b33",
     ".github/workflows/ci.yml": "a1756106dbc94f245b088467afd19db57da10d3dcf6c993506d4d0be6fa150ad",
     ".github/workflows/review.yml": "4d09f54801252307ca49f0df2cd8a27e65232fca8675506dc774215a88203379",
-    ".gitleaks.toml": "9211f918221da3c8e81879fc01d142e984d0de189b4a9c795f27cd5b8f399d46",
+    ".gitleaks.toml": "5eb7b34343c1b8c5a428b1cde0a868626c8aaade20c2fb6638b13c266230a14c",
     ".npmrc": "8cfae409332055fb4f28951c7edcc28541fcd70dc6c393ce45f7d129f5481eeb",
     "eslint.config.mjs": "90553cc9a3e006d05e42b71a889327c96a478b77beffdeeff4af74a67ad982a1",
     "package.json": "41afa162c0117da9cdf6a1f3f9d9a6a47492a581899f776787113d8f8792b6ab",
