@@ -1,4 +1,4 @@
-import type { HardenReport } from "./harden-intrinsics.mjs";
+import type { HardenOptions, HardenReport } from "./harden-intrinsics.mjs";
 
 export interface EffectHardenReport {
   readonly frozen: readonly string[];
@@ -10,7 +10,7 @@ export function hardenEffectPrimitives(): EffectHardenReport;
 export function inspectEffectFreezeStatus(): Readonly<Record<string, boolean>>;
 
 export function runBootstrapHarden(deps?: {
-  readonly hardenFn?: () => HardenReport;
+  readonly hardenFn?: (options?: HardenOptions) => HardenReport;
   readonly effectHardenFn?: () => EffectHardenReport;
   readonly proc?: unknown;
 }): HardenReport;

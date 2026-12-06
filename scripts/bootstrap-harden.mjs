@@ -59,7 +59,7 @@ export const runBootstrapHarden = (deps = {}) => {
   const hardenFn = deps.hardenFn ?? hardenIntrinsics;
   const effectHardenFn = deps.effectHardenFn ?? hardenEffectPrimitives;
   const proc = deps.proc ?? process;
-  const report = hardenFn();
+  const report = hardenFn({ throwOnFailure: false });
   const effectReport = effectHardenFn();
   const allFailures = [
     ...(Array.isArray(report?.failed) ? report.failed : []),

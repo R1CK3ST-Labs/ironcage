@@ -637,6 +637,51 @@ export const probeNativeErrorSubclassesHardened = () => {
   };
 };
 
+export const probeHardenOptInFailClosed = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const script = [
+    `import { hardenIntrinsics } from ${JSON.stringify(hardenUrl)};`,
+    "const unfreezable = new Proxy({}, { preventExtensions: () => false });",
+    "let threw = false;",
+    "let errorName = null;",
+    "let message = null;",
+    "try {",
+    '  hardenIntrinsics({ extraTargets: [["unfreezable.proxy", unfreezable]] });',
+    "} catch (error) {",
+    "  threw = true;",
+    "  errorName = error instanceof Error ? error.name : typeof error;",
+    "  message = error instanceof Error ? error.message : String(error);",
+    "}",
+    'const nonThrowReport = hardenIntrinsics({ throwOnFailure: false, extraTargets: [["unfreezable.proxy", unfreezable]] });',
+    "console.log(",
+    "  JSON.stringify({",
+    "    threw,",
+    "    errorName,",
+    "    message,",
+    "    failedCount: nonThrowReport.failed.length,",
+    "    failedLabel: nonThrowReport.failed[0]?.label ?? null,",
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};
+
 export const probeBootstrapHardenFailClosed = () => {
   const bootstrapHardenUrl = pathToFileURL(
     path.join(repoRoot, "scripts", "bootstrap-harden.mjs"),

@@ -40,6 +40,7 @@ import { EXPLICIT_INTRINSIC_NAMES, SKIPPED_PROTOTYPES } from "../../scripts/hard
 import {
   isAllowedHarnessWritePath,
   probeBootstrapHardenFailClosed,
+  probeHardenOptInFailClosed,
   probeNativeErrorSubclassesHardened,
   probePackedHardenExport,
   readRepoText,
@@ -1605,5 +1606,26 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       expect(child.distLoadCount).toBeGreaterThan(0);
       expect(child.distModules.every((mod) => mod.evalBlocked)).toBe(true);
     }
+  }, 60_000);
+
+  it("throws fail-closed from hardenIntrinsics by default when any target fails to freeze while supporting throwOnFailure false (H8)", () => {
+    const res = probeHardenOptInFailClosed();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        threw: z.boolean(),
+        errorName: z.string().nullable(),
+        message: z.string().nullable(),
+        failedCount: z.number(),
+        failedLabel: z.string().nullable(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.threw).toBe(true);
+    expect(parsed.errorName).toBe("Error");
+    expect(parsed.message).toContain("ironcage/harden failed to freeze");
+    expect(parsed.message).toContain("unfreezable.proxy");
+    expect(parsed.failedCount).toBe(1);
+    expect(parsed.failedLabel).toBe("unfreezable.proxy");
   }, 60_000);
 });

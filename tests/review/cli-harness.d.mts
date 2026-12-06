@@ -58,6 +58,8 @@ export function listChecklistYaml(targetRoot?: string): readonly string[];
 
 export function probeNativeErrorSubclassesHardened(): CliResult;
 
+export function probeHardenOptInFailClosed(): CliResult;
+
 export function probeBootstrapHardenFailClosed(): CliResult;
 
 export function probePackedHardenExport(): {

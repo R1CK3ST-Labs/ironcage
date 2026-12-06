@@ -8,7 +8,12 @@ export interface HardenReport {
   readonly failed: readonly { readonly label: string; readonly error: string }[];
 }
 
-export function hardenIntrinsics(): HardenReport;
+export interface HardenOptions {
+  readonly throwOnFailure?: boolean;
+  readonly extraTargets?: ReadonlyArray<readonly [string, unknown]>;
+}
+
+export function hardenIntrinsics(options?: HardenOptions): HardenReport;
 
 export function inspectIntrinsicFreezeStatus(): {
   readonly weakMapProtoFrozen: boolean;

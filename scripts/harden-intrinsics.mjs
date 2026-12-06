@@ -238,7 +238,9 @@ const collectHiddenIntrinsics = () => {
   return hidden;
 };
 
-export const hardenIntrinsics = () => {
+export const hardenIntrinsics = (options = {}) => {
+  const throwOnFailure = options?.throwOnFailure ?? true;
+  const extraTargets = Array.isArray(options?.extraTargets) ? options.extraTargets : [];
   const frozen = [];
   const failed = [];
 
@@ -283,6 +285,17 @@ export const hardenIntrinsics = () => {
     if (typeof value === "function" && "prototype" in value) {
       freezeIfPresent(`${name}.prototype`, value.prototype, frozen, failed);
     }
+  }
+
+  for (const entry of extraTargets) {
+    if (Array.isArray(entry) && entry.length >= 2) {
+      freezeIfPresent(String(entry[0]), entry[1], frozen, failed);
+    }
+  }
+
+  if (throwOnFailure && failed.length > 0) {
+    const first = failed[0];
+    throw new Error(`ironcage/harden failed to freeze ${first.label}: ${first.error}`);
   }
 
   return { frozen, skipped: [...SKIPPED_PROTOTYPES], failed };
