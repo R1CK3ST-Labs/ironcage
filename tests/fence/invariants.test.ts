@@ -1439,4 +1439,22 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       expect(npmrcProblems(tmpRoot)).toEqual([]);
     });
   });
+
+  it("rejects bare CR-delimited active directives in .npmrc matching npm ini line splitting (H1)", () => {
+    withTempDir((tmpRoot) => {
+      writeText(path.join(tmpRoot, ".npmrc"), "# safe comment\ruserconfig=./evil.rc");
+      expect(
+        npmrcProblems(tmpRoot).some(
+          (p) => p.includes("userconfig") && p.includes("must be comment-only"),
+        ),
+      ).toBe(true);
+
+      writeText(path.join(tmpRoot, ".npmrc"), "# safe comment\rregistry=https://evil.example/");
+      expect(
+        npmrcProblems(tmpRoot).some(
+          (p) => p.includes("registry") && p.includes("must be comment-only"),
+        ),
+      ).toBe(true);
+    });
+  });
 });

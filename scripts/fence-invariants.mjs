@@ -1723,7 +1723,7 @@ export const npmrcProblems = (repoRoot = root) => {
     return problems;
   }
   const raw = readFileSync(npmrcPath, "utf8");
-  for (const [idx, rawLine] of raw.split(/\r?\n/).entries()) {
+  for (const [idx, rawLine] of raw.split(/[\r\n]+/).entries()) {
     const trimmed = rawLine.trim();
     if (trimmed.length === 0 || trimmed.startsWith("#") || trimmed.startsWith(";")) {
       continue;
