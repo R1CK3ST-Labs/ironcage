@@ -118,6 +118,10 @@ export function probeRegExpCompileAndZodRegistryHardened(): CliResult;
 
 export function probeClassifiedEmailIndependentOfZodRegexes(): CliResult;
 
+export function probeHardenRuntimeDefaultCodegenCheck(): CliResult;
+
+export function probeHardenRuntimeExtraTargetFailClosed(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

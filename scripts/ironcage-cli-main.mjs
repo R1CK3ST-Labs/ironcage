@@ -3,7 +3,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Effect, Exit, Layer } from "effect";
 import { isEvalBlockedByBehavior, isReexecChildRunning } from "./bootstrap-codegen.mjs";
-import "./bootstrap-harden.mjs";
 import { runInitCommand } from "./cli-init.mjs";
 import { runContainedPromiseExit } from "./cli-runtime.mjs";
 
@@ -283,5 +282,6 @@ const isCliEntrypoint = () => {
 };
 
 if (!isReexecChildRunning && isCliEntrypoint()) {
+  await import("./bootstrap-harden.mjs");
   process.exitCode = await main();
 }

@@ -1435,3 +1435,88 @@ export const probeClassifiedEmailIndependentOfZodRegexes = () => {
     stderr: res.stderr ?? "",
   };
 };
+
+export const probeHardenRuntimeDefaultCodegenCheck = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const script = [
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    "let threw = false;",
+    "let errorName = null;",
+    "let message = null;",
+    "try {",
+    "  hardenRuntime();",
+    "} catch (error) {",
+    "  threw = true;",
+    '  errorName = error instanceof Error ? error.name : typeof error;',
+    '  message = error instanceof Error ? error.message : String(error);',
+    "}",
+    "const nonThrowReport = hardenRuntime({ throwOnFailure: false });",
+    "console.log(",
+    "  JSON.stringify({",
+    "    threw,",
+    "    errorName,",
+    "    message,",
+    "    failedLabels: nonThrowReport.failed.map((f) => f.label),",
+    "    failedErrors: nonThrowReport.failed.map((f) => f.error),",
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: repoRoot,
+    env: cleanEnv({}),
+    encoding: "utf8",
+    shell: false,
+  });
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};
+
+export const probeHardenRuntimeExtraTargetFailClosed = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const script = [
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    "const unfreezable = new Proxy({}, { preventExtensions: () => false });",
+    "let threw = false;",
+    "let errorName = null;",
+    "let message = null;",
+    "try {",
+    '  hardenRuntime({ extraTargets: [["unfreezable.proxy", unfreezable]] });',
+    "} catch (error) {",
+    "  threw = true;",
+    '  errorName = error instanceof Error ? error.name : typeof error;',
+    '  message = error instanceof Error ? error.message : String(error);',
+    "}",
+    'const nonThrowReport = hardenRuntime({ throwOnFailure: false, extraTargets: [["unfreezable.proxy", unfreezable]] });',
+    "console.log(",
+    "  JSON.stringify({",
+    "    threw,",
+    "    errorName,",
+    "    message,",
+    "    failedCount: nonThrowReport.failed.length,",
+    "    failedLabel: nonThrowReport.failed[0]?.label ?? null,",
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};

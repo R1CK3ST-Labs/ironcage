@@ -549,7 +549,7 @@ export default tseslint.config(
       "no-restricted-syntax": [
         "error",
         {
-          selector: `${SYNTAX_DYNAMIC_IMPORT}:not([source.type="Literal"][source.value=/^(\\.\\.\\/dist\\/capabilities\\/(reachability|secret-exec)\\.js|\\.\\.\\/dist\\/review\\/(author-manifest|cli|doctor|env-names|errors|key-sources|llm-request)\\.js|\\.\\/cli-(gate|review)\\.mjs)$/])`,
+          selector: `${SYNTAX_DYNAMIC_IMPORT}:not([source.type="Literal"][source.value=/^(\\.\\.\\/dist\\/capabilities\\/(reachability|secret-exec)\\.js|\\.\\.\\/dist\\/review\\/(author-manifest|cli|doctor|env-names|errors|key-sources|llm-request)\\.js|\\.\\/cli-(gate|review)\\.mjs|\\.\\/bootstrap-harden\\.mjs)$/])`,
           message:
             "Dynamic import() in scripts/ironcage-cli-main.mjs is restricted to exact allowlisted CLI modules.",
         },

@@ -17,7 +17,7 @@ import {
  * eliminating `WeakMap.prototype` storage hooks; full protection against prototype
  * hooks (such as `String.prototype.includes` during `declassify`) holds in the CLI
  * after `scripts/bootstrap-harden.mjs` freezes intrinsics, and requires library
- * callers importing `dist/` to invoke `hardenIntrinsics()` themselves. The object
+ * callers importing `dist/` to invoke `hardenRuntime()` themselves. The object
  * itself only exposes redacted `toJSON`, `toString`, `valueOf`, and Node inspect
  * hooks.
  * A non-enumerable `__classifiedValue` getter returns the redacted label so

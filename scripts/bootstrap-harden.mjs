@@ -1,3 +1,4 @@
+import { isReexecChildRunning } from "./bootstrap-codegen.mjs";
 import {
   hardenEffectPrimitives,
   hardenRuntime,
@@ -17,7 +18,12 @@ export {
 export const runBootstrapHarden = (deps = {}) => {
   const hardenFn = deps.hardenFn ?? hardenRuntime;
   const proc = deps.proc ?? process;
-  const report = hardenFn({ throwOnFailure: false, lockPrepareStackTrace: true });
+  const isReexecParent = deps.isReexecParent ?? isReexecChildRunning;
+  const report = hardenFn({
+    throwOnFailure: false,
+    lockPrepareStackTrace: true,
+    requireCodegenFlag: !isReexecParent,
+  });
   const allFailures = Array.isArray(report?.failed) ? report.failed : [];
   if (allFailures.length > 0) {
     const first = allFailures[0];

@@ -323,6 +323,11 @@ const collectHiddenIntrinsics = () => {
   return hidden;
 };
 
+const formatHardenFailureError = (first) =>
+  first.label === "process.codegenFlag"
+    ? new Error(`ironcage/harden check failed (${first.label}): ${first.error}`)
+    : new Error(`ironcage/harden failed to freeze ${first.label}: ${first.error}`);
+
 export const hardenIntrinsics = (options = {}) => {
   const throwOnFailure = options?.throwOnFailure ?? true;
   const lockPrepareStackTrace = options?.lockPrepareStackTrace ?? true;
@@ -334,7 +339,7 @@ export const hardenIntrinsics = (options = {}) => {
   if (requireCodegenFlag && !isEvalBlockedByBehavior()) {
     failed.push({
       label: "process.codegenFlag",
-      error: "EvalError guard (--disallow-code-generation-from-strings) is not active",
+      error: "--disallow-code-generation-from-strings is not active (EvalError guard inactive)",
     });
   }
 
@@ -484,8 +489,7 @@ export const hardenIntrinsics = (options = {}) => {
   }
 
   if (throwOnFailure && failed.length > 0) {
-    const first = failed[0];
-    throw new Error(`ironcage/harden failed to freeze ${first.label}: ${first.error}`);
+    throw formatHardenFailureError(failed[0]);
   }
 
   return { frozen, skipped: [...SKIPPED_PROTOTYPES], failed };
@@ -769,14 +773,18 @@ export const inspectZodFreezeStatus = () => {
 
 export const hardenRuntime = (options = {}) => {
   const throwOnFailure = options?.throwOnFailure ?? true;
-  const intrinsicReport = hardenIntrinsics({ ...options, throwOnFailure: false });
+  const requireCodegenFlag = options?.requireCodegenFlag ?? true;
+  const intrinsicReport = hardenIntrinsics({
+    ...options,
+    throwOnFailure: false,
+    requireCodegenFlag,
+  });
   const effectReport = hardenEffectPrimitives();
   const zodReport = hardenZodGlobals();
   const frozen = [...intrinsicReport.frozen, ...effectReport.frozen, ...zodReport.frozen];
   const failed = [...intrinsicReport.failed, ...effectReport.failed, ...zodReport.failed];
   if (throwOnFailure && failed.length > 0) {
-    const first = failed[0];
-    throw new Error(`ironcage/harden failed to freeze ${first.label}: ${first.error}`);
+    throw formatHardenFailureError(failed[0]);
   }
   return { frozen, skipped: [...intrinsicReport.skipped], failed };
 };

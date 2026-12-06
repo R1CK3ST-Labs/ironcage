@@ -34,7 +34,7 @@ node scripts/ironcage.mjs init [--dir <target>] [--force]
 4. **Declassification is audited.** `declassify` records who (`actor`), why (`purpose`), and when (`Clock.nowIso`). The entry has no value field, and the call is refused if a recorded field would contain the value. `toJSON`, `toString`, `valueOf`, and Node inspect all return `[REDACTED_<Tag>]`.
 5. **Dropped logs are visible.** `safeLog` accepts only a `string` at compile time. `safeLogRuntime` increments `readDroppedLogCount()` and writes a `Logger` warning that does not include the refused value.
 
-The fence is lint and CI. It is not a runtime sandbox: executing a file with Node does not run ESLint.
+The fence is lint and CI. It is not a runtime sandbox: executing a file with Node does not run ESLint. Library consumers importing `dist/` directly should start Node with `--disallow-code-generation-from-strings` and invoke `import { hardenRuntime } from "ironcage/harden"` at startup; `hardenRuntime()` defaults to `requireCodegenFlag: true` and `throwOnFailure: true`, throwing fail-closed if the codegen guard is inactive unless `{ requireCodegenFlag: false }` is passed.
 
 ## Checks
 

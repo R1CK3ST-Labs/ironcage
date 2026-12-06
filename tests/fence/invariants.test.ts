@@ -49,7 +49,9 @@ import {
   probeHardenLateGlobalAndFrozenLists,
   probeHardenOptInFailClosed,
   probeHardenRequireCodegenFlag,
+  probeHardenRuntimeDefaultCodegenCheck,
   probeHardenRuntimeExport,
+  probeHardenRuntimeExtraTargetFailClosed,
   probeJsonRebindRedactProtected,
   probeLockPrepareStackTraceOption,
   probeNativeErrorSubclassesHardened,
@@ -1048,7 +1050,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       );
       expect(
         codegenFlagProblems(dir).some((p) =>
-          p.includes("scripts/ironcage-cli-main.mjs must statically import ./bootstrap-codegen.mjs then ./bootstrap-harden.mjs with zero static ../dist/ imports"),
+          p.includes("scripts/ironcage-cli-main.mjs must statically import ./bootstrap-codegen.mjs with zero static ../dist/"),
         ),
       ).toBe(true);
     });
@@ -2263,5 +2265,47 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.zEmailPoisonedAccepted).toBe(true);
     expect(parsed.classifiedInvalidAccepted).toBe(false);
     expect(parsed.classifiedValidAccepted).toBe(true);
+  }, 60_000);
+
+  it("defaults requireCodegenFlag to true in hardenRuntime with check-failed error copy (R10-6)", () => {
+    const res = probeHardenRuntimeDefaultCodegenCheck();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        threw: z.boolean(),
+        errorName: z.string().nullable(),
+        message: z.string().nullable(),
+        failedLabels: z.array(z.string()),
+        failedErrors: z.array(z.string()),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.threw).toBe(true);
+    expect(parsed.errorName).toBe("Error");
+    expect(parsed.message).toContain("--disallow-code-generation-from-strings is not active");
+    expect(parsed.message).toContain("ironcage/harden check failed (process.codegenFlag)");
+    expect(parsed.message).not.toContain("failed to freeze process.codegenFlag");
+    expect(parsed.failedLabels).toContain("process.codegenFlag");
+  }, 60_000);
+
+  it("throws fail-closed from hardenRuntime by default when extraTargets fails to freeze while supporting throwOnFailure false (R10-8)", () => {
+    const res = probeHardenRuntimeExtraTargetFailClosed();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        threw: z.boolean(),
+        errorName: z.string().nullable(),
+        message: z.string().nullable(),
+        failedCount: z.number(),
+        failedLabel: z.string().nullable(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.threw).toBe(true);
+    expect(parsed.errorName).toBe("Error");
+    expect(parsed.message).toContain("ironcage/harden failed to freeze");
+    expect(parsed.message).toContain("unfreezable.proxy");
+    expect(parsed.failedCount).toBe(1);
+    expect(parsed.failedLabel).toBe("unfreezable.proxy");
   }, 60_000);
 });
