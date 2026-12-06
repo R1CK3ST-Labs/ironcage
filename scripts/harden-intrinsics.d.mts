@@ -1,5 +1,6 @@
 export const REGEXP_LEGACY_STATICS: readonly string[];
 export const EXPLICIT_INTRINSIC_NAMES: readonly string[];
+export const LOCKED_HOST_GLOBAL_NAMES: readonly string[];
 export const SKIPPED_PROTOTYPES: readonly string[];
 export const INTRINSIC_NAMES: readonly string[];
 
@@ -23,6 +24,7 @@ export function inspectIntrinsicFreezeStatus(): {
   readonly prepareStackTraceWritable: boolean;
   readonly prepareStackTraceConfigurable: boolean;
   readonly regexpLegacyStaticsRemoved: boolean;
+  readonly globalBindingsLocked: boolean;
   readonly frozenStatus: Readonly<Record<string, boolean>>;
 };
 

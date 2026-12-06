@@ -45,6 +45,8 @@ export const EXPLICIT_INTRINSIC_NAMES = Object.freeze([
   "Int16Array",
   "Int32Array",
   "Int8Array",
+  "Intl",
+  "Iterator",
   "JSON",
   "Map",
   "Math",
@@ -72,6 +74,16 @@ export const EXPLICIT_INTRINSIC_NAMES = Object.freeze([
   "WeakMap",
   "WeakRef",
   "WeakSet",
+  "WebAssembly",
+]);
+
+export const LOCKED_HOST_GLOBAL_NAMES = Object.freeze([
+  "crypto",
+  "performance",
+  "navigator",
+  "setTimeout",
+  "clearTimeout",
+  "queueMicrotask",
 ]);
 
 // Error.prototype and native Error subclass prototypes are override-mistake tamed
@@ -292,6 +304,12 @@ const collectHiddenIntrinsics = () => {
     }
   }
 
+  for (const fnName of ["setTimeout", "clearTimeout", "queueMicrotask"]) {
+    if (typeof globalThis[fnName] === "function") {
+      hidden.push([fnName, globalThis[fnName]]);
+    }
+  }
+
   return hidden;
 };
 
@@ -399,6 +417,41 @@ export const hardenIntrinsics = (options = {}) => {
     }
   }
 
+  for (const name of new Set([...collectGlobalIntrinsicNames(), ...LOCKED_HOST_GLOBAL_NAMES])) {
+    const desc = Object.getOwnPropertyDescriptor(globalThis, name);
+    if (desc === undefined) {
+      continue;
+    }
+    try {
+      const value = globalThis[name];
+      Object.defineProperty(globalThis, name, {
+        value,
+        writable: false,
+        configurable: false,
+        enumerable: desc.enumerable ?? false,
+      });
+      const after = Object.getOwnPropertyDescriptor(globalThis, name);
+      if (
+        after !== undefined &&
+        "value" in after &&
+        after.writable === false &&
+        after.configurable === false
+      ) {
+        frozen.push(`globalThis.${name}`);
+      } else {
+        failed.push({
+          label: `globalThis.${name}`,
+          error: "Failed to lock globalThis descriptor as non-writable and non-configurable",
+        });
+      }
+    } catch (error) {
+      failed.push({
+        label: `globalThis.${name}`,
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      });
+    }
+  }
+
   for (const entry of extraTargets) {
     if (Array.isArray(entry) && entry.length >= 2) {
       freezeIfPresent(String(entry[0]), entry[1], frozen, failed);
@@ -435,6 +488,18 @@ export const inspectIntrinsicFreezeStatus = () => {
       }
     }
   }
+  let globalBindingsLocked = true;
+  for (const name of new Set([...EXPLICIT_INTRINSIC_NAMES, ...LOCKED_HOST_GLOBAL_NAMES])) {
+    const desc = Object.getOwnPropertyDescriptor(globalThis, name);
+    if (desc === undefined) {
+      continue;
+    }
+    const locked = "value" in desc && desc.writable === false && desc.configurable === false;
+    frozenStatus[`globalThis.${name}`] = locked;
+    if (!locked) {
+      globalBindingsLocked = false;
+    }
+  }
   const regexpLegacyStaticsRemoved = REGEXP_LEGACY_STATICS.every(
     (prop) => !(prop in RegExp) && !Object.hasOwn(RegExp, prop),
   );
@@ -445,6 +510,7 @@ export const inspectIntrinsicFreezeStatus = () => {
     prepareStackTraceWritable: stackDesc?.writable ?? true,
     prepareStackTraceConfigurable: stackDesc?.configurable ?? true,
     regexpLegacyStaticsRemoved,
+    globalBindingsLocked,
     frozenStatus,
   };
 };

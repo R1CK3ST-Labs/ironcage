@@ -91,6 +91,8 @@ export function probeHardenLateGlobalAndFrozenLists(): CliResult;
 
 export function probeHardenRequireCodegenFlag(withCodegenFlag?: boolean): CliResult;
 
+export function probeGlobalUrlRebindBlocked(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

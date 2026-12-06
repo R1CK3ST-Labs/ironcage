@@ -47,7 +47,7 @@ import {
   TS_SYMBOL_FLAGS,
   TS_TYPE_FLAGS,
 } from "./fence-policy.mjs";
-import { EXPLICIT_INTRINSIC_NAMES } from "./harden-intrinsics.mjs";
+import { EXPLICIT_INTRINSIC_NAMES, LOCKED_HOST_GLOBAL_NAMES } from "./harden-intrinsics.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -2457,6 +2457,91 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
     [...expectedBuiltinGlobals].some((name) => !BUILTIN_GLOBAL_NAMES.has(name))
   ) {
     problems.push("BUILTIN_GLOBAL_NAMES in scripts/fence-policy.mjs drifted from EXPLICIT_INTRINSIC_NAMES");
+  }
+  const lockedGlobalCoverage = new Set([
+    ...EXPLICIT_INTRINSIC_NAMES,
+    ...LOCKED_HOST_GLOBAL_NAMES,
+  ]);
+  for (const requiredGlobal of [
+    "URL",
+    "URLSearchParams",
+    "Buffer",
+    "JSON",
+    "Math",
+    "Reflect",
+    "Intl",
+    "Atomics",
+    "WebAssembly",
+    "crypto",
+    "performance",
+    "navigator",
+    "setTimeout",
+    "clearTimeout",
+    "queueMicrotask",
+  ]) {
+    if (!lockedGlobalCoverage.has(requiredGlobal)) {
+      problems.push(
+        `EXPLICIT_INTRINSIC_NAMES + LOCKED_HOST_GLOBAL_NAMES must cover globalThis binding '${requiredGlobal}'`,
+      );
+    }
+  }
+  const hardenIntrinsicsPath = path.join(repoRoot, "scripts/harden-intrinsics.mjs");
+  if (existsSync(hardenIntrinsicsPath)) {
+    let locksGlobalDescriptors = false;
+    try {
+      const { ast: hardenAst } = tseslint.parser.parseForESLint(
+        readFileSync(hardenIntrinsicsPath, "utf8"),
+        { sourceType: "module" },
+      );
+      let hardenIntrinsicsFn = null;
+      for (const stmt of hardenAst.body) {
+        if (stmt.type !== "ExportNamedDeclaration" || stmt.declaration?.type !== "VariableDeclaration") {
+          continue;
+        }
+        for (const decl of stmt.declaration.declarations) {
+          if (decl.id?.type === "Identifier" && decl.id.name === "hardenIntrinsics") {
+            hardenIntrinsicsFn = decl.init;
+          }
+        }
+      }
+      if (hardenIntrinsicsFn !== null) {
+        walkAstNodes(hardenIntrinsicsFn, (node) => {
+          if (
+            isObjectMethodCall(node, "defineProperty") &&
+            node.arguments.length >= 3 &&
+            node.arguments[0]?.type === "Identifier" &&
+            node.arguments[0].name === "globalThis" &&
+            node.arguments[1]?.type === "Identifier" &&
+            node.arguments[2]?.type === "ObjectExpression"
+          ) {
+            const props = node.arguments[2].properties;
+            const hasValue = props.some((p) => propKeyName(p) === "value");
+            const writableFalse = props.some(
+              (p) =>
+                propKeyName(p) === "writable" &&
+                p.value?.type === "Literal" &&
+                p.value.value === false,
+            );
+            const configurableFalse = props.some(
+              (p) =>
+                propKeyName(p) === "configurable" &&
+                p.value?.type === "Literal" &&
+                p.value.value === false,
+            );
+            if (hasValue && writableFalse && configurableFalse) {
+              locksGlobalDescriptors = true;
+            }
+          }
+        });
+      }
+    } catch {
+      locksGlobalDescriptors = false;
+    }
+    if (!locksGlobalDescriptors) {
+      problems.push(
+        "scripts/harden-intrinsics.mjs must redefine globalThis descriptors with writable: false and configurable: false in hardenIntrinsics",
+      );
+    }
   }
   for (const [flagName, value] of Object.entries(TS_TYPE_FLAGS)) {
     if (ts.TypeFlags[flagName] !== value) {

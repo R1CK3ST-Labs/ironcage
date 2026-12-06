@@ -1135,3 +1135,66 @@ export const probeHardenRequireCodegenFlag = (withCodegenFlag = false) => {
     stderr: res.stderr ?? "",
   };
 };
+
+export const probeGlobalUrlRebindBlocked = () => {
+  const bootstrapHardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "bootstrap-harden.mjs"),
+  ).href;
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const validationUrl = pathToFileURL(
+    path.join(repoRoot, "dist", "shared", "validation.js"),
+  ).href;
+  const script = [
+    `import ${JSON.stringify(bootstrapHardenUrl)};`,
+    `import { inspectIntrinsicFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    'import { Effect, Exit } from "effect";',
+    `import { parsePublicHttpsUrl } from ${JSON.stringify(validationUrl)};`,
+    "class HostileURL extends URL {",
+    "  #reads = 0;",
+    "  get hostname() {",
+    "    this.#reads += 1;",
+    '    return this.#reads <= 2 ? "example.com" : super.hostname;',
+    "  }",
+    "}",
+    "let rebindThrew = false;",
+    "let rebindErrorName = null;",
+    "try {",
+    "  for (URL of [HostileURL]) break;",
+    "} catch (error) {",
+    "  rebindThrew = true;",
+    '  rebindErrorName = error instanceof Error ? error.name : typeof error;',
+    "}",
+    'const exit = Effect.runSyncExit(parsePublicHttpsUrl("https://169.254.169.254/", "probe"));',
+    "const status = inspectIntrinsicFreezeStatus();",
+    "console.log(",
+    "  JSON.stringify({",
+    "    rebindThrew,",
+    "    rebindErrorName,",
+    "    exitFailed: Exit.isFailure(exit),",
+    "    resolvedHostname: Exit.isSuccess(exit) ? exit.value.hostname : null,",
+    "    globalBindingsLocked: status.globalBindingsLocked,",
+    '    urlBindingLocked: status.frozenStatus["globalThis.URL"] ?? false,',
+    '    bufferBindingLocked: status.frozenStatus["globalThis.Buffer"] ?? false,',
+    '    cryptoBindingLocked: status.frozenStatus["globalThis.crypto"] ?? false,',
+    '    setTimeoutBindingLocked: status.frozenStatus["globalThis.setTimeout"] ?? false,',
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};

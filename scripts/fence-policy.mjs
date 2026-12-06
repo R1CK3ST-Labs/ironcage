@@ -7,6 +7,7 @@ import { EXPLICIT_INTRINSIC_NAMES, REGEXP_LEGACY_STATICS } from "./harden-intrin
  */
 
 export const BUILTIN_HOST_GLOBAL_NAMES = [
+  "clearTimeout",
   "console",
   "crypto",
   "global",
@@ -14,6 +15,8 @@ export const BUILTIN_HOST_GLOBAL_NAMES = [
   "navigator",
   "performance",
   "process",
+  "queueMicrotask",
+  "setTimeout",
 ];
 
 export const BUILTIN_GLOBAL_NAMES = new Set([

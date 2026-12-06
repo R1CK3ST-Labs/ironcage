@@ -44,6 +44,7 @@ import { EXPLICIT_INTRINSIC_NAMES, SKIPPED_PROTOTYPES } from "../../scripts/hard
 import {
   isAllowedHarnessWritePath,
   probeBootstrapHardenFailClosed,
+  probeGlobalUrlRebindBlocked,
   probeHardenLateGlobalAndFrozenLists,
   probeHardenOptInFailClosed,
   probeHardenRequireCodegenFlag,
@@ -690,6 +691,8 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       "Int16Array",
       "Int32Array",
       "Int8Array",
+      "Intl",
+      "Iterator",
       "JSON",
       "Map",
       "Math",
@@ -717,6 +720,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       "WeakMap",
       "WeakRef",
       "WeakSet",
+      "WebAssembly",
     ];
     expect(EXPLICIT_INTRINSIC_NAMES).toEqual(expectedExplicitIntrinsics);
     expect([...BUILTIN_GLOBAL_NAMES].sort()).toEqual(
@@ -2121,5 +2125,33 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     const flagged = ResultSchema.parse(JSON.parse(flaggedRes.stdout.trim()));
     expect(flagged.threw).toBe(false);
     expect(flagged.failedLabels).toEqual([]);
+  }, 60_000);
+
+  it("locks globalThis intrinsic and host bindings non-writable/non-configurable so URL rebinding cannot bypass parsePublicHttpsUrl (R10-1)", () => {
+    const res = probeGlobalUrlRebindBlocked();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        rebindThrew: z.boolean(),
+        rebindErrorName: z.string().nullable(),
+        exitFailed: z.boolean(),
+        resolvedHostname: z.string().nullable(),
+        globalBindingsLocked: z.boolean(),
+        urlBindingLocked: z.boolean(),
+        bufferBindingLocked: z.boolean(),
+        cryptoBindingLocked: z.boolean(),
+        setTimeoutBindingLocked: z.boolean(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.rebindThrew).toBe(true);
+    expect(parsed.rebindErrorName).toBe("TypeError");
+    expect(parsed.exitFailed).toBe(true);
+    expect(parsed.resolvedHostname).toBeNull();
+    expect(parsed.globalBindingsLocked).toBe(true);
+    expect(parsed.urlBindingLocked).toBe(true);
+    expect(parsed.bufferBindingLocked).toBe(true);
+    expect(parsed.cryptoBindingLocked).toBe(true);
+    expect(parsed.setTimeoutBindingLocked).toBe(true);
   }, 60_000);
 });
