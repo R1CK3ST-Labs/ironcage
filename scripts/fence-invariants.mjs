@@ -53,9 +53,10 @@ import {
   ALLOWED_SRC_EFFECT_IMPORTS,
   DISCOVERY_EFFECT_NAMESPACE_NAMES,
   EXPLICIT_INTRINSIC_NAMES,
-  KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS,
+  LOCKED_GLOBAL_CROWN_JEWELS,
   LOCKED_GLOBAL_DENYLIST,
   LOCKED_HOST_GLOBAL_NAMES,
+  UNLOCK_ELIGIBLE_HOST_GLOBALS,
   UNLOCKED_GLOBAL_BINDING_ALLOWLIST,
   VALUE_FREEZE_EXEMPT_GLOBALS,
 } from "./harden-intrinsics.mjs";
@@ -2880,7 +2881,126 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
       'VALUE_FREEZE_EXEMPT_GLOBALS in scripts/harden-intrinsics.mjs must be frozen and equal ["process", "console", "globalThis", "global"]',
     );
   }
-  const denylistCrownJewels = [
+  const EXPECTED_UNLOCK_ELIGIBLE_HOST_GLOBALS = [
+    "fetch",
+    "setTimeout",
+    "clearTimeout",
+    "setInterval",
+    "clearInterval",
+  ];
+  if (
+    !Array.isArray(UNLOCK_ELIGIBLE_HOST_GLOBALS) ||
+    !Object.isFrozen(UNLOCK_ELIGIBLE_HOST_GLOBALS) ||
+    UNLOCK_ELIGIBLE_HOST_GLOBALS.length !== EXPECTED_UNLOCK_ELIGIBLE_HOST_GLOBALS.length ||
+    !EXPECTED_UNLOCK_ELIGIBLE_HOST_GLOBALS.every((name) =>
+      UNLOCK_ELIGIBLE_HOST_GLOBALS.includes(name),
+    )
+  ) {
+    problems.push(
+      `UNLOCK_ELIGIBLE_HOST_GLOBALS in scripts/harden-intrinsics.mjs must be frozen and equal ${JSON.stringify(EXPECTED_UNLOCK_ELIGIBLE_HOST_GLOBALS)}`,
+    );
+  }
+  const EXPECTED_DENYLIST_BASELINE = [
+    // 50 ECMAScript / Node intrinsics (independent committed literal baseline)
+    "AggregateError",
+    "Array",
+    "ArrayBuffer",
+    "Atomics",
+    "BigInt",
+    "BigInt64Array",
+    "BigUint64Array",
+    "Boolean",
+    "Buffer",
+    "DataView",
+    "Date",
+    "Error",
+    "EvalError",
+    "FinalizationRegistry",
+    "Float32Array",
+    "Float64Array",
+    "Function",
+    "Int16Array",
+    "Int32Array",
+    "Int8Array",
+    "Intl",
+    "Iterator",
+    "JSON",
+    "Map",
+    "Math",
+    "Number",
+    "Object",
+    "Promise",
+    "Proxy",
+    "RangeError",
+    "ReferenceError",
+    "Reflect",
+    "RegExp",
+    "Set",
+    "SharedArrayBuffer",
+    "String",
+    "Symbol",
+    "SyntaxError",
+    "TypeError",
+    "URIError",
+    "URL",
+    "URLSearchParams",
+    "Uint16Array",
+    "Uint32Array",
+    "Uint8Array",
+    "Uint8ClampedArray",
+    "WeakMap",
+    "WeakRef",
+    "WeakSet",
+    "WebAssembly",
+    // 47 Web / Node platform intrinsics
+    "AbortController",
+    "AbortSignal",
+    "Blob",
+    "BroadcastChannel",
+    "ByteLengthQueuingStrategy",
+    "CompressionStream",
+    "CountQueuingStrategy",
+    "Crypto",
+    "CryptoKey",
+    "CustomEvent",
+    "DOMException",
+    "DecompressionStream",
+    "Event",
+    "EventTarget",
+    "File",
+    "FormData",
+    "Headers",
+    "MessageChannel",
+    "MessageEvent",
+    "MessagePort",
+    "Navigator",
+    "Performance",
+    "PerformanceEntry",
+    "PerformanceMark",
+    "PerformanceMeasure",
+    "PerformanceObserver",
+    "PerformanceObserverEntryList",
+    "PerformanceResourceTiming",
+    "ReadableByteStreamController",
+    "ReadableStream",
+    "ReadableStreamBYOBReader",
+    "ReadableStreamBYOBRequest",
+    "ReadableStreamDefaultController",
+    "ReadableStreamDefaultReader",
+    "Request",
+    "Response",
+    "SubtleCrypto",
+    "TextDecoder",
+    "TextDecoderStream",
+    "TextEncoder",
+    "TextEncoderStream",
+    "TransformStream",
+    "TransformStreamDefaultController",
+    "WebSocket",
+    "WritableStream",
+    "WritableStreamDefaultController",
+    "WritableStreamDefaultWriter",
+    // 18 crown jewels
     "eval",
     "globalThis",
     "global",
@@ -2899,39 +3019,60 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
     "structuredClone",
     "__zod_globalConfig",
     "__zod_globalRegistry",
+    // 8 non-eligible host globals
+    "atob",
+    "btoa",
+    "clearImmediate",
+    "console",
+    "navigator",
+    "performance",
+    "queueMicrotask",
+    "setImmediate",
   ];
   const fnToStringCheck = Function.prototype.toString;
   const nativeCodeCheckRe = /\{\s*\[native code\]\s*\}\s*$/;
-  const provenanceNativeFnNames = [];
+  const provenanceNativeNames = [];
   for (const key of Reflect.ownKeys(globalThis)) {
-    if (typeof key !== "string" || expectedExemptGlobals.includes(key)) {
+    if (
+      typeof key !== "string" ||
+      expectedExemptGlobals.includes(key) ||
+      EXPECTED_UNLOCK_ELIGIBLE_HOST_GLOBALS.includes(key)
+    ) {
       continue;
     }
-    let val;
-    try {
-      val = globalThis[key];
-    } catch {
+    const desc = Object.getOwnPropertyDescriptor(globalThis, key);
+    if (desc === undefined || !("value" in desc)) {
       continue;
     }
+    const val = desc.value;
     if (typeof val === "function") {
       try {
         if (nativeCodeCheckRe.test(fnToStringCheck.call(val))) {
-          provenanceNativeFnNames.push(key);
+          provenanceNativeNames.push(key);
+        } else if (
+          "prototype" in val &&
+          val.prototype !== null &&
+          (typeof val.prototype === "object" || typeof val.prototype === "function") &&
+          Object.getOwnPropertyDescriptor(val.prototype, Symbol.toStringTag) !== undefined
+        ) {
+          provenanceNativeNames.push(key);
         }
       } catch {
         // ignore exotic functions
       }
     }
   }
+  if (!Array.isArray(LOCKED_GLOBAL_CROWN_JEWELS) || !Object.isFrozen(LOCKED_GLOBAL_CROWN_JEWELS)) {
+    problems.push("LOCKED_GLOBAL_CROWN_JEWELS in scripts/harden-intrinsics.mjs must be a frozen array");
+  }
   if (!Array.isArray(LOCKED_GLOBAL_DENYLIST) || !Object.isFrozen(LOCKED_GLOBAL_DENYLIST)) {
     problems.push("LOCKED_GLOBAL_DENYLIST in scripts/harden-intrinsics.mjs must be a frozen array");
   } else {
     const denylistSet = new Set(LOCKED_GLOBAL_DENYLIST);
     const requiredDenylistMembers = new Set([
-      ...EXPLICIT_INTRINSIC_NAMES,
-      ...KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS,
-      ...denylistCrownJewels,
-      ...provenanceNativeFnNames,
+      ...EXPECTED_DENYLIST_BASELINE,
+      ...(Array.isArray(LOCKED_GLOBAL_CROWN_JEWELS) ? LOCKED_GLOBAL_CROWN_JEWELS : []),
+      ...provenanceNativeNames,
     ]);
     for (const requiredName of requiredDenylistMembers) {
       if (!denylistSet.has(requiredName)) {
@@ -2939,6 +3080,20 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
           `LOCKED_GLOBAL_DENYLIST in scripts/harden-intrinsics.mjs is missing required global '${requiredName}'`,
         );
       }
+    }
+    const unlockableHostGlobals = LOCKED_HOST_GLOBAL_NAMES.filter(
+      (name) => !denylistSet.has(name),
+    );
+    const eligibleSet = new Set(UNLOCK_ELIGIBLE_HOST_GLOBALS);
+    const unlockableSet = new Set(unlockableHostGlobals);
+    if (
+      unlockableSet.size !== eligibleSet.size ||
+      [...eligibleSet].some((name) => !unlockableSet.has(name)) ||
+      [...unlockableSet].some((name) => !eligibleSet.has(name))
+    ) {
+      problems.push(
+        `Non-denylisted LOCKED_HOST_GLOBAL_NAMES (${JSON.stringify([...unlockableSet].sort())}) must equal UNLOCK_ELIGIBLE_HOST_GLOBALS (${JSON.stringify([...eligibleSet].sort())})`,
+      );
     }
   }
   const lockedGlobalCoverage = new Set([

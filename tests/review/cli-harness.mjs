@@ -4026,3 +4026,165 @@ export const probeEffectDiscoverySideEffectFreeAndMemoized = () => {
     stderr: res.stderr ?? "",
   };
 };
+
+export const probeDenylistHeadersRejected = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const script = [
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    "let threw = false;",
+    "let errorName = null;",
+    "let message = null;",
+    "try {",
+    '  hardenRuntime({ unlockedGlobals: ["Headers"] });',
+    "} catch (e) {",
+    "  threw = true;",
+    '  errorName = e instanceof Error ? e.name : typeof e;',
+    '  message = e instanceof Error ? e.message : String(e);',
+    "}",
+    "console.log(JSON.stringify({ threw, errorName, message }));",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};
+
+export const probeTightenedUnlockedGlobalsMatrix = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const runSub = (code) => {
+    const res = spawnSync(
+      process.execPath,
+      [CODEGEN_FLAG, "--input-type=module", "-e", code],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  };
+
+  const disallowedNames = [
+    "console",
+    "performance",
+    "navigator",
+    "setImmediate",
+    "clearImmediate",
+    "queueMicrotask",
+    "atob",
+    "btoa",
+    "CloseEvent",
+    "Atomics",
+    "Intl",
+  ];
+  const disallowed = {};
+  for (const name of disallowedNames) {
+    const script = [
+      `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+      ...(name === "CloseEvent"
+        ? [
+            'if (typeof globalThis.CloseEvent === "undefined") {',
+            "  class CloseEvent {}",
+            '  Object.defineProperty(CloseEvent.prototype, Symbol.toStringTag, { value: "CloseEvent", configurable: true });',
+            "  globalThis.CloseEvent = CloseEvent;",
+            "}",
+          ]
+        : []),
+      "let threw = false;",
+      "let errorName = null;",
+      "let message = null;",
+      "try {",
+      `  hardenRuntime({ unlockedGlobals: [${JSON.stringify(name)}] });`,
+      "} catch (e) {",
+      "  threw = true;",
+      '  errorName = e instanceof Error ? e.name : typeof e;',
+      '  message = e instanceof Error ? e.message : String(e);',
+      "}",
+      `console.log(JSON.stringify({ name: ${JSON.stringify(name)}, threw, errorName, message, objectProtoExtensible: Object.isExtensible(Object.prototype) }));`,
+    ].join("\n");
+    disallowed[name] = runSub(script);
+  }
+
+  const allowedNames = [
+    "fetch",
+    "setTimeout",
+    "clearTimeout",
+    "setInterval",
+    "clearInterval",
+    "ConsumerWidget",
+  ];
+  const allowed = {};
+  for (const name of allowedNames) {
+    const script = [
+      `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+      ...(name === "ConsumerWidget"
+        ? [
+            "class ConsumerWidget {}",
+            "globalThis.ConsumerWidget = ConsumerWidget;",
+          ]
+        : []),
+      "let threw = false;",
+      "let errorName = null;",
+      "let failedCount = -1;",
+      "let unlockedGlobals = [];",
+      "let stillWritable = false;",
+      "try {",
+      `  const report = hardenRuntime({ unlockedGlobals: [${JSON.stringify(name)}] });`,
+      "  failedCount = report.failed.length;",
+      "  unlockedGlobals = report.unlockedGlobals;",
+      `  const desc = Object.getOwnPropertyDescriptor(globalThis, ${JSON.stringify(name)});`,
+      "  stillWritable = desc !== undefined && desc.writable === true;",
+      "} catch (e) {",
+      "  threw = true;",
+      '  errorName = e instanceof Error ? e.name : typeof e;',
+      "}",
+      `console.log(JSON.stringify({ name: ${JSON.stringify(name)}, threw, errorName, failedCount, unlockedGlobals, stillWritable }));`,
+    ].join("\n");
+    allowed[name] = runSub(script);
+  }
+
+  return { disallowed, allowed };
+};
+
+export const probeGetterSafeImportNoDeprecations = () => {
+  const res = spawnSync(
+    process.execPath,
+    [
+      "--throw-deprecation",
+      "--input-type=module",
+      "-e",
+      'await import("./scripts/harden-intrinsics.mjs"); await import("./scripts/fence-policy.mjs");',
+    ],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};

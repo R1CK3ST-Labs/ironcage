@@ -211,6 +211,15 @@ export function probeEffectModuleWalkAndGeneratorClassHardening(): CliResult;
 
 export function probeEffectDiscoverySideEffectFreeAndMemoized(): CliResult;
 
+export function probeDenylistHeadersRejected(): CliResult;
+
+export function probeTightenedUnlockedGlobalsMatrix(): {
+  readonly disallowed: Readonly<Record<string, CliResult>>;
+  readonly allowed: Readonly<Record<string, CliResult>>;
+};
+
+export function probeGetterSafeImportNoDeprecations(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

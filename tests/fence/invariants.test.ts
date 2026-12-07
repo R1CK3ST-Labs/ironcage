@@ -55,6 +55,7 @@ import {
   probeClassifiedEmailIndependentOfZodRegexes,
   probeConsumerGlobalStaysMutableAfterHardenRuntime,
   probeContextReferencesHardenedAndCliHook,
+  probeDenylistHeadersRejected,
   probeDerivedDenylistAndUnknownUnlockedGlobals,
   probeEffectAndZodFullHardeningBehavioral,
   probeEffectAndZodInstancePrototypesHardened,
@@ -62,6 +63,7 @@ import {
   probeEffectDiscoverySideEffectFreeAndMemoized,
   probeEffectModuleWalkAndGeneratorClassHardening,
   probeErrorStackTraceLimitHardening,
+  probeGetterSafeImportNoDeprecations,
   probeGlobalUrlRebindBlocked,
   probeHardenFailFastBeforeFreezeOnMissingCodegen,
   probeHardenLateGlobalAndFrozenLists,
@@ -85,6 +87,7 @@ import {
   probeSrcUsageEffectAndZodConformance,
   probeStructuralEffectHardeningAndDiscovery,
   probeSymbolGlobalThisBindingsLocked,
+  probeTightenedUnlockedGlobalsMatrix,
   probeUniqueInventoryLabels,
   probeUnlockedGlobalsAndSnapshotSemantics,
   probeZodDescribeAndMetaPostHardeningError,
@@ -3770,5 +3773,85 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.status1AllTrue).toBe(true);
     expect(parsed.status2AllTrue).toBe(true);
     expect(parsed.failedCount).toBe(0);
+  }, 60_000);
+
+  it("enforces non-tautological LOCKED_GLOBAL_DENYLIST baseline in fenceProblems and rejects unlocking Headers (R14-4)", async () => {
+    expect(await fenceProblems()).toEqual([]);
+
+    const res = probeDenylistHeadersRejected();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        threw: z.boolean(),
+        errorName: z.string().nullable(),
+        message: z.string().nullable(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.threw).toBe(true);
+    expect(parsed.errorName).toBe("TypeError");
+    expect(parsed.message).toContain("Headers");
+  }, 60_000);
+
+  it("rejects non-eligible host, native, and WebIDL globals in unlockedGlobals while allowing only the 5 eligible host globals and consumer globals (I-1)", () => {
+    const res = probeTightenedUnlockedGlobalsMatrix();
+    const DisallowedSchema = z.object({
+      name: z.string(),
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+      objectProtoExtensible: z.boolean(),
+    });
+    for (const name of [
+      "console",
+      "performance",
+      "navigator",
+      "setImmediate",
+      "clearImmediate",
+      "queueMicrotask",
+      "atob",
+      "btoa",
+      "CloseEvent",
+      "Atomics",
+      "Intl",
+    ]) {
+      const sub = res.disallowed[name];
+      expect(sub?.status, `${name} stderr: ${sub?.stderr ?? ""}`).toBe(0);
+      const parsed = DisallowedSchema.parse(JSON.parse((sub?.stdout ?? "").trim()));
+      expect(parsed.threw, `${name} rejected`).toBe(true);
+      expect(parsed.errorName, `${name} errorName`).toBe("TypeError");
+      expect(parsed.objectProtoExtensible, `${name} fail-fast before freeze`).toBe(true);
+    }
+
+    const AllowedSchema = z.object({
+      name: z.string(),
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      failedCount: z.number(),
+      unlockedGlobals: z.array(z.string()),
+      stillWritable: z.boolean(),
+    });
+    for (const name of [
+      "fetch",
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+      "ConsumerWidget",
+    ]) {
+      const sub = res.allowed[name];
+      expect(sub?.status, `${name} stderr: ${sub?.stderr ?? ""}`).toBe(0);
+      const parsed = AllowedSchema.parse(JSON.parse((sub?.stdout ?? "").trim()));
+      expect(parsed.threw, `${name} allowed`).toBe(false);
+      expect(parsed.failedCount, `${name} failedCount`).toBe(0);
+      expect(parsed.unlockedGlobals, `${name} unlockedGlobals`).toEqual([name]);
+      expect(parsed.stillWritable, `${name} stillWritable`).toBe(true);
+    }
+  }, 120_000);
+
+  it("imports harden-intrinsics.mjs and fence-policy.mjs under --throw-deprecation without triggering lazy globalThis getters (I-4)", () => {
+    const res = probeGetterSafeImportNoDeprecations();
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stderr).toBe("");
   }, 60_000);
 });

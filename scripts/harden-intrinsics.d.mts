@@ -5,6 +5,8 @@ export const OBJECT_PROTOTYPE_LEGACY_ACCESSORS: readonly string[];
 export const REGEXP_LEGACY_STATICS: readonly string[];
 export const EXPLICIT_INTRINSIC_NAMES: readonly string[];
 export const KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS: readonly string[];
+export const UNLOCK_ELIGIBLE_HOST_GLOBALS: readonly string[];
+export const LOCKED_GLOBAL_CROWN_JEWELS: readonly string[];
 export const UNLOCKED_GLOBAL_BINDING_ALLOWLIST: readonly string[];
 export const LOCKED_GLOBAL_DENYLIST: readonly string[];
 export const LOCKED_HOST_GLOBAL_NAMES: readonly string[];
@@ -35,15 +37,18 @@ export interface HardenOptions {
   readonly requireCodegenFlag?: boolean;
   /**
    * Optional list of non-denylisted own `globalThis` binding names to leave unlocked and unfrozen
-   * (both the `globalThis` descriptor and the global's value and prototype remain unfrozen —
-   * for example `["fetch"]` when post-startup instrumentation wraps `globalThis.fetch`, or a
-   * consumer-defined own global).
+   * (both the `globalThis` descriptor and the global's value and prototype remain unfrozen).
+   * Only the 5 host globals in {@link UNLOCK_ELIGIBLE_HOST_GLOBALS} (`"fetch"`, `"setTimeout"`,
+   * `"clearTimeout"`, `"setInterval"`, `"clearInterval"`) and consumer-defined non-native,
+   * non-WebIDL own globals are eligible.
    * Validated fail-fast before freezing: non-array values, invalid/untrimmed names, names not
    * present as own properties on `globalThis`, any entry on the derived
    * {@link LOCKED_GLOBAL_DENYLIST} (union of `EXPLICIT_INTRINSIC_NAMES`,
-   * `KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS`, crown-jewel host globals, and provenance-native
-   * global functions), or any own `globalThis` binding resolving at call time to a native function
-   * throw `TypeError`.
+   * `KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS`, `LOCKED_GLOBAL_CROWN_JEWELS`, non-eligible
+   * `LOCKED_HOST_GLOBAL_NAMES`, and provenance-discovered native functions, native platform
+   * objects, and WebIDL constructors), or any non-eligible own `globalThis` binding resolving at
+   * call time to a native function, native platform object, or WebIDL constructor throw
+   * `TypeError`.
    */
   readonly unlockedGlobals?: readonly string[];
   readonly extraTargets?: ReadonlyArray<readonly [string, unknown]>;

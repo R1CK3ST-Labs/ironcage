@@ -168,6 +168,24 @@ const isNativePlatformObject = (value) => {
   return false;
 };
 
+const isWebIdlConstructor = (value) => {
+  if (typeof value !== "function") {
+    return false;
+  }
+  try {
+    if (
+      !("prototype" in value) ||
+      value.prototype === null ||
+      (typeof value.prototype !== "object" && typeof value.prototype !== "function")
+    ) {
+      return false;
+    }
+    return Object.getOwnPropertyDescriptor(value.prototype, Symbol.toStringTag) !== undefined;
+  } catch {
+    return false;
+  }
+};
+
 const globalKeyLabel = (key) => (typeof key === "symbol" ? String(key) : key);
 
 const collectProvenanceNativeGlobals = () => {
@@ -176,14 +194,15 @@ const collectProvenanceNativeGlobals = () => {
     if (typeof key === "string" && VALUE_FREEZE_EXEMPT_SET.has(key)) {
       continue;
     }
-    let value;
-    try {
-      value = globalThis[key];
-    } catch {
+    const desc = Object.getOwnPropertyDescriptor(globalThis, key);
+    if (desc === undefined || !("value" in desc)) {
       continue;
     }
+    const value = desc.value;
     if (isNativeFunction(value)) {
       entries.push({ key, label: globalKeyLabel(key), value, kind: "native-fn" });
+    } else if (isWebIdlConstructor(value)) {
+      entries.push({ key, label: globalKeyLabel(key), value, kind: "webidl-ctor" });
     } else if (isNativePlatformObject(value)) {
       entries.push({ key, label: globalKeyLabel(key), value, kind: "native-obj" });
     }
@@ -251,7 +270,7 @@ const collectIntrinsicValueTargets = (unlockedSet = new Set()) => {
     }
     const { label, value, kind } = entry;
     pushTarget(label, value);
-    if (kind === "native-fn") {
+    if (kind === "native-fn" || kind === "webidl-ctor") {
       if (
         "prototype" in value &&
         value.prototype !== null &&
@@ -414,7 +433,15 @@ export const KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS = Object.freeze([
   "WritableStreamDefaultWriter",
 ]);
 
-const LOCKED_GLOBAL_CROWN_JEWELS = Object.freeze([
+export const UNLOCK_ELIGIBLE_HOST_GLOBALS = Object.freeze([
+  "fetch",
+  "setTimeout",
+  "clearTimeout",
+  "setInterval",
+  "clearInterval",
+]);
+
+export const LOCKED_GLOBAL_CROWN_JEWELS = Object.freeze([
   "eval",
   "globalThis",
   "global",
@@ -435,14 +462,54 @@ const LOCKED_GLOBAL_CROWN_JEWELS = Object.freeze([
   "__zod_globalRegistry",
 ]);
 
+export const LOCKED_HOST_GLOBAL_NAMES = Object.freeze([
+  "crypto",
+  "performance",
+  "navigator",
+  "setTimeout",
+  "clearTimeout",
+  "setInterval",
+  "clearInterval",
+  "setImmediate",
+  "clearImmediate",
+  "queueMicrotask",
+  "encodeURIComponent",
+  "decodeURIComponent",
+  "encodeURI",
+  "decodeURI",
+  "escape",
+  "unescape",
+  "parseInt",
+  "parseFloat",
+  "isNaN",
+  "isFinite",
+  "structuredClone",
+  "atob",
+  "btoa",
+  "fetch",
+  "console",
+  "eval",
+  "globalThis",
+  "global",
+  "__zod_globalConfig",
+  "__zod_globalRegistry",
+]);
+
 export const LOCKED_GLOBAL_DENYLIST = Object.freeze(
   [
     ...new Set([
       ...EXPLICIT_INTRINSIC_NAMES,
       ...KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS,
       ...LOCKED_GLOBAL_CROWN_JEWELS,
+      ...LOCKED_HOST_GLOBAL_NAMES.filter(
+        (name) => !UNLOCK_ELIGIBLE_HOST_GLOBALS.includes(name),
+      ),
       ...collectProvenanceNativeGlobals()
-        .filter((entry) => typeof entry.key === "string" && entry.kind === "native-fn")
+        .filter(
+          (entry) =>
+            typeof entry.key === "string" &&
+            !UNLOCK_ELIGIBLE_HOST_GLOBALS.includes(entry.key),
+        )
         .map((entry) => entry.key),
     ]),
   ].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)),
@@ -481,9 +548,14 @@ const validateUnlockedGlobals = (unlockedGlobals) => {
     } catch {
       currentValue = undefined;
     }
-    if (isNativeFunction(currentValue)) {
+    if (
+      !UNLOCK_ELIGIBLE_HOST_GLOBALS.includes(entry) &&
+      (isNativeFunction(currentValue) ||
+        isNativePlatformObject(currentValue) ||
+        isWebIdlConstructor(currentValue))
+    ) {
       throw new TypeError(
-        `ironcage/harden: global '${entry}' resolves to a native function and cannot be left unlocked`,
+        `ironcage/harden: global '${entry}' resolves to a native or WebIDL platform global and cannot be left unlocked`,
       );
     }
     if (!seen.has(entry)) {
@@ -493,39 +565,6 @@ const validateUnlockedGlobals = (unlockedGlobals) => {
   }
   return normalized;
 };
-
-export const LOCKED_HOST_GLOBAL_NAMES = Object.freeze([
-  "crypto",
-  "performance",
-  "navigator",
-  "setTimeout",
-  "clearTimeout",
-  "setInterval",
-  "clearInterval",
-  "setImmediate",
-  "clearImmediate",
-  "queueMicrotask",
-  "encodeURIComponent",
-  "decodeURIComponent",
-  "encodeURI",
-  "decodeURI",
-  "escape",
-  "unescape",
-  "parseInt",
-  "parseFloat",
-  "isNaN",
-  "isFinite",
-  "structuredClone",
-  "atob",
-  "btoa",
-  "fetch",
-  "console",
-  "eval",
-  "globalThis",
-  "global",
-  "__zod_globalConfig",
-  "__zod_globalRegistry",
-]);
 
 // Error.prototype and native Error subclass prototypes are override-mistake tamed
 // (name, message, toString, constructor converted to receiver-assigning accessors) and frozen
@@ -1059,7 +1098,7 @@ export const hardenIntrinsics = (options = {}) => {
 
   const provenanceNativeGlobals = collectProvenanceNativeGlobals();
   for (const entry of provenanceNativeGlobals) {
-    if (entry.kind !== "native-fn") {
+    if (entry.kind !== "native-fn" && entry.kind !== "webidl-ctor") {
       continue;
     }
     if (typeof entry.key === "string" && unlockedSet.has(entry.key)) {
@@ -1190,13 +1229,12 @@ export const hardenIntrinsics = (options = {}) => {
     if (typeof key === "string" && (VALUE_FREEZE_EXEMPT_SET.has(key) || unlockedSet.has(key))) {
       continue;
     }
-    let value;
-    try {
-      value = globalThis[key];
-    } catch {
+    const desc = Object.getOwnPropertyDescriptor(globalThis, key);
+    if (desc === undefined || !("value" in desc)) {
       continue;
     }
-    if (!isNativeFunction(value)) {
+    const value = desc.value;
+    if (!isNativeFunction(value) && !isWebIdlConstructor(value)) {
       continue;
     }
     const label = globalKeyLabel(key);
