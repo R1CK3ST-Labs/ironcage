@@ -53,6 +53,7 @@ import {
   EXPLICIT_INTRINSIC_NAMES,
   LOCKED_HOST_GLOBAL_NAMES,
   UNLOCKED_GLOBAL_BINDING_ALLOWLIST,
+  VALUE_FREEZE_EXEMPT_GLOBALS,
 } from "./harden-intrinsics.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -2826,6 +2827,17 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
       'UNLOCKED_GLOBAL_BINDING_ALLOWLIST in scripts/harden-intrinsics.mjs must equal ["process"] exactly',
     );
   }
+  const expectedExemptGlobals = ["process", "console", "globalThis", "global"];
+  if (
+    !Array.isArray(VALUE_FREEZE_EXEMPT_GLOBALS) ||
+    !Object.isFrozen(VALUE_FREEZE_EXEMPT_GLOBALS) ||
+    VALUE_FREEZE_EXEMPT_GLOBALS.length !== expectedExemptGlobals.length ||
+    expectedExemptGlobals.some((name, index) => VALUE_FREEZE_EXEMPT_GLOBALS[index] !== name)
+  ) {
+    problems.push(
+      'VALUE_FREEZE_EXEMPT_GLOBALS in scripts/harden-intrinsics.mjs must be frozen and equal ["process", "console", "globalThis", "global"]',
+    );
+  }
   const lockedGlobalCoverage = new Set([
     ...EXPLICIT_INTRINSIC_NAMES,
     ...LOCKED_HOST_GLOBAL_NAMES,
@@ -2882,6 +2894,8 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
     let locksGlobalDescriptors = false;
     let lockHelperUsesOwnPropNames = false;
     let inspectUsesOwnPropNames = false;
+    let hardenIntrinsicsUsesReflectOwnKeys = false;
+    let inspectUsesReflectOwnKeys = false;
     let hardenIntrinsicsCallsLockHelper = false;
     let hardenZodCallsLockHelper = false;
     try {
@@ -2889,6 +2903,26 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
         readFileSync(hardenIntrinsicsPath, "utf8"),
         { sourceType: "module" },
       );
+      const usesReflectOwnKeysGlobalThis = (fnNode) => {
+        let found = false;
+        walkAstNodes(fnNode, (node) => {
+          if (
+            node.type === "CallExpression" &&
+            node.callee?.type === "MemberExpression" &&
+            !node.callee.computed &&
+            node.callee.object?.type === "Identifier" &&
+            node.callee.object.name === "Reflect" &&
+            node.callee.property?.type === "Identifier" &&
+            node.callee.property.name === "ownKeys" &&
+            node.arguments.length >= 1 &&
+            node.arguments[0]?.type === "Identifier" &&
+            node.arguments[0].name === "globalThis"
+          ) {
+            found = true;
+          }
+        });
+        return found;
+      };
       const usesOwnPropNamesGlobalThis = (fnNode) => {
         let found = false;
         walkAstNodes(fnNode, (node) => {
@@ -2980,6 +3014,7 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
       }
       if (hardenIntrinsicsFn !== null) {
         hardenIntrinsicsCallsLockHelper = callsLockHelper(hardenIntrinsicsFn);
+        hardenIntrinsicsUsesReflectOwnKeys = usesReflectOwnKeysGlobalThis(hardenIntrinsicsFn);
         if (!locksGlobalDescriptors && definesLockedGlobalDescriptor(hardenIntrinsicsFn)) {
           locksGlobalDescriptors = true;
           lockHelperUsesOwnPropNames =
@@ -2992,11 +3027,14 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
       }
       if (inspectIntrinsicFn !== null) {
         inspectUsesOwnPropNames = usesOwnPropNamesGlobalThis(inspectIntrinsicFn);
+        inspectUsesReflectOwnKeys = usesReflectOwnKeysGlobalThis(inspectIntrinsicFn);
       }
     } catch {
       locksGlobalDescriptors = false;
       lockHelperUsesOwnPropNames = false;
       inspectUsesOwnPropNames = false;
+      hardenIntrinsicsUsesReflectOwnKeys = false;
+      inspectUsesReflectOwnKeys = false;
       hardenIntrinsicsCallsLockHelper = false;
       hardenZodCallsLockHelper = false;
     }
@@ -3013,6 +3051,11 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
     if (!inspectUsesOwnPropNames) {
       problems.push(
         "scripts/harden-intrinsics.mjs must iterate Object.getOwnPropertyNames(globalThis) in inspectIntrinsicFreezeStatus",
+      );
+    }
+    if (!hardenIntrinsicsUsesReflectOwnKeys || !inspectUsesReflectOwnKeys) {
+      problems.push(
+        "scripts/harden-intrinsics.mjs must enumerate Reflect.ownKeys(globalThis) for provenance-based native intrinsic verification in hardenIntrinsics and inspectIntrinsicFreezeStatus",
       );
     }
   }

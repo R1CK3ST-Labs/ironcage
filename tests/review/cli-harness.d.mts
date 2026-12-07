@@ -155,6 +155,8 @@ export function probeEffectAndZodFullHardeningBehavioral(): CliResult;
 
 export function probeLegacyObjectAccessorsRemoved(): CliResult;
 
+export function probeNativeGlobalProvenanceHardening(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

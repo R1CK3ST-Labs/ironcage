@@ -37,6 +37,92 @@ const {
   SynchronizedRef,
 } = EffectPkg;
 
+const fnToString = Function.prototype.toString;
+const NATIVE_CODE_RE = /\{\s*\[native code\]\s*\}\s*$/;
+
+export const VALUE_FREEZE_EXEMPT_GLOBALS = Object.freeze([
+  "process",
+  "console",
+  "globalThis",
+  "global",
+]);
+
+const VALUE_FREEZE_EXEMPT_SET = new Set(VALUE_FREEZE_EXEMPT_GLOBALS);
+
+const isNativeFunction = (value) => {
+  if (typeof value !== "function") {
+    return false;
+  }
+  try {
+    return NATIVE_CODE_RE.test(fnToString.call(value));
+  } catch {
+    return false;
+  }
+};
+
+const isNativePlatformObject = (value) => {
+  if (value === null || typeof value !== "object" || value === globalThis) {
+    return false;
+  }
+  try {
+    const ctor = value.constructor;
+    if (typeof ctor === "function" && ctor !== Object && isNativeFunction(ctor)) {
+      return true;
+    }
+    const tag = value[Symbol.toStringTag];
+    if (typeof tag === "string" && tag.length > 0 && tag !== "Module") {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+};
+
+const globalKeyLabel = (key) => (typeof key === "symbol" ? String(key) : key);
+
+const collectProvenanceNativeGlobals = () => {
+  const entries = [];
+  for (const key of Reflect.ownKeys(globalThis)) {
+    if (typeof key === "string" && VALUE_FREEZE_EXEMPT_SET.has(key)) {
+      continue;
+    }
+    let value;
+    try {
+      value = globalThis[key];
+    } catch {
+      continue;
+    }
+    if (isNativeFunction(value)) {
+      entries.push({ key, label: globalKeyLabel(key), value, kind: "native-fn" });
+    } else if (isNativePlatformObject(value)) {
+      entries.push({ key, label: globalKeyLabel(key), value, kind: "native-obj" });
+    }
+  }
+  return entries;
+};
+
+const freezeProtoChainUpToBuiltins = (baseLabel, startObj, frozen, failed) => {
+  let cur = startObj;
+  let depth = 0;
+  while (
+    cur !== null &&
+    cur !== undefined &&
+    cur !== Object.prototype &&
+    cur !== Error.prototype &&
+    cur !== Function.prototype
+  ) {
+    freezeIfPresent(
+      depth === 0 ? baseLabel : `${baseLabel}.proto#${String(depth)}`,
+      cur,
+      frozen,
+      failed,
+    );
+    cur = Object.getPrototypeOf(cur);
+    depth += 1;
+  }
+};
+
 export const OBJECT_PROTOTYPE_LEGACY_ACCESSORS = Object.freeze([
   "__defineGetter__",
   "__defineSetter__",
@@ -622,6 +708,41 @@ export const hardenIntrinsics = (options = {}) => {
     }
   }
 
+  const provenanceNativeGlobals = collectProvenanceNativeGlobals();
+  for (const entry of provenanceNativeGlobals) {
+    if (entry.kind !== "native-fn") {
+      continue;
+    }
+    const val = entry.value;
+    let isNativeErrorCtor = val === Error;
+    if (!isNativeErrorCtor) {
+      try {
+        isNativeErrorCtor =
+          "prototype" in val &&
+          val.prototype !== null &&
+          val.prototype !== undefined &&
+          val.prototype instanceof Error;
+      } catch {
+        isNativeErrorCtor = false;
+      }
+    }
+    if (isNativeErrorCtor && val.prototype !== null && val.prototype !== undefined) {
+      try {
+        tameErrorPrototype(
+          val.prototype,
+          `${entry.label}.prototype`,
+          ERROR_PROTOTYPE_TAMED_KEYS,
+          failed,
+        );
+      } catch (error) {
+        failed.push({
+          label: `${entry.label}.prototype`,
+          error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+        });
+      }
+    }
+  }
+
   for (const prop of OBJECT_PROTOTYPE_LEGACY_ACCESSORS) {
     try {
       delete Object.prototype[prop];
@@ -690,7 +811,80 @@ export const hardenIntrinsics = (options = {}) => {
     }
   }
 
+  for (const entry of provenanceNativeGlobals) {
+    const { label, value, kind } = entry;
+    freezeIfPresent(label, value, frozen, failed);
+    if (kind === "native-fn") {
+      if (
+        "prototype" in value &&
+        value.prototype !== null &&
+        value.prototype !== undefined &&
+        (typeof value.prototype === "object" || typeof value.prototype === "function")
+      ) {
+        freezeProtoChainUpToBuiltins(`${label}.prototype`, value.prototype, frozen, failed);
+      }
+    } else if (kind === "native-obj") {
+      const ctor = value.constructor;
+      if (typeof ctor === "function" && ctor !== Object && isNativeFunction(ctor)) {
+        freezeIfPresent(`${label}.constructor`, ctor, frozen, failed);
+        if (
+          "prototype" in ctor &&
+          ctor.prototype !== null &&
+          ctor.prototype !== undefined &&
+          (typeof ctor.prototype === "object" || typeof ctor.prototype === "function")
+        ) {
+          freezeProtoChainUpToBuiltins(
+            `${label}.constructor.prototype`,
+            ctor.prototype,
+            frozen,
+            failed,
+          );
+        }
+      }
+      freezeProtoChainUpToBuiltins(
+        `${label}.prototype`,
+        Object.getPrototypeOf(value),
+        frozen,
+        failed,
+      );
+    }
+  }
+
   lockGlobalThisBindings(frozen, failed);
+
+  for (const key of Reflect.ownKeys(globalThis)) {
+    if (typeof key === "string" && VALUE_FREEZE_EXEMPT_SET.has(key)) {
+      continue;
+    }
+    let value;
+    try {
+      value = globalThis[key];
+    } catch {
+      continue;
+    }
+    if (!isNativeFunction(value)) {
+      continue;
+    }
+    const label = globalKeyLabel(key);
+    if (!Object.isFrozen(value)) {
+      failed.push({
+        label,
+        error: "Post-hardening native intrinsic constructor is not frozen",
+      });
+    }
+    if (
+      "prototype" in value &&
+      value.prototype !== null &&
+      value.prototype !== undefined &&
+      (typeof value.prototype === "object" || typeof value.prototype === "function") &&
+      !Object.isFrozen(value.prototype)
+    ) {
+      failed.push({
+        label: `${label}.prototype`,
+        error: "Post-hardening native intrinsic prototype is not frozen",
+      });
+    }
+  }
 
   for (const entry of extraTargets) {
     if (Array.isArray(entry) && entry.length >= 2) {
@@ -722,6 +916,33 @@ export const inspectIntrinsicFreezeStatus = () => {
     frozenStatus[name] = Object.isFrozen(value);
     if (typeof value === "function" && "prototype" in value) {
       const protoLabel = `${name}.prototype`;
+      if (!SKIPPED_PROTOTYPES.includes(protoLabel)) {
+        frozenStatus[protoLabel] = Object.isFrozen(value.prototype);
+      }
+    }
+  }
+  for (const key of Reflect.ownKeys(globalThis)) {
+    if (typeof key === "string" && VALUE_FREEZE_EXEMPT_SET.has(key)) {
+      continue;
+    }
+    let value;
+    try {
+      value = globalThis[key];
+    } catch {
+      continue;
+    }
+    if (!isNativeFunction(value)) {
+      continue;
+    }
+    const label = globalKeyLabel(key);
+    frozenStatus[label] = Object.isFrozen(value);
+    if (
+      "prototype" in value &&
+      value.prototype !== null &&
+      value.prototype !== undefined &&
+      (typeof value.prototype === "object" || typeof value.prototype === "function")
+    ) {
+      const protoLabel = `${label}.prototype`;
       if (!SKIPPED_PROTOTYPES.includes(protoLabel)) {
         frozenStatus[protoLabel] = Object.isFrozen(value.prototype);
       }

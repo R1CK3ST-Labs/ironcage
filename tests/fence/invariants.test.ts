@@ -67,6 +67,7 @@ import {
   probeLegacyObjectAccessorsRemoved,
   probeLockPrepareStackTraceOption,
   probeNativeErrorSubclassesHardened,
+  probeNativeGlobalProvenanceHardening,
   probeNonEntryHostImportIroncageBin,
   probePackedHardenExport,
   probeRegExpCompileAndZodRegistryHardened,
@@ -2835,5 +2836,64 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.statusFlag).toBe(true);
     expect(parsed.failedCount).toBe(0);
     expect(parsed.exportedList).toEqual([...legacyNames]);
+  }, 60_000);
+
+  it("discovers and freezes native global intrinsics and native Error subclasses by provenance while preserving consumer globals (R12-3)", () => {
+    const res = probeNativeGlobalProvenanceHardening();
+    expect(res.status, res.stderr).toBe(0);
+    const AttemptSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+    });
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        exemptGlobals: z.array(z.string()),
+        exemptGlobalsFrozen: z.boolean(),
+        nativeCtorCount: z.number(),
+        unfrozenNativeCtors: z.array(z.string()),
+        unfrozenNativeProtos: z.array(z.string()),
+        suppressedProtoFrozen: z.boolean(),
+        suppressedWriteName: AttemptSchema,
+        suppressedProtoNameAfter: z.string(),
+        subInstanceThrew: z.boolean(),
+        subInstanceName: z.string().nullable(),
+        subInstanceOwnName: z.boolean(),
+        disposableProtoFrozen: z.boolean(),
+        disposableWriteUse: AttemptSchema,
+        disposableUseResult: z.string(),
+        statusSuppressedProto: z.boolean(),
+        statusDisposableProto: z.boolean(),
+        appStateFrozen: z.boolean(),
+        appStateCountAfter: z.number(),
+        consumerWidgetFrozen: z.boolean(),
+        consumerWidgetProtoFrozen: z.boolean(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.suppressedWriteName).toEqual({ threw: true, errorName: "TypeError" });
+    expect(parsed.suppressedProtoNameAfter).toBe("SuppressedError");
+    expect(parsed.subInstanceThrew).toBe(false);
+    expect(parsed.subInstanceName).toBe("sub");
+    expect(parsed.subInstanceOwnName).toBe(true);
+    expect(parsed.disposableWriteUse).toEqual({ threw: true, errorName: "TypeError" });
+    expect(parsed.disposableUseResult).toBe("real");
+
+    expect(parsed.failedCount).toBe(0);
+    expect(parsed.exemptGlobals).toEqual(["process", "console", "globalThis", "global"]);
+    expect(parsed.exemptGlobalsFrozen).toBe(true);
+    expect(parsed.nativeCtorCount).toBeGreaterThanOrEqual(40);
+    expect(parsed.unfrozenNativeCtors).toEqual([]);
+    expect(parsed.unfrozenNativeProtos).toEqual([]);
+    expect(parsed.suppressedProtoFrozen).toBe(true);
+    expect(parsed.disposableProtoFrozen).toBe(true);
+    expect(parsed.statusSuppressedProto).toBe(true);
+    expect(parsed.statusDisposableProto).toBe(true);
+
+    // R11-8 preserved: consumer plain globals and non-native user classes remain unfrozen
+    expect(parsed.appStateFrozen).toBe(false);
+    expect(parsed.appStateCountAfter).toBe(7);
+    expect(parsed.consumerWidgetFrozen).toBe(false);
+    expect(parsed.consumerWidgetProtoFrozen).toBe(false);
   }, 60_000);
 });

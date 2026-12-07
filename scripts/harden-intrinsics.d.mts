@@ -1,3 +1,4 @@
+export const VALUE_FREEZE_EXEMPT_GLOBALS: readonly string[];
 export const OBJECT_PROTOTYPE_LEGACY_ACCESSORS: readonly string[];
 export const REGEXP_LEGACY_STATICS: readonly string[];
 export const EXPLICIT_INTRINSIC_NAMES: readonly string[];
