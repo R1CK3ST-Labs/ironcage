@@ -54,6 +54,7 @@ import {
   probeConsumerGlobalStaysMutableAfterHardenRuntime,
   probeEffectAndZodFullHardeningBehavioral,
   probeEffectAndZodInstancePrototypesHardened,
+  probeEffectConstructorsFrozen,
   probeErrorStackTraceLimitHardening,
   probeGlobalUrlRebindBlocked,
   probeHardenFailFastBeforeFreezeOnMissingCodegen,
@@ -3346,5 +3347,53 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(hardened.zodUniqueLabelCount).toBe(hardened.zodTargetCount);
     expect(hardened.allZodStatusTrue).toBe(true);
     expect(hardened.hasZodErrorSuper).toBe(true);
+  }, 60_000);
+
+  it("freezes Effect error-subclass and module constructors while preserving Context.Reference mutability and consumer Data.TaggedError subclasses (R13-4)", () => {
+    const res = probeEffectConstructorsFrozen();
+    expect(res.status, res.stderr).toBe(0);
+    const AttemptSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+    });
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        evilUnknownWrite: AttemptSchema,
+        evilSchemaWrite: AttemptSchema,
+        evilTaggedClassWrite: AttemptSchema,
+        frozenCtors: z.record(z.string(), z.boolean()),
+        preRendered: z.string(),
+        postRendered: z.string(),
+        consumerTag: z.string(),
+        consumerName: z.string(),
+        refTargetCount: z.number(),
+        consoleRefFrozen: z.boolean(),
+        loggersRefFrozen: z.boolean(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.evilUnknownWrite).toEqual({ threw: true, errorName: "TypeError" });
+    expect(parsed.evilSchemaWrite).toEqual({ threw: true, errorName: "TypeError" });
+    expect(parsed.evilTaggedClassWrite).toEqual({ threw: true, errorName: "TypeError" });
+    for (const ctorName of [
+      "Cause.UnknownError",
+      "Cause.NoSuchElementError",
+      "Cause.TimeoutError",
+      "Schema.SchemaError",
+      "PlatformError.BadArgument",
+      "Data.Class",
+      "Data.TaggedClass",
+    ]) {
+      expect(parsed.frozenCtors[ctorName], `${ctorName} frozen`).toBe(true);
+    }
+    expect(parsed.preRendered).toContain("UnknownError");
+    expect(parsed.postRendered).toContain("UnknownError");
+    expect(parsed.consumerTag).toBe("ConsumerTaggedErr");
+    expect(parsed.consumerName).toBe("ConsumerTaggedErr");
+    expect(parsed.refTargetCount).toBe(0);
+    expect(parsed.consoleRefFrozen).toBe(false);
+    expect(parsed.loggersRefFrozen).toBe(false);
+    expect(parsed.failedCount).toBe(0);
   }, 60_000);
 });

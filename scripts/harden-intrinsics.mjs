@@ -1731,7 +1731,9 @@ export const collectEffectHardeningTargets = () => {
     while (cur !== null && !NATIVE_BUILTIN_STOP_PROTOTYPES.has(cur)) {
       const superLabel = depth === 0 ? `${prefix}.super` : `${prefix}.super#${String(depth)}`;
       if (typeof cur === "function") {
-        addTarget(superLabel, cur, "value");
+        if (!isNativeFunction(cur) && !Context.isReference(cur)) {
+          addTarget(superLabel, cur, "value");
+        }
       } else if (typeof cur === "object") {
         addTarget(superLabel, cur, "tamed-proto");
       }
@@ -2061,6 +2063,8 @@ export const collectEffectHardeningTargets = () => {
   }
 
   for (const [label, singleton] of [
+    ["Data.TaggedClass", Data.TaggedClass],
+    ["Data.TaggedError", Data.TaggedError],
     ["Effectable.Prototype", Effectable.Prototype],
     ["Effectable.Mixin", Effectable.Mixin],
     ["Layer.empty", Layer.empty],
@@ -2114,6 +2118,28 @@ export const collectEffectHardeningTargets = () => {
     ) {
       addTarget(`${label}.prototype`, proto, "tamed-proto");
       addParentProtoChain(`${label}.prototype`, proto);
+      if (!Context.isReference(fn)) {
+        addTarget(label, fn, "value");
+        let superCtor = Object.getPrototypeOf(fn);
+        let superDepth = 0;
+        while (
+          typeof superCtor === "function" &&
+          !NATIVE_BUILTIN_STOP_PROTOTYPES.has(superCtor) &&
+          superCtor !== Function.prototype &&
+          !isNativeFunction(superCtor) &&
+          !Context.isReference(superCtor)
+        ) {
+          addTarget(
+            superDepth === 0
+              ? `${label}.ctorSuper`
+              : `${label}.ctorSuper#${String(superDepth)}`,
+            superCtor,
+            "value",
+          );
+          superCtor = Object.getPrototypeOf(superCtor);
+          superDepth += 1;
+        }
+      }
     }
   };
 

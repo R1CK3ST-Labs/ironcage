@@ -3365,3 +3365,68 @@ export const probeUniqueInventoryLabels = () => {
     hardened: runSub(hardenedScript),
   };
 };
+
+export const probeEffectConstructorsFrozen = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const script = [
+    'import { Cause, Console, Context, Data, Logger, PlatformError, Schema } from "effect";',
+    `import { collectEffectHardeningTargets, hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    "const attempt = (fn) => {",
+    "  try { fn(); return { threw: false, errorName: null }; }",
+    '  catch (e) { return { threw: true, errorName: e instanceof Error ? e.name : typeof e }; }',
+    "};",
+    'const preInstance = new Cause.UnknownError("pre");',
+    "const report = hardenRuntime();",
+    "const evilUnknownWrite = attempt(() => { Cause.UnknownError.evilStatic = 1; });",
+    "const evilSchemaWrite = attempt(() => { Schema.SchemaError.evilStatic = 1; });",
+    "const evilTaggedClassWrite = attempt(() => { Data.TaggedClass.evilStatic = 1; });",
+    "const frozenCtors = {",
+    '  "Cause.UnknownError": Object.isFrozen(Cause.UnknownError),',
+    '  "Cause.NoSuchElementError": Object.isFrozen(Cause.NoSuchElementError),',
+    '  "Cause.TimeoutError": Object.isFrozen(Cause.TimeoutError),',
+    '  "Schema.SchemaError": Object.isFrozen(Schema.SchemaError),',
+    '  "PlatformError.BadArgument": Object.isFrozen(PlatformError.BadArgument),',
+    '  "Data.Class": Object.isFrozen(Data.Class),',
+    '  "Data.TaggedClass": Object.isFrozen(Data.TaggedClass),',
+    "};",
+    "const preRendered = String(preInstance);",
+    'const postInstance = new Cause.UnknownError("post");',
+    "const postRendered = String(postInstance);",
+    'class ConsumerTaggedErr extends Data.TaggedError("ConsumerTaggedErr") {}',
+    "const consumerInst = new ConsumerTaggedErr({});",
+    "const refTargets = collectEffectHardeningTargets().filter((t) => Context.isReference(t.target));",
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedCount: report.failed.length,",
+    "    evilUnknownWrite,",
+    "    evilSchemaWrite,",
+    "    evilTaggedClassWrite,",
+    "    frozenCtors,",
+    "    preRendered,",
+    "    postRendered,",
+    "    consumerTag: consumerInst._tag,",
+    "    consumerName: consumerInst.name,",
+    "    refTargetCount: refTargets.length,",
+    "    consoleRefFrozen: Object.isFrozen(Console.Console),",
+    "    loggersRefFrozen: Object.isFrozen(Logger.CurrentLoggers),",
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};

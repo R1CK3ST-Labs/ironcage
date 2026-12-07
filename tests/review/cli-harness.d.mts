@@ -185,6 +185,8 @@ export function probeUniqueInventoryLabels(): {
   readonly hardened: CliResult;
 };
 
+export function probeEffectConstructorsFrozen(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{
