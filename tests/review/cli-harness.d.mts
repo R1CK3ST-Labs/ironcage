@@ -175,6 +175,11 @@ export function probePreHardenEffectErrorProtoPoisoning(): CliResult;
 
 export function probeZodDescribeAndMetaPostHardeningError(): CliResult;
 
+export function probeStructuralEffectHardeningAndDiscovery(): {
+  readonly main: CliResult;
+  readonly omitResults: Readonly<Record<string, CliResult>>;
+};
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

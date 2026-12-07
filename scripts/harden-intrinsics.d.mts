@@ -39,7 +39,15 @@ export interface HardenOptions {
    */
   readonly unlockedGlobals?: readonly string[];
   readonly extraTargets?: ReadonlyArray<readonly [string, unknown]>;
+  /**
+   * Verification-only Effect prototypes checked after hardening by
+   * {@link inspectEffectFreezeStatus} (not frozen by {@link hardenRuntime}).
+   */
   readonly extraEffectTargets?: ReadonlyArray<readonly [string, unknown]>;
+  /**
+   * Verification-only Zod targets checked after hardening by
+   * {@link inspectZodFreezeStatus} (not frozen by {@link hardenRuntime}).
+   */
   readonly extraZodTargets?: ReadonlyArray<readonly [string, unknown]>;
 }
 
@@ -85,6 +93,11 @@ export function hardenEffectPrimitives(): SubHardenReport;
 export function inspectEffectFreezeStatus(
   extraTargets?: ReadonlyArray<readonly [string, unknown]>,
 ): Readonly<Record<string, boolean>>;
+
+export function findUnhardenedReachableEffectPrototypes(): readonly {
+  readonly label: string;
+  readonly error: string;
+}[];
 
 export interface ZodHardeningTarget {
   readonly label: string;

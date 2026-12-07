@@ -76,6 +76,7 @@ import {
   probeRegExpCompileAndZodRegistryHardened,
   probeRegExpLegacyStaticsRemoved,
   probeSrcUsageEffectAndZodConformance,
+  probeStructuralEffectHardeningAndDiscovery,
   probeSymbolGlobalThisBindingsLocked,
   probeUnlockedGlobalsAndSnapshotSemantics,
   probeZodDescribeAndMetaPostHardeningError,
@@ -3190,5 +3191,115 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.metaAttempt.errorName).toBe("TypeError");
     expect(parsed.metaAttempt.message).toContain(expectedCopy);
     expect(parsed.failedCount).toBe(0);
+  }, 60_000);
+
+  it("hardens non-Exit Effect combinator prototypes, detects omitted targets via independent discovery completeness check, and formats post-hardening errors as check failed (R13-1, I-3)", () => {
+    const res = probeStructuralEffectHardeningAndDiscovery();
+    expect(res.main.status, res.main.stderr).toBe(0);
+    const AttemptSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        exitProtoFrozen: z.boolean(),
+        withFiberSucceedProtoFrozen: z.boolean(),
+        yieldNowWithProtoFrozen: z.boolean(),
+        exitWrite: AttemptSchema,
+        withFiberSucceedWrite: AttemptSchema,
+        exitFailOutcome: z.string(),
+        withFiberSucceedOutcome: z.string(),
+        setInterruptibleFrozen: z.boolean(),
+        setInterruptibleWrite: AttemptSchema,
+        moduleChecks: z.record(
+          z.string(),
+          z.object({
+            frozen: z.boolean(),
+            write: AttemptSchema,
+          }),
+        ),
+        hasDiscoveryFn: z.boolean(),
+        discoveryFailureCount: z.number(),
+        gateDecision: z.unknown(),
+        i3EffectCheck: AttemptSchema,
+        i3ZodCheck: AttemptSchema,
+      })
+      .parse(JSON.parse(res.main.stdout.trim()));
+
+    // (a) Behavioural Effect.exit / Effect.withFiberSucceed evaluate hijack blocked + SetInterruptible frozen
+    expect(parsed.exitFailOutcome).toBe("Failure:DENY");
+    expect(parsed.withFiberSucceedOutcome).toBe("SAFE");
+    expect(parsed.exitProtoFrozen).toBe(true);
+    expect(parsed.withFiberSucceedProtoFrozen).toBe(true);
+    expect(parsed.yieldNowWithProtoFrozen).toBe(true);
+    expect(parsed.exitWrite.threw).toBe(true);
+    expect(parsed.exitWrite.errorName).toBe("TypeError");
+    expect(parsed.withFiberSucceedWrite.threw).toBe(true);
+    expect(parsed.withFiberSucceedWrite.errorName).toBe("TypeError");
+    expect(parsed.setInterruptibleFrozen).toBe(true);
+    expect(parsed.setInterruptibleWrite.threw).toBe(true);
+    expect(parsed.setInterruptibleWrite.errorName).toBe("TypeError");
+
+    // (b) Newly seeded Effect module prototypes frozen and independent discovery returns 0 failures
+    for (const [name, check] of Object.entries(parsed.moduleChecks)) {
+      expect(check.frozen, `${name} frozen`).toBe(true);
+      expect(check.write.threw, `${name} write threw`).toBe(true);
+      expect(check.write.errorName, `${name} write errorName`).toBe("TypeError");
+    }
+    expect(parsed.hasDiscoveryFn).toBe(true);
+    expect(parsed.discoveryFailureCount).toBe(0);
+    expect(parsed.failedCount).toBe(0);
+
+    // (c) Independent discovery detects every single omitted target among the 8 required families
+    const OmitSchema = z.object({
+      omitKey: z.string(),
+      hasFn: z.boolean(),
+      omittedIsFrozen: z.boolean(),
+      foundCount: z.number(),
+      foundLabels: z.array(z.string()),
+      firstError: z.string().nullable(),
+    });
+    for (const omitKey of [
+      "Exit",
+      "WithFiberSucceed",
+      "Config",
+      "Metric",
+      "DateTime",
+      "Semaphore",
+      "Latch",
+      "Effectable",
+    ]) {
+      const subRes = res.omitResults[omitKey];
+      expect(subRes?.status, `omit ${omitKey} stderr: ${subRes?.stderr ?? ""}`).toBe(0);
+      const omitParsed = OmitSchema.parse(JSON.parse((subRes?.stdout ?? "").trim()));
+      expect(omitParsed.hasFn, `omit ${omitKey} hasFn`).toBe(true);
+      expect(omitParsed.omittedIsFrozen, `omit ${omitKey} omittedIsFrozen`).toBe(false);
+      expect(omitParsed.foundCount, `omit ${omitKey} detected`).toBeGreaterThanOrEqual(1);
+      expect(omitParsed.firstError, `omit ${omitKey} error copy`).toContain(
+        "Post-hardening Effect discovery completeness check",
+      );
+    }
+
+    // (d) runFailClosedGate still escalates config-error
+    expect(parsed.gateDecision).toEqual({
+      verdict: "escalate",
+      reason: "config-error",
+      value: null,
+      confidence: null,
+    });
+
+    // (I-3) Post-hardening check failures format as "ironcage/harden check failed (...)"
+    expect(parsed.i3EffectCheck.threw).toBe(true);
+    expect(parsed.i3EffectCheck.message).toMatch(
+      /^ironcage\/harden check failed \(test\.I3EffectDouble\.prototype\): Post-hardening /,
+    );
+    expect(parsed.i3EffectCheck.message).not.toContain("failed to freeze");
+    expect(parsed.i3ZodCheck.threw).toBe(true);
+    expect(parsed.i3ZodCheck.message).toMatch(
+      /^ironcage\/harden check failed \(test\.I3ZodDouble\.prototype\): Post-hardening /,
+    );
+    expect(parsed.i3ZodCheck.message).not.toContain("failed to freeze");
   }, 60_000);
 });
