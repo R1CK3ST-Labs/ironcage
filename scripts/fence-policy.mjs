@@ -1,4 +1,5 @@
 import path from "node:path";
+import ts from "typescript";
 import {
   ALLOWED_SRC_EFFECT_IMPORTS,
   EXPLICIT_INTRINSIC_NAMES,
@@ -1625,9 +1626,12 @@ export const fencePlugin = deepFreeze({
         const protectedSymbols = new Set();
         const varLinks = [];
         const callLinks = [];
+        const externalCallSites = [];
         const callbackLinks = [];
         const localFunctionMap = new Map();
         const localFunctionReturns = new Map();
+        const fnAliasExprMap = new Map();
+        const externalMutationCache = new Map();
         const withResolversHolders = new Set();
         const withResolversResolveMap = new Map();
         const mutationSites = [];
@@ -1665,6 +1669,933 @@ export const fencePlugin = deepFreeze({
           }
           const tsNode = services.esTreeNodeToTSNodeMap.get(node);
           return tsNode !== undefined ? checker.getTypeAtLocation(tsNode) : undefined;
+        };
+
+        const unwrapAliasSymbol = (sym) => {
+          let cur = sym;
+          const seen = new Set();
+          while (
+            cur !== undefined &&
+            checker !== null &&
+            (cur.flags & TS_SYMBOL_FLAGS.Alias) !== 0 &&
+            !seen.has(cur)
+          ) {
+            seen.add(cur);
+            cur = checker.getAliasedSymbol(cur);
+          }
+          return cur;
+        };
+
+        const getCalleeTsSymbol = (expr) => {
+          if (expr === null || expr === undefined) {
+            return undefined;
+          }
+          const direct = getTsSymbol(expr);
+          if (direct !== undefined) {
+            return direct;
+          }
+          if (expr.type === "MemberExpression") {
+            return getTsSymbol(expr.property);
+          }
+          return undefined;
+        };
+
+        const extractCallTargetAndArgs = (callNode) => {
+          const callee = unwrapExpr(callNode.callee);
+          if (callee === null || callee === undefined) {
+            return null;
+          }
+          if (callee.type === "MemberExpression") {
+            const methodName =
+              !callee.computed && callee.property.type === "Identifier"
+                ? callee.property.name
+                : staticStringOf(callee.property);
+            if (methodName === "call") {
+              const target = unwrapExpr(callee.object);
+              if (target !== null && target !== undefined) {
+                return { target, args: (callNode.arguments ?? []).slice(1) };
+              }
+            }
+            if (methodName === "apply") {
+              const target = unwrapExpr(callee.object);
+              const argList = callNode.arguments?.[1];
+              if (target !== null && target !== undefined) {
+                if (argList === undefined) {
+                  return { target, args: [] };
+                }
+                const unwrappedList = unwrapExpr(argList);
+                if (unwrappedList?.type === "ArrayExpression") {
+                  return {
+                    target,
+                    args: unwrappedList.elements.filter(
+                      (elem) => elem !== null && elem !== undefined,
+                    ),
+                  };
+                }
+                return {
+                  target,
+                  args: [{ type: "SpreadElement", argument: argList }],
+                };
+              }
+            }
+          }
+          return { target: callee, args: callNode.arguments ?? [] };
+        };
+
+        const unwrapTsExpr = (node) => {
+          let cur = node;
+          while (cur !== undefined && cur !== null) {
+            if (
+              ts.isParenthesizedExpression(cur) ||
+              ts.isAsExpression(cur) ||
+              ts.isTypeAssertionExpression(cur) ||
+              ts.isNonNullExpression(cur) ||
+              ts.isSatisfiesExpression(cur)
+            ) {
+              cur = cur.expression;
+              continue;
+            }
+            break;
+          }
+          return cur;
+        };
+
+        const tsStaticStringOf = (node) => {
+          const unwrapped = unwrapTsExpr(node);
+          if (unwrapped === undefined || unwrapped === null) {
+            return null;
+          }
+          if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
+            return unwrapped.text;
+          }
+          return null;
+        };
+
+        const tsPropNameOf = (node) => {
+          if (ts.isPropertyAccessExpression(node)) {
+            return node.name.text;
+          }
+          if (ts.isElementAccessExpression(node)) {
+            return tsStaticStringOf(node.argumentExpression);
+          }
+          return null;
+        };
+
+        const getTsNodeSymbol = (node) => {
+          if (checker === null || node === undefined || node === null) {
+            return undefined;
+          }
+          const direct = checker.getSymbolAtLocation(node);
+          if (direct !== undefined) {
+            return direct;
+          }
+          if (ts.isPropertyAccessExpression(node)) {
+            return checker.getSymbolAtLocation(node.name);
+          }
+          if (ts.isElementAccessExpression(node)) {
+            return checker.getSymbolAtLocation(node.argumentExpression);
+          }
+          return undefined;
+        };
+
+        const extractTsFunctionsFromSymbol = (sym, allowSameFile, visitedSyms = new Set()) => {
+          const out = [];
+          if (sym === undefined || checker === null || visitedSyms.has(sym)) {
+            return out;
+          }
+          visitedSyms.add(sym);
+          const aliasExpr = fnAliasExprMap.get(sym);
+          if (aliasExpr !== undefined) {
+            const aliasSym = getCalleeTsSymbol(unwrapExpr(aliasExpr));
+            if (aliasSym !== undefined) {
+              out.push(...extractTsFunctionsFromSymbol(aliasSym, allowSameFile, visitedSyms));
+            }
+          }
+          const resolved = unwrapAliasSymbol(sym);
+          if (resolved === undefined) {
+            return out;
+          }
+          if (resolved !== sym) {
+            visitedSyms.add(resolved);
+          }
+          const decls =
+            resolved.declarations ??
+            (resolved.valueDeclaration !== undefined ? [resolved.valueDeclaration] : []);
+          for (const decl of decls) {
+            const sf = decl?.getSourceFile?.();
+            if (sf === undefined || sf.isDeclarationFile) {
+              continue;
+            }
+            const fileNorm = normalizeFsPath(sf.fileName).replaceAll("\\", "/");
+            if (/(?:^|\/)node_modules\//i.test(fileNorm)) {
+              continue;
+            }
+            if (!allowSameFile && fileNorm === currentFileNorm) {
+              continue;
+            }
+            if (
+              (ts.isFunctionDeclaration(decl) ||
+                ts.isMethodDeclaration(decl) ||
+                ts.isFunctionExpression(decl) ||
+                ts.isArrowFunction(decl)) &&
+              decl.body !== undefined
+            ) {
+              out.push(decl);
+              continue;
+            }
+            if (
+              (ts.isVariableDeclaration(decl) ||
+                ts.isPropertyAssignment(decl) ||
+                ts.isPropertyDeclaration(decl)) &&
+              decl.initializer !== undefined
+            ) {
+              const init = unwrapTsExpr(decl.initializer);
+              if (
+                init !== undefined &&
+                (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) &&
+                init.body !== undefined
+              ) {
+                out.push(init);
+              } else if (init !== undefined) {
+                const initSym = getTsNodeSymbol(init);
+                if (initSym !== undefined) {
+                  out.push(...extractTsFunctionsFromSymbol(initSym, allowSameFile, visitedSyms));
+                }
+              }
+              continue;
+            }
+            if (ts.isShorthandPropertyAssignment(decl)) {
+              const valueSym = checker.getShorthandAssignmentValueSymbol(decl);
+              if (valueSym !== undefined) {
+                out.push(...extractTsFunctionsFromSymbol(valueSym, allowSameFile, visitedSyms));
+              }
+            }
+          }
+          return out;
+        };
+
+        const collectTsBindingSyms = (nameNode, out) => {
+          if (nameNode === undefined || nameNode === null) {
+            return;
+          }
+          if (ts.isIdentifier(nameNode)) {
+            const sym = getTsNodeSymbol(nameNode);
+            if (sym !== undefined) {
+              out.push(sym);
+            }
+            return;
+          }
+          if (ts.isObjectBindingPattern(nameNode) || ts.isArrayBindingPattern(nameNode)) {
+            for (const elem of nameNode.elements) {
+              if (ts.isBindingElement(elem)) {
+                collectTsBindingSyms(elem.name, out);
+              }
+            }
+          }
+        };
+
+        const collectTsFnParamSpecs = (fnNode) => {
+          const specs = [];
+          for (const param of fnNode.parameters ?? []) {
+            const syms = [];
+            collectTsBindingSyms(param.name, syms);
+            specs.push({ syms, isRest: param.dotDotDotToken !== undefined });
+          }
+          return specs;
+        };
+
+        const collectTsFunctionReturns = (fnNode) => {
+          const returns = [];
+          if (fnNode?.body === undefined) {
+            return returns;
+          }
+          if (!ts.isBlock(fnNode.body)) {
+            returns.push(fnNode.body);
+            return returns;
+          }
+          const walkRet = (node) => {
+            if (
+              node !== fnNode &&
+              (ts.isFunctionDeclaration(node) ||
+                ts.isFunctionExpression(node) ||
+                ts.isArrowFunction(node) ||
+                ts.isMethodDeclaration(node))
+            ) {
+              return;
+            }
+            if (ts.isReturnStatement(node) && node.expression !== undefined) {
+              returns.push(node.expression);
+              return;
+            }
+            if (ts.isYieldExpression(node) && node.expression !== undefined) {
+              returns.push(node.expression);
+            }
+            ts.forEachChild(node, walkRet);
+          };
+          ts.forEachChild(fnNode.body, walkRet);
+          return returns;
+        };
+
+        const collectTsLvalues = (rawNode, out) => {
+          const node = unwrapTsExpr(rawNode);
+          if (node === undefined || node === null) {
+            return;
+          }
+          if (
+            ts.isPropertyAccessExpression(node) ||
+            ts.isElementAccessExpression(node) ||
+            ts.isIdentifier(node)
+          ) {
+            out.push(node);
+            return;
+          }
+          if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+            collectTsLvalues(node.left, out);
+            return;
+          }
+          if (ts.isSpreadElement(node) || ts.isSpreadAssignment(node)) {
+            collectTsLvalues(node.expression, out);
+            return;
+          }
+          if (ts.isObjectLiteralExpression(node)) {
+            for (const prop of node.properties) {
+              if (ts.isPropertyAssignment(prop)) {
+                collectTsLvalues(prop.initializer, out);
+              } else if (ts.isShorthandPropertyAssignment(prop)) {
+                out.push(prop.name);
+              } else if (ts.isSpreadAssignment(prop)) {
+                collectTsLvalues(prop.expression, out);
+              }
+            }
+            return;
+          }
+          if (ts.isArrayLiteralExpression(node)) {
+            for (const elem of node.elements) {
+              collectTsLvalues(elem, out);
+            }
+          }
+        };
+
+        const tsFunctionMutatesArgs = (
+          tsFn,
+          taintedArgIndices,
+          spreadFromIndex,
+          depth = 0,
+          activeFns = new Set(),
+        ) => {
+          if (
+            checker === null ||
+            depth > 5 ||
+            activeFns.has(tsFn) ||
+            tsFn?.body === undefined
+          ) {
+            return false;
+          }
+          const cacheKey = `${[...taintedArgIndices].sort((a, b) => a - b).join(",")}|${String(spreadFromIndex)}`;
+          let fnCache = externalMutationCache.get(tsFn);
+          if (depth === 0 && fnCache !== undefined && fnCache.has(cacheKey)) {
+            return fnCache.get(cacheKey);
+          }
+
+          const taintedSyms = new Set();
+          const params = tsFn.parameters ?? [];
+          for (let idx = 0; idx < params.length; idx += 1) {
+            const param = params[idx];
+            const isRest = param.dotDotDotToken !== undefined;
+            const paramTainted =
+              taintedArgIndices.has(idx) ||
+              (spreadFromIndex !== null && idx >= spreadFromIndex) ||
+              (isRest &&
+                ([...taintedArgIndices].some((argIdx) => argIdx >= idx) ||
+                  spreadFromIndex !== null));
+            if (paramTainted) {
+              const syms = [];
+              collectTsBindingSyms(param.name, syms);
+              for (const sym of syms) {
+                taintedSyms.add(sym);
+              }
+            }
+          }
+          if (taintedSyms.size === 0) {
+            return false;
+          }
+
+          const nextActive = new Set(activeFns);
+          nextActive.add(tsFn);
+
+          const tsVarLinks = [];
+          const tsCallLinks = [];
+          const tsCallbackLinks = [];
+          const tsLocalFnMap = new Map();
+          const tsLocalFnReturns = new Map();
+          const tsMutationSites = [];
+          const tsSubCalls = [];
+          const tsObjLocals = new Set(["Object"]);
+          const tsReflectLocals = new Set(["Reflect"]);
+          const tsObjMutators = new Set();
+          const tsReflectMutators = new Set();
+
+          const registerTsLocalFn = (fnNode, symCandidate) => {
+            if (symCandidate === undefined) {
+              return;
+            }
+            tsLocalFnMap.set(symCandidate, collectTsFnParamSpecs(fnNode));
+            tsLocalFnReturns.set(symCandidate, collectTsFunctionReturns(fnNode));
+          };
+
+          const extractTsCallTargetAndArgs = (callNode) => {
+            const callee = unwrapTsExpr(callNode.expression);
+            if (callee === undefined || callee === null) {
+              return null;
+            }
+            if (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) {
+              const methodName = tsPropNameOf(callee);
+              if (methodName === "call") {
+                const target = unwrapTsExpr(callee.expression);
+                if (target !== undefined) {
+                  return { target, args: [...callNode.arguments].slice(1) };
+                }
+              }
+              if (methodName === "apply") {
+                const target = unwrapTsExpr(callee.expression);
+                const argList = callNode.arguments[1];
+                if (target !== undefined) {
+                  if (argList === undefined) {
+                    return { target, args: [] };
+                  }
+                  const unwrappedList = unwrapTsExpr(argList);
+                  if (unwrappedList !== undefined && ts.isArrayLiteralExpression(unwrappedList)) {
+                    return { target, args: [...unwrappedList.elements] };
+                  }
+                  return { target, args: [argList], forceSpreadAll: true };
+                }
+              }
+            }
+            return { target: callee, args: [...callNode.arguments] };
+          };
+
+          const walkTsBody = (node) => {
+            if (ts.isFunctionDeclaration(node) && node.name !== undefined && node !== tsFn) {
+              registerTsLocalFn(node, getTsNodeSymbol(node.name));
+            } else if (ts.isMethodDeclaration(node) && node !== tsFn) {
+              const sym = getTsNodeSymbol(node.name) ?? node.symbol;
+              registerTsLocalFn(node, sym);
+            } else if (
+              (ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node)) &&
+              node.initializer !== undefined
+            ) {
+              const init = unwrapTsExpr(node.initializer);
+              if (init !== undefined && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) {
+                const sym = getTsNodeSymbol(node.name) ?? node.symbol;
+                registerTsLocalFn(init, sym);
+              }
+            } else if (ts.isVariableDeclaration(node) && node.initializer !== undefined) {
+              const init = unwrapTsExpr(node.initializer);
+              if (init !== undefined && ts.isIdentifier(init) && ts.isIdentifier(node.name)) {
+                if (tsObjLocals.has(init.text)) {
+                  tsObjLocals.add(node.name.text);
+                }
+                if (tsReflectLocals.has(init.text)) {
+                  tsReflectLocals.add(node.name.text);
+                }
+              }
+              if (init !== undefined && ts.isIdentifier(init) && ts.isObjectBindingPattern(node.name)) {
+                const fromObj = tsObjLocals.has(init.text);
+                const fromReflect = tsReflectLocals.has(init.text);
+                for (const elem of node.name.elements) {
+                  if (!ts.isBindingElement(elem) || !ts.isIdentifier(elem.name)) {
+                    continue;
+                  }
+                  const propKey =
+                    elem.propertyName !== undefined
+                      ? ts.isIdentifier(elem.propertyName)
+                        ? elem.propertyName.text
+                        : ts.isComputedPropertyName(elem.propertyName)
+                          ? tsStaticStringOf(elem.propertyName.expression)
+                          : tsStaticStringOf(elem.propertyName)
+                      : elem.name.text;
+                  if (fromObj && propKey !== null && OBJECT_MUTATORS.has(propKey)) {
+                    tsObjMutators.add(elem.name.text);
+                  }
+                  if (fromReflect && propKey !== null && REFLECT_MUTATORS.has(propKey)) {
+                    tsReflectMutators.add(elem.name.text);
+                  }
+                }
+              }
+              if (
+                ts.isIdentifier(node.name) &&
+                init !== undefined &&
+                (ts.isArrowFunction(init) || ts.isFunctionExpression(init))
+              ) {
+                registerTsLocalFn(init, getTsNodeSymbol(node.name));
+              }
+              const syms = [];
+              collectTsBindingSyms(node.name, syms);
+              for (const sym of syms) {
+                tsVarLinks.push({ sym, expr: node.initializer });
+              }
+            } else if (
+              ts.isBinaryExpression(node) &&
+              node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+              node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+            ) {
+              const lhs = unwrapTsExpr(node.left);
+              if (lhs !== undefined) {
+                if (ts.isIdentifier(lhs)) {
+                  const sym = getTsNodeSymbol(lhs);
+                  if (sym !== undefined) {
+                    tsVarLinks.push({ sym, expr: node.right });
+                  }
+                } else if (ts.isPropertyAccessExpression(lhs) || ts.isElementAccessExpression(lhs)) {
+                  const lhsSym = getTsNodeSymbol(lhs);
+                  if (lhsSym !== undefined) {
+                    tsVarLinks.push({ sym: lhsSym, expr: node.right });
+                  }
+                  let cur = unwrapTsExpr(lhs.expression);
+                  while (cur !== undefined) {
+                    const curSym = getTsNodeSymbol(cur);
+                    if (curSym !== undefined) {
+                      tsVarLinks.push({ sym: curSym, expr: node.right });
+                    }
+                    if (!ts.isPropertyAccessExpression(cur) && !ts.isElementAccessExpression(cur)) {
+                      break;
+                    }
+                    cur = unwrapTsExpr(cur.expression);
+                  }
+                }
+              }
+              const lvalues = [];
+              collectTsLvalues(node.left, lvalues);
+              for (const lv of lvalues) {
+                if (ts.isPropertyAccessExpression(lv) || ts.isElementAccessExpression(lv)) {
+                  tsMutationSites.push(lv.expression);
+                }
+              }
+            } else if (
+              (ts.isPrefixUnaryExpression(node) &&
+                (node.operator === ts.SyntaxKind.PlusPlusToken ||
+                  node.operator === ts.SyntaxKind.MinusMinusToken)) ||
+              (ts.isPostfixUnaryExpression(node) &&
+                (node.operator === ts.SyntaxKind.PlusPlusToken ||
+                  node.operator === ts.SyntaxKind.MinusMinusToken))
+            ) {
+              const operand = unwrapTsExpr(node.operand);
+              if (
+                operand !== undefined &&
+                (ts.isPropertyAccessExpression(operand) || ts.isElementAccessExpression(operand))
+              ) {
+                tsMutationSites.push(operand.expression);
+              }
+            } else if (ts.isDeleteExpression(node)) {
+              const expr = unwrapTsExpr(node.expression);
+              if (
+                expr !== undefined &&
+                (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr))
+              ) {
+                tsMutationSites.push(expr.expression);
+              }
+            } else if (ts.isForOfStatement(node)) {
+              if (ts.isVariableDeclarationList(node.initializer)) {
+                for (const decl of node.initializer.declarations) {
+                  const syms = [];
+                  collectTsBindingSyms(decl.name, syms);
+                  for (const sym of syms) {
+                    tsVarLinks.push({ sym, expr: node.expression });
+                  }
+                }
+              } else {
+                const lvalues = [];
+                collectTsLvalues(node.initializer, lvalues);
+                for (const lv of lvalues) {
+                  if (ts.isPropertyAccessExpression(lv) || ts.isElementAccessExpression(lv)) {
+                    tsMutationSites.push(lv.expression);
+                  } else if (ts.isIdentifier(lv)) {
+                    const sym = getTsNodeSymbol(lv);
+                    if (sym !== undefined) {
+                      tsVarLinks.push({ sym, expr: node.expression });
+                    }
+                  }
+                }
+              }
+            } else if (ts.isForInStatement(node)) {
+              if (!ts.isVariableDeclarationList(node.initializer)) {
+                const lvalues = [];
+                collectTsLvalues(node.initializer, lvalues);
+                for (const lv of lvalues) {
+                  if (ts.isPropertyAccessExpression(lv) || ts.isElementAccessExpression(lv)) {
+                    tsMutationSites.push(lv.expression);
+                  }
+                }
+              }
+            } else if (ts.isCallExpression(node)) {
+              const callee = unwrapTsExpr(node.expression);
+              const callInfo = extractTsCallTargetAndArgs(node);
+              if (callInfo !== null) {
+                if (ts.isArrowFunction(callInfo.target) || ts.isFunctionExpression(callInfo.target)) {
+                  tsCallLinks.push({
+                    paramSpecs: collectTsFnParamSpecs(callInfo.target),
+                    args: callInfo.args,
+                    forceSpreadAll: callInfo.forceSpreadAll === true,
+                  });
+                } else {
+                  const targetSym = getTsNodeSymbol(callInfo.target);
+                  if (targetSym !== undefined) {
+                    tsCallLinks.push({
+                      calleeSym: targetSym,
+                      args: callInfo.args,
+                      forceSpreadAll: callInfo.forceSpreadAll === true,
+                    });
+                    tsSubCalls.push({
+                      calleeSym: targetSym,
+                      args: callInfo.args,
+                      forceSpreadAll: callInfo.forceSpreadAll === true,
+                    });
+                  }
+                }
+              }
+              let isMutator = false;
+              if (callee !== undefined && ts.isIdentifier(callee)) {
+                isMutator = tsObjMutators.has(callee.text) || tsReflectMutators.has(callee.text);
+              } else if (
+                callee !== undefined &&
+                (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee))
+              ) {
+                const methodName = tsPropNameOf(callee);
+                const obj = unwrapTsExpr(callee.expression);
+                if (obj !== undefined && methodName !== null) {
+                  let storedArgs = null;
+                  if (methodName === "push" || methodName === "unshift") {
+                    storedArgs = [...node.arguments];
+                  } else if (methodName === "fill" || methodName === "add") {
+                    storedArgs = [...node.arguments].slice(0, 1);
+                  } else if (methodName === "splice") {
+                    storedArgs = [...node.arguments].slice(2);
+                  } else if (methodName === "set") {
+                    storedArgs = [...node.arguments].slice(1, 2);
+                  }
+                  if (storedArgs !== null) {
+                    let cur = obj;
+                    while (cur !== undefined) {
+                      const cSym = getTsNodeSymbol(cur);
+                      if (cSym !== undefined) {
+                        for (const arg of storedArgs) {
+                          tsVarLinks.push({
+                            sym: cSym,
+                            expr: ts.isSpreadElement(arg) ? arg.expression : arg,
+                          });
+                        }
+                      }
+                      if (!ts.isPropertyAccessExpression(cur) && !ts.isElementAccessExpression(cur)) {
+                        break;
+                      }
+                      cur = unwrapTsExpr(cur.expression);
+                    }
+                  }
+                  const iterMethods = new Set([
+                    "forEach",
+                    "map",
+                    "filter",
+                    "find",
+                    "findLast",
+                    "some",
+                    "every",
+                    "flatMap",
+                  ]);
+                  const cb0 = unwrapTsExpr(node.arguments[0]);
+                  const collectParamSymsAt = (fn, indices) => {
+                    const outSyms = [];
+                    for (const idx of indices) {
+                      const p = fn.parameters?.[idx];
+                      if (p !== undefined) {
+                        collectTsBindingSyms(p.name, outSyms);
+                      }
+                    }
+                    return outSyms;
+                  };
+                  if (iterMethods.has(methodName) && cb0 !== undefined) {
+                    if (ts.isArrowFunction(cb0) || ts.isFunctionExpression(cb0)) {
+                      tsCallbackLinks.push({
+                        receiverExpr: callee.expression,
+                        paramSyms: collectParamSymsAt(cb0, [0, 2]),
+                      });
+                    } else {
+                      const cbSym = getTsNodeSymbol(cb0);
+                      if (cbSym !== undefined) {
+                        tsCallbackLinks.push({
+                          receiverExpr: callee.expression,
+                          fnSym: cbSym,
+                          paramIndices: [0, 2],
+                        });
+                      }
+                    }
+                  } else if ((methodName === "then" || methodName === "catch") && cb0 !== undefined) {
+                    const cbs =
+                      methodName === "then" ? [cb0, unwrapTsExpr(node.arguments[1])] : [cb0];
+                    for (const pcb of cbs) {
+                      if (pcb === undefined) {
+                        continue;
+                      }
+                      if (ts.isArrowFunction(pcb) || ts.isFunctionExpression(pcb)) {
+                        tsCallbackLinks.push({
+                          receiverExpr: callee.expression,
+                          paramSyms: collectParamSymsAt(pcb, [0]),
+                        });
+                      } else {
+                        const cbSym = getTsNodeSymbol(pcb);
+                        if (cbSym !== undefined) {
+                          tsCallbackLinks.push({
+                            receiverExpr: callee.expression,
+                            fnSym: cbSym,
+                            paramIndices: [0],
+                          });
+                        }
+                      }
+                    }
+                  }
+                  if (ts.isIdentifier(obj)) {
+                    if (
+                      tsObjLocals.has(obj.text) &&
+                      methodName === "assign" &&
+                      node.arguments.length > 1
+                    ) {
+                      const assignTarget = unwrapTsExpr(node.arguments[0]);
+                      if (assignTarget !== undefined && ts.isIdentifier(assignTarget)) {
+                        const tSym = getTsNodeSymbol(assignTarget);
+                        if (tSym !== undefined) {
+                          for (const src of [...node.arguments].slice(1)) {
+                            tsVarLinks.push({
+                              sym: tSym,
+                              expr: ts.isSpreadElement(src) ? src.expression : src,
+                            });
+                          }
+                        }
+                      }
+                    }
+                    if (tsObjLocals.has(obj.text) && OBJECT_MUTATORS.has(methodName)) {
+                      isMutator = true;
+                    } else if (tsReflectLocals.has(obj.text) && REFLECT_MUTATORS.has(methodName)) {
+                      isMutator = true;
+                    }
+                  }
+                }
+              }
+              if (isMutator && node.arguments.length > 0) {
+                tsMutationSites.push(node.arguments[0]);
+              }
+            }
+            ts.forEachChild(node, walkTsBody);
+          };
+          walkTsBody(tsFn.body);
+
+          const isTsExprTainted = (rawNode, visited = new Set()) => {
+            const node = unwrapTsExpr(rawNode);
+            if (node === undefined || node === null || visited.has(node)) {
+              return false;
+            }
+            visited.add(node);
+            if (ts.isIdentifier(node)) {
+              const sym = getTsNodeSymbol(node);
+              return sym !== undefined && taintedSyms.has(sym);
+            }
+            if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+              const sym = getTsNodeSymbol(node);
+              if (sym !== undefined && taintedSyms.has(sym)) {
+                return true;
+              }
+              return isTsExprTainted(node.expression, visited);
+            }
+            if (ts.isAwaitExpression(node) || ts.isYieldExpression(node)) {
+              return node.expression !== undefined && isTsExprTainted(node.expression, visited);
+            }
+            if (ts.isArrayLiteralExpression(node)) {
+              return node.elements.some((elem) =>
+                ts.isSpreadElement(elem)
+                  ? isTsExprTainted(elem.expression, visited)
+                  : isTsExprTainted(elem, visited),
+              );
+            }
+            if (ts.isObjectLiteralExpression(node)) {
+              return node.properties.some((prop) => {
+                if (ts.isSpreadAssignment(prop)) {
+                  return isTsExprTainted(prop.expression, visited);
+                }
+                if (ts.isPropertyAssignment(prop)) {
+                  return isTsExprTainted(prop.initializer, visited);
+                }
+                if (ts.isShorthandPropertyAssignment(prop)) {
+                  return isTsExprTainted(prop.name, visited);
+                }
+                return false;
+              });
+            }
+            if (ts.isConditionalExpression(node)) {
+              return (
+                isTsExprTainted(node.whenTrue, visited) || isTsExprTainted(node.whenFalse, visited)
+              );
+            }
+            if (ts.isBinaryExpression(node)) {
+              const op = node.operatorToken.kind;
+              if (
+                op === ts.SyntaxKind.BarBarToken ||
+                op === ts.SyntaxKind.AmpersandAmpersandToken ||
+                op === ts.SyntaxKind.QuestionQuestionToken
+              ) {
+                return isTsExprTainted(node.left, visited) || isTsExprTainted(node.right, visited);
+              }
+              if (op === ts.SyntaxKind.CommaToken) {
+                return isTsExprTainted(node.right, visited);
+              }
+            }
+            if (ts.isNewExpression(node)) {
+              return (node.arguments ?? []).some((arg) =>
+                isTsExprTainted(ts.isSpreadElement(arg) ? arg.expression : arg, visited),
+              );
+            }
+            if (ts.isCallExpression(node)) {
+              for (const arg of node.arguments) {
+                if (isTsExprTainted(ts.isSpreadElement(arg) ? arg.expression : arg, visited)) {
+                  return true;
+                }
+              }
+              const callee = unwrapTsExpr(node.expression);
+              if (callee !== undefined) {
+                if (ts.isArrowFunction(callee) || ts.isFunctionExpression(callee)) {
+                  if (collectTsFunctionReturns(callee).some((ret) => isTsExprTainted(ret, visited))) {
+                    return true;
+                  }
+                }
+                const calleeSym = getTsNodeSymbol(callee);
+                if (calleeSym !== undefined) {
+                  const rets = tsLocalFnReturns.get(calleeSym);
+                  if (rets !== undefined && rets.some((ret) => isTsExprTainted(ret, visited))) {
+                    return true;
+                  }
+                }
+                if (
+                  (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) &&
+                  isTsExprTainted(callee.expression, visited)
+                ) {
+                  return true;
+                }
+              }
+            }
+            return false;
+          };
+
+          let changed = true;
+          while (changed) {
+            changed = false;
+            for (const link of tsVarLinks) {
+              if (!taintedSyms.has(link.sym) && isTsExprTainted(link.expr)) {
+                taintedSyms.add(link.sym);
+                changed = true;
+              }
+            }
+            for (const call of tsCallLinks) {
+              const paramSpecs =
+                call.paramSpecs ??
+                (call.calleeSym !== undefined ? tsLocalFnMap.get(call.calleeSym) : undefined);
+              if (paramSpecs === undefined) {
+                continue;
+              }
+              let callSpreadFrom = call.forceSpreadAll ? 0 : null;
+              for (let argIdx = 0; argIdx < call.args.length; argIdx += 1) {
+                const arg = call.args[argIdx];
+                const isSpread = ts.isSpreadElement(arg);
+                const rawArg = isSpread ? arg.expression : arg;
+                if (!isTsExprTainted(rawArg)) {
+                  continue;
+                }
+                if (isSpread && callSpreadFrom === null) {
+                  callSpreadFrom = argIdx;
+                }
+                for (let pIdx = 0; pIdx < paramSpecs.length; pIdx += 1) {
+                  const spec = paramSpecs[pIdx];
+                  const matches =
+                    pIdx === argIdx ||
+                    (callSpreadFrom !== null && pIdx >= callSpreadFrom) ||
+                    (spec.isRest && (argIdx >= pIdx || callSpreadFrom !== null));
+                  if (!matches) {
+                    continue;
+                  }
+                  for (const pSym of spec.syms) {
+                    if (!taintedSyms.has(pSym)) {
+                      taintedSyms.add(pSym);
+                      changed = true;
+                    }
+                  }
+                }
+              }
+            }
+            for (const cb of tsCallbackLinks) {
+              if (!isTsExprTainted(cb.receiverExpr)) {
+                continue;
+              }
+              if (Array.isArray(cb.paramSyms)) {
+                for (const pSym of cb.paramSyms) {
+                  if (!taintedSyms.has(pSym)) {
+                    taintedSyms.add(pSym);
+                    changed = true;
+                  }
+                }
+              } else if (cb.fnSym !== undefined && Array.isArray(cb.paramIndices)) {
+                const paramSpecs = tsLocalFnMap.get(cb.fnSym);
+                if (paramSpecs !== undefined) {
+                  for (const idx of cb.paramIndices) {
+                    for (const pSym of paramSpecs[idx]?.syms ?? []) {
+                      if (!taintedSyms.has(pSym)) {
+                        taintedSyms.add(pSym);
+                        changed = true;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          let mutates = tsMutationSites.some((target) => isTsExprTainted(target));
+          if (!mutates) {
+            for (const sub of tsSubCalls) {
+              if (tsLocalFnMap.has(sub.calleeSym)) {
+                continue;
+              }
+              const subTainted = new Set();
+              let subSpreadFrom = sub.forceSpreadAll ? 0 : null;
+              for (let argIdx = 0; argIdx < sub.args.length; argIdx += 1) {
+                const arg = sub.args[argIdx];
+                const isSpread = ts.isSpreadElement(arg);
+                const rawArg = isSpread ? arg.expression : arg;
+                if (isTsExprTainted(rawArg)) {
+                  subTainted.add(argIdx);
+                  if (isSpread && subSpreadFrom === null) {
+                    subSpreadFrom = argIdx;
+                  }
+                }
+              }
+              if (subTainted.size === 0 && subSpreadFrom === null) {
+                continue;
+              }
+              const targetFns = extractTsFunctionsFromSymbol(sub.calleeSym, true);
+              if (
+                targetFns.some((targetFn) =>
+                  tsFunctionMutatesArgs(targetFn, subTainted, subSpreadFrom, depth + 1, nextActive),
+                )
+              ) {
+                mutates = true;
+                break;
+              }
+            }
+          }
+
+          if (depth === 0) {
+            if (fnCache === undefined) {
+              fnCache = new Map();
+              externalMutationCache.set(tsFn, fnCache);
+            }
+            fnCache.set(cacheKey, mutates);
+          }
+          return mutates;
         };
 
         const isContextOrLayerFile = (fileName) =>
@@ -2031,10 +2962,27 @@ export const fencePlugin = deepFreeze({
 
           if (node.type === "CallExpression") {
             const callee = unwrapExpr(node.callee);
-            const calleeSym = getTsSymbol(callee);
+            if (
+              callee?.type === "ArrowFunctionExpression" ||
+              callee?.type === "FunctionExpression"
+            ) {
+              if (collectFunctionReturns(callee).some((ret) => isProtectedExpr(ret, visited))) {
+                return true;
+              }
+            }
+            for (const arg of node.arguments ?? []) {
+              const rawArg = arg.type === "SpreadElement" ? arg.argument : arg;
+              if (isProtectedExpr(rawArg, visited)) {
+                return true;
+              }
+            }
+            const calleeSym = getCalleeTsSymbol(callee);
             if (calleeSym !== undefined) {
-              const fnReturns = localFunctionReturns.get(calleeSym);
-              if (fnReturns !== undefined && fnReturns.some((ret) => isProtectedExpr(ret, visited))) {
+              const fnInfo = resolveLocalFunctionBySymbol(calleeSym);
+              if (
+                fnInfo !== null &&
+                fnInfo.returns.some((ret) => isProtectedExpr(ret, visited))
+              ) {
                 return true;
               }
             }
@@ -2258,20 +3206,130 @@ export const fencePlugin = deepFreeze({
           return false;
         };
 
-        const registerFunction = (fnNode, idNode) => {
-          const fnSym = idNode !== null && idNode !== undefined ? getTsSymbol(idNode) : undefined;
-          if (fnSym === undefined) {
-            return;
-          }
-          const paramSyms = [];
-          for (const param of fnNode.params ?? []) {
+        const collectFunctionParamSpecs = (fnNode) => {
+          const paramSpecs = [];
+          for (const param of fnNode?.params ?? []) {
             const ids = [];
             collectPatternIdentifiers(param, ids);
             const syms = ids.map((id) => getTsSymbol(id)).filter(Boolean);
-            paramSyms.push(syms);
+            paramSpecs.push({ syms, isRest: param.type === "RestElement" });
           }
-          localFunctionMap.set(fnSym, paramSyms);
-          localFunctionReturns.set(fnSym, collectFunctionReturns(fnNode));
+          return paramSpecs;
+        };
+
+        const registerFunction = (fnNode, ...idNodes) => {
+          const syms = [];
+          for (const idNode of idNodes) {
+            if (idNode === null || idNode === undefined) {
+              continue;
+            }
+            const sym = getTsSymbol(idNode);
+            if (sym !== undefined) {
+              syms.push(sym);
+            }
+            const tsNode = services?.esTreeNodeToTSNodeMap?.get(idNode);
+            if (tsNode?.symbol !== undefined) {
+              syms.push(tsNode.symbol);
+            }
+          }
+          if (syms.length === 0) {
+            return;
+          }
+          const paramSpecs = collectFunctionParamSpecs(fnNode);
+          const returns = collectFunctionReturns(fnNode);
+          for (const fnSym of syms) {
+            localFunctionMap.set(fnSym, paramSpecs);
+            localFunctionReturns.set(fnSym, returns);
+          }
+        };
+
+        const resolveLocalFunctionBySymbol = (sym, visitedSyms = new Set()) => {
+          if (sym === undefined || visitedSyms.has(sym)) {
+            return null;
+          }
+          visitedSyms.add(sym);
+          const directParams = localFunctionMap.get(sym);
+          if (directParams !== undefined) {
+            return {
+              paramSpecs: directParams,
+              returns: localFunctionReturns.get(sym) ?? [],
+            };
+          }
+          const aliasExpr = fnAliasExprMap.get(sym);
+          if (aliasExpr !== undefined) {
+            const unwrappedAlias = unwrapExpr(aliasExpr);
+            if (
+              unwrappedAlias?.type === "ArrowFunctionExpression" ||
+              unwrappedAlias?.type === "FunctionExpression"
+            ) {
+              return {
+                paramSpecs: collectFunctionParamSpecs(unwrappedAlias),
+                returns: collectFunctionReturns(unwrappedAlias),
+              };
+            }
+            const aliasSym = getCalleeTsSymbol(unwrappedAlias);
+            if (aliasSym !== undefined) {
+              const found = resolveLocalFunctionBySymbol(aliasSym, visitedSyms);
+              if (found !== null) {
+                return found;
+              }
+            }
+          }
+          const resolved = unwrapAliasSymbol(sym);
+          if (resolved !== undefined && resolved !== sym) {
+            const resolvedParams = localFunctionMap.get(resolved);
+            if (resolvedParams !== undefined) {
+              return {
+                paramSpecs: resolvedParams,
+                returns: localFunctionReturns.get(resolved) ?? [],
+              };
+            }
+          }
+          const targetSym = resolved ?? sym;
+          const decls =
+            targetSym.declarations ??
+            (targetSym.valueDeclaration !== undefined ? [targetSym.valueDeclaration] : []);
+          for (const decl of decls) {
+            const sf = decl?.getSourceFile?.();
+            if (
+              sf === undefined ||
+              normalizeFsPath(sf.fileName).replaceAll("\\", "/") !== currentFileNorm
+            ) {
+              continue;
+            }
+            const estreeDecl = services?.tsNodeToESTreeNodeMap?.get(decl);
+            if (estreeDecl === undefined) {
+              continue;
+            }
+            let fnNode = null;
+            if (estreeDecl.type === "FunctionDeclaration") {
+              fnNode = estreeDecl;
+            } else if (estreeDecl.type === "VariableDeclarator") {
+              const init = unwrapExpr(estreeDecl.init);
+              if (init?.type === "ArrowFunctionExpression" || init?.type === "FunctionExpression") {
+                fnNode = init;
+              }
+            } else if (
+              estreeDecl.type === "Property" ||
+              estreeDecl.type === "MethodDefinition" ||
+              estreeDecl.type === "PropertyDefinition"
+            ) {
+              const val = unwrapExpr(estreeDecl.value);
+              if (val?.type === "ArrowFunctionExpression" || val?.type === "FunctionExpression") {
+                fnNode = val;
+              }
+            }
+            if (fnNode !== null) {
+              const paramSpecs = collectFunctionParamSpecs(fnNode);
+              const returns = collectFunctionReturns(fnNode);
+              localFunctionMap.set(sym, paramSpecs);
+              localFunctionReturns.set(sym, returns);
+              localFunctionMap.set(targetSym, paramSpecs);
+              localFunctionReturns.set(targetSym, returns);
+              return { paramSpecs, returns };
+            }
+          }
+          return null;
         };
 
         const recordDestructureObjectProp = (pattern, initNode) => {
@@ -2359,7 +3417,25 @@ export const fencePlugin = deepFreeze({
           },
           FunctionDeclaration(node) {
             if (node.id !== null) {
-              registerFunction(node, node.id);
+              registerFunction(node, node.id, node);
+            }
+          },
+          "ObjectExpression > Property"(node) {
+            const val = unwrapExpr(node.value);
+            if (val?.type === "FunctionExpression" || val?.type === "ArrowFunctionExpression") {
+              registerFunction(val, node.key, node);
+            }
+          },
+          MethodDefinition(node) {
+            const val = unwrapExpr(node.value);
+            if (val?.type === "FunctionExpression" || val?.type === "ArrowFunctionExpression") {
+              registerFunction(val, node.key, node);
+            }
+          },
+          PropertyDefinition(node) {
+            const val = unwrapExpr(node.value);
+            if (val?.type === "FunctionExpression" || val?.type === "ArrowFunctionExpression") {
+              registerFunction(val, node.key, node);
             }
           },
           VariableDeclarator(node) {
@@ -2407,6 +3483,14 @@ export const fencePlugin = deepFreeze({
               (init?.type === "ArrowFunctionExpression" || init?.type === "FunctionExpression")
             ) {
               registerFunction(init, node.id);
+            } else if (
+              node.id.type === "Identifier" &&
+              (init?.type === "Identifier" || init?.type === "MemberExpression")
+            ) {
+              const lhsSym = getTsSymbol(node.id);
+              if (lhsSym !== undefined) {
+                fnAliasExprMap.set(lhsSym, init);
+              }
             }
             if (init?.type === "CallExpression") {
               const initCallee = unwrapExpr(init.callee);
@@ -2560,9 +3644,30 @@ export const fencePlugin = deepFreeze({
             if (callee === null || callee === undefined) {
               return;
             }
-            const calleeSym = getTsSymbol(callee);
+            const callInfo = extractCallTargetAndArgs(node);
+            if (callInfo !== null) {
+              if (
+                callInfo.target.type === "ArrowFunctionExpression" ||
+                callInfo.target.type === "FunctionExpression"
+              ) {
+                callLinks.push({
+                  paramSpecs: collectFunctionParamSpecs(callInfo.target),
+                  args: callInfo.args,
+                });
+              } else {
+                const targetSym = getCalleeTsSymbol(callInfo.target);
+                if (targetSym !== undefined) {
+                  callLinks.push({ calleeSym: targetSym, args: callInfo.args });
+                  externalCallSites.push({
+                    reportNode: node,
+                    calleeSym: targetSym,
+                    args: callInfo.args,
+                  });
+                }
+              }
+            }
+            const calleeSym = getCalleeTsSymbol(callee);
             if (calleeSym !== undefined) {
-              callLinks.push({ calleeSym, args: node.arguments ?? [] });
               const linkedPromiseSym = withResolversResolveMap.get(calleeSym);
               if (linkedPromiseSym !== undefined && node.arguments.length > 0) {
                 const arg0 = node.arguments[0];
@@ -2785,19 +3890,42 @@ export const fencePlugin = deepFreeze({
                 }
               }
               for (const call of callLinks) {
-                const paramSymsList = localFunctionMap.get(call.calleeSym);
-                if (paramSymsList === undefined) {
+                const paramSpecs =
+                  call.paramSpecs ??
+                  (call.calleeSym !== undefined
+                    ? resolveLocalFunctionBySymbol(call.calleeSym)?.paramSpecs
+                    : undefined);
+                if (paramSpecs === undefined) {
                   continue;
                 }
-                for (let idx = 0; idx < paramSymsList.length; idx += 1) {
-                  const arg = call.args[idx];
-                  if (arg === undefined || !isProtectedExpr(arg)) {
+                let spreadFrom = null;
+                for (let argIdx = 0; argIdx < call.args.length; argIdx += 1) {
+                  const arg = call.args[argIdx];
+                  if (arg === undefined) {
                     continue;
                   }
-                  for (const paramSym of paramSymsList[idx] ?? []) {
-                    if (!protectedSymbols.has(paramSym)) {
-                      protectedSymbols.add(paramSym);
-                      changed = true;
+                  const isSpread = arg.type === "SpreadElement";
+                  const rawArg = isSpread ? arg.argument : arg;
+                  if (!isProtectedExpr(rawArg)) {
+                    continue;
+                  }
+                  if (isSpread && spreadFrom === null) {
+                    spreadFrom = argIdx;
+                  }
+                  for (let pIdx = 0; pIdx < paramSpecs.length; pIdx += 1) {
+                    const spec = paramSpecs[pIdx];
+                    const matches =
+                      pIdx === argIdx ||
+                      (spreadFrom !== null && pIdx >= spreadFrom) ||
+                      (spec.isRest && (argIdx >= pIdx || spreadFrom !== null));
+                    if (!matches) {
+                      continue;
+                    }
+                    for (const paramSym of spec.syms) {
+                      if (!protectedSymbols.has(paramSym)) {
+                        protectedSymbols.add(paramSym);
+                        changed = true;
+                      }
                     }
                   }
                 }
@@ -2814,10 +3942,10 @@ export const fencePlugin = deepFreeze({
                     }
                   }
                 } else if (cb.fnSym !== undefined && Array.isArray(cb.paramIndices)) {
-                  const paramSymsList = localFunctionMap.get(cb.fnSym);
-                  if (paramSymsList !== undefined) {
+                  const fnInfo = resolveLocalFunctionBySymbol(cb.fnSym);
+                  if (fnInfo !== null) {
                     for (const idx of cb.paramIndices) {
-                      for (const paramSym of paramSymsList[idx] ?? []) {
+                      for (const paramSym of fnInfo.paramSpecs[idx]?.syms ?? []) {
                         if (!protectedSymbols.has(paramSym)) {
                           protectedSymbols.add(paramSym);
                           changed = true;
@@ -2842,6 +3970,39 @@ export const fencePlugin = deepFreeze({
               }
               if (isProtectedExpr(site.targetNode)) {
                 context.report({ node: site.reportNode, message: site.message });
+              }
+            }
+            for (const extCall of externalCallSites) {
+              const taintedArgIndices = new Set();
+              let spreadFromIndex = null;
+              for (let argIdx = 0; argIdx < extCall.args.length; argIdx += 1) {
+                const arg = extCall.args[argIdx];
+                if (arg === undefined) {
+                  continue;
+                }
+                const isSpread = arg.type === "SpreadElement";
+                const rawArg = isSpread ? arg.argument : arg;
+                if (isProtectedExpr(rawArg)) {
+                  taintedArgIndices.add(argIdx);
+                  if (isSpread && spreadFromIndex === null) {
+                    spreadFromIndex = argIdx;
+                  }
+                }
+              }
+              if (taintedArgIndices.size === 0 && spreadFromIndex === null) {
+                continue;
+              }
+              const externalFns = extractTsFunctionsFromSymbol(extCall.calleeSym, false);
+              if (
+                externalFns.some((tsFn) =>
+                  tsFunctionMutatesArgs(tsFn, taintedArgIndices, spreadFromIndex),
+                )
+              ) {
+                context.report({
+                  node: extCall.reportNode,
+                  message:
+                    "Passing an imported binding or Context service value to a cross-module helper that mutates its parameter is banned in src/.",
+                });
               }
             }
           },

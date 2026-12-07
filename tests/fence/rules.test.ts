@@ -9,6 +9,7 @@ import {
   lintTemporarySource,
   lockProblems,
   sourceTreeProblems,
+  withTemporarySourceFileAsync,
   type LintHit,
 } from "../../scripts/fence-invariants.mjs";
 import * as typeGuardsModule from "../../src/shared/type-guards.js";
@@ -2003,5 +2004,300 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
         `expected 0 fence/no-imported-member-mutation hits for ${label}`,
       ).toEqual([]);
     }
+  }, 60_000);
+
+  it("blocks non-type-driven unknown/interface, IIFE, method, and cross-module helper laundering in fence/no-imported-member-mutation while allowing local controls (R14-2)", async () => {
+    const sameFileRedTeamCases: ReadonlyArray<readonly [string, string]> = [
+      [
+        "same-file unknown cast + local structural interface mutating Effect.spanLinks.defaultValue",
+        [
+          'import { Effect } from "effect";',
+          "interface LocalMutable { defaultValue: () => unknown; }",
+          "const u: unknown = Effect.spanLinks;",
+          "const m = u as LocalMutable;",
+          "m.defaultValue = () => [];",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "inline IIFE mutating imported binding through unknown + local structural interface",
+        [
+          'import { Effect } from "effect";',
+          "interface LocalMutable { defaultValue: () => unknown; }",
+          "((u: unknown): void => {",
+          "  (u as LocalMutable).defaultValue = () => [];",
+          "})(Effect.spanLinks);",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "inline IIFE returning LocalMutable | undefined on imported binding",
+        [
+          'import { Effect } from "effect";',
+          "interface LocalMutable { defaultValue: () => unknown; }",
+          "const m = ((u: unknown): LocalMutable | undefined =>",
+          '  typeof u === "object" && u !== null ? (u as LocalMutable) : undefined',
+          ")(Effect.spanLinks);",
+          "if (m !== undefined) { m.defaultValue = () => []; }",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "same-file helper returning LocalMutable | undefined (not a type predicate) on imported binding",
+        [
+          'import { Effect } from "effect";',
+          "interface LocalMutable { defaultValue: () => unknown; }",
+          "const launder = (u: unknown): LocalMutable | undefined =>",
+          '  typeof u === "object" && u !== null ? (u as LocalMutable) : undefined;',
+          "const m = launder(Effect.spanLinks);",
+          "if (m !== undefined) { m.defaultValue = () => []; }",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "same-file helper with spread argument laundering imported binding",
+        [
+          'import { Effect } from "effect";',
+          "interface LocalMutable { defaultValue: () => unknown; }",
+          "const launderMany = (...args: readonly unknown[]): LocalMutable | undefined =>",
+          "  args[0] as LocalMutable;",
+          "const batch: readonly unknown[] = [Effect.spanLinks];",
+          "const m = launderMany(...batch);",
+          "if (m !== undefined) { m.defaultValue = () => []; }",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "object literal method mutating imported binding through unknown + local structural interface",
+        [
+          'import { Effect } from "effect";',
+          "interface LocalMutable { defaultValue: () => unknown; }",
+          "const helper = {",
+          "  mutate(u: unknown): void {",
+          "    (u as LocalMutable).defaultValue = () => [];",
+          "  },",
+          "};",
+          "helper.mutate(Effect.spanLinks);",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "class method mutating imported binding through unknown + local structural interface",
+        [
+          'import { Effect } from "effect";',
+          "interface LocalMutable { defaultValue: () => unknown; }",
+          "class Helper {",
+          "  mutate(u: unknown): void {",
+          "    (u as LocalMutable).defaultValue = () => [];",
+          "  }",
+          "}",
+          "new Helper().mutate(Effect.spanLinks);",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+    ];
+
+    for (const [label, code] of sameFileRedTeamCases) {
+      const hits = await lintSnippet("src/review/__probe_r14_2.ts", code);
+      expect(
+        hits.some((h) => h.ruleId === "fence/no-imported-member-mutation"),
+        `expected fence/no-imported-member-mutation for ${label}, got: ${JSON.stringify(hits)}`,
+      ).toBe(true);
+    }
+
+    const helperCode = [
+      "export interface LocalMutable {",
+      "  defaultValue: () => unknown;",
+      "}",
+      "export const launder = (u: unknown): LocalMutable | undefined =>",
+      '  typeof u === "object" && u !== null ? (u as LocalMutable) : undefined;',
+      "export function mutateUnknown(u: unknown): void {",
+      "  (u as LocalMutable).defaultValue = () => [];",
+      "}",
+      "export const objHelper = {",
+      "  mutate(u: unknown): void {",
+      "    (u as LocalMutable).defaultValue = () => [];",
+      "  },",
+      "};",
+      "export class ClassHelper {",
+      "  mutate(u: unknown): void {",
+      "    (u as LocalMutable).defaultValue = () => [];",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+
+    await withTemporarySourceFileAsync(
+      "src/review/__probe_r14_2_helper.ts",
+      helperCode,
+      async (createdHelperRel) => {
+        const helperSpecifier = `./${createdHelperRel.slice(createdHelperRel.lastIndexOf("/") + 1).replace(/\.ts$/, ".js")}`;
+
+        const crossModuleRedTeamCases: ReadonlyArray<readonly [string, string]> = [
+          [
+            "cross-module helper returning LocalMutable | undefined called on imported binding",
+            [
+              'import { Effect } from "effect";',
+              `import { launder } from "${helperSpecifier}";`,
+              "const m = launder(Effect.spanLinks);",
+              "if (m !== undefined) { m.defaultValue = () => []; }",
+              "export const ok = 1;",
+              "",
+            ].join("\n"),
+          ],
+          [
+            "cross-module helper accepting u: unknown and mutating (u as LocalMutable).defaultValue",
+            [
+              'import { Effect } from "effect";',
+              `import { mutateUnknown } from "${helperSpecifier}";`,
+              "mutateUnknown(Effect.spanLinks);",
+              "export const ok = 1;",
+              "",
+            ].join("\n"),
+          ],
+          [
+            "cross-module helper invoked via variable alias and spread on imported binding",
+            [
+              'import { Effect } from "effect";',
+              `import { mutateUnknown } from "${helperSpecifier}";`,
+              "const alias = mutateUnknown;",
+              "const args: readonly [unknown] = [Effect.spanLinks];",
+              "alias(...args);",
+              "export const ok = 1;",
+              "",
+            ].join("\n"),
+          ],
+          [
+            "cross-module object method mutating imported binding via unknown cast",
+            [
+              'import { Effect } from "effect";',
+              `import { objHelper } from "${helperSpecifier}";`,
+              "objHelper.mutate(Effect.spanLinks);",
+              "export const ok = 1;",
+              "",
+            ].join("\n"),
+          ],
+          [
+            "cross-module class method mutating imported binding via unknown cast",
+            [
+              'import { Effect } from "effect";',
+              `import { ClassHelper } from "${helperSpecifier}";`,
+              "new ClassHelper().mutate(Effect.spanLinks);",
+              "export const ok = 1;",
+              "",
+            ].join("\n"),
+          ],
+        ];
+
+        for (const [label, code] of crossModuleRedTeamCases) {
+          const hits = await lintTemporarySource("src/review/__probe_r14_2_caller.ts", code);
+          expect(
+            hits.some((h) => h.ruleId === "fence/no-imported-member-mutation"),
+            `expected fence/no-imported-member-mutation for ${label}, got: ${JSON.stringify(hits)}`,
+          ).toBe(true);
+        }
+
+        const crossModuleBenignCode = [
+          `import { ClassHelper, launder, mutateUnknown, objHelper } from "${helperSpecifier}";`,
+          "const local = { defaultValue: (): readonly unknown[] => [] };",
+          "const m = launder(local);",
+          "if (m !== undefined) { m.defaultValue = () => []; }",
+          "mutateUnknown(local);",
+          "objHelper.mutate(local);",
+          "new ClassHelper().mutate(local);",
+          "export const ok = 1;",
+          "",
+        ].join("\n");
+        const crossModuleBenignHits = await lintTemporarySource(
+          "src/review/__probe_r14_2_benign_caller.ts",
+          crossModuleBenignCode,
+        );
+        expect(
+          crossModuleBenignHits,
+          `expected 0 lint errors for cross-module benign controls, got: ${JSON.stringify(crossModuleBenignHits)}`,
+        ).toEqual([]);
+      },
+    );
+
+    const sameFileCleanBenignCode = [
+      "interface LocalMutable { defaultValue: () => unknown; }",
+      "const local: LocalMutable = { defaultValue: (): readonly unknown[] => [] };",
+      "const launder = (x: LocalMutable): LocalMutable | undefined => x;",
+      "const m1 = launder(local);",
+      "if (m1 !== undefined) { m1.defaultValue = () => []; }",
+      "((x: LocalMutable): void => {",
+      "  x.defaultValue = () => [];",
+      "})(local);",
+      "const objHelper = {",
+      "  mutate(x: LocalMutable): void {",
+      "    x.defaultValue = () => [];",
+      "  },",
+      "};",
+      "objHelper.mutate(local);",
+      "class ClassHelper {",
+      "  mutate(x: LocalMutable): void {",
+      "    x.defaultValue = () => [];",
+      "  }",
+      "}",
+      "new ClassHelper().mutate(local);",
+      "export const ok = 1;",
+      "",
+    ].join("\n");
+    const sameFileCleanBenignHits = await lintSnippet(
+      "src/review/__probe_r14_2_benign_clean.ts",
+      sameFileCleanBenignCode,
+    );
+    expect(
+      sameFileCleanBenignHits,
+      `expected 0 lint errors for clean same-file benign controls, got: ${JSON.stringify(sameFileCleanBenignHits)}`,
+    ).toEqual([]);
+
+    const sameFileBenignCode = [
+      "interface LocalMutable { defaultValue: () => unknown; }",
+      "const local = { defaultValue: (): readonly unknown[] => [] };",
+      "const u: unknown = local;",
+      "const m1 = u as LocalMutable;",
+      "m1.defaultValue = () => [];",
+      "((x: unknown): void => {",
+      "  (x as LocalMutable).defaultValue = () => [];",
+      "})(local);",
+      "const m2 = ((x: unknown): LocalMutable | undefined =>",
+      '  typeof x === "object" && x !== null ? (x as LocalMutable) : undefined',
+      ")(local);",
+      "if (m2 !== undefined) { m2.defaultValue = () => []; }",
+      "const launder = (x: unknown): LocalMutable | undefined =>",
+      '  typeof x === "object" && x !== null ? (x as LocalMutable) : undefined;',
+      "const m3 = launder(local);",
+      "if (m3 !== undefined) { m3.defaultValue = () => []; }",
+      "const objHelper = {",
+      "  mutate(x: unknown): void {",
+      "    (x as LocalMutable).defaultValue = () => [];",
+      "  },",
+      "};",
+      "objHelper.mutate(local);",
+      "class ClassHelper {",
+      "  mutate(x: unknown): void {",
+      "    (x as LocalMutable).defaultValue = () => [];",
+      "  }",
+      "}",
+      "new ClassHelper().mutate(local);",
+      "export const ok = 1;",
+      "",
+    ].join("\n");
+    const sameFileBenignHits = await lintSnippet(
+      "src/review/__probe_r14_2_benign.ts",
+      sameFileBenignCode,
+    );
+    expect(
+      sameFileBenignHits.filter((h) => h.ruleId === "fence/no-imported-member-mutation"),
+      `expected 0 fence/no-imported-member-mutation hits for same-file benign controls, got: ${JSON.stringify(sameFileBenignHits)}`,
+    ).toEqual([]);
   }, 60_000);
 });
