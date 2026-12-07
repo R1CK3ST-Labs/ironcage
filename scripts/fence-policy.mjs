@@ -1650,6 +1650,8 @@ export const fencePlugin = deepFreeze({
         const callbackLinks = [];
         const localFunctionMap = new Map();
         const localFunctionReturns = new Map();
+        const withResolversHolders = new Set();
+        const withResolversResolveMap = new Map();
         const mutationSites = [];
 
         const unwrapExpr = (node) => {
@@ -1857,6 +1859,13 @@ export const fencePlugin = deepFreeze({
               returns.push(stmt.argument);
               return;
             }
+            if (
+              stmt.type === "YieldExpression" &&
+              stmt.argument !== null &&
+              stmt.argument !== undefined
+            ) {
+              returns.push(stmt.argument);
+            }
             for (const [key, value] of Object.entries(stmt)) {
               if (key === "parent") {
                 continue;
@@ -2051,28 +2060,106 @@ export const fencePlugin = deepFreeze({
                 return true;
               }
             }
+            if (
+              callee?.type === "Identifier" &&
+              callee.name === "structuredClone" &&
+              node.arguments.length > 0 &&
+              isProtectedExpr(node.arguments[0], visited)
+            ) {
+              return true;
+            }
             if (callee?.type === "MemberExpression") {
               const methodName =
                 !callee.computed && callee.property.type === "Identifier"
                   ? callee.property.name
                   : staticStringOf(callee.property);
               const receiver = unwrapExpr(callee.object);
+              const receiverPropagatingMethods = new Set([
+                "at",
+                "slice",
+                "find",
+                "findLast",
+                "get",
+                "pop",
+                "shift",
+                "values",
+                "entries",
+                "keys",
+                "pipe",
+                "concat",
+                "flat",
+                "flatMap",
+                "toReversed",
+                "toSorted",
+                "toSpliced",
+                "with",
+                "filter",
+                "map",
+                "reduce",
+                "reduceRight",
+                "deref",
+                "next",
+              ]);
               if (
-                (methodName === "at" ||
-                  methodName === "slice" ||
-                  methodName === "find" ||
-                  methodName === "get" ||
-                  methodName === "pop" ||
-                  methodName === "shift" ||
-                  methodName === "values" ||
-                  methodName === "entries" ||
-                  methodName === "keys" ||
-                  methodName === "pipe") &&
+                methodName !== null &&
+                receiverPropagatingMethods.has(methodName) &&
                 isProtectedExpr(callee.object, visited)
               ) {
                 return true;
               }
-              if (methodName === "then" || methodName === "catch" || methodName === "finally") {
+              if (
+                (methodName === "concat" || methodName === "with") &&
+                (node.arguments ?? []).some((arg) =>
+                  isProtectedExpr(arg.type === "SpreadElement" ? arg.argument : arg, visited),
+                )
+              ) {
+                return true;
+              }
+              if (
+                methodName === "toSpliced" &&
+                (node.arguments ?? []).slice(2).some((arg) =>
+                  isProtectedExpr(arg.type === "SpreadElement" ? arg.argument : arg, visited),
+                )
+              ) {
+                return true;
+              }
+              if (
+                methodName === "reduce" ||
+                methodName === "reduceRight" ||
+                methodName === "flatMap" ||
+                methodName === "map"
+              ) {
+                if (
+                  (methodName === "reduce" || methodName === "reduceRight") &&
+                  node.arguments[1] !== undefined &&
+                  isProtectedExpr(node.arguments[1], visited)
+                ) {
+                  return true;
+                }
+                const cb = unwrapExpr(node.arguments[0]);
+                if (cb !== null && cb !== undefined) {
+                  if (cb.type === "ArrowFunctionExpression" || cb.type === "FunctionExpression") {
+                    if (collectFunctionReturns(cb).some((ret) => isProtectedExpr(ret, visited))) {
+                      return true;
+                    }
+                  } else {
+                    const cbSym = getTsSymbol(cb);
+                    if (cbSym !== undefined) {
+                      const cbReturns = localFunctionReturns.get(cbSym);
+                      if (
+                        cbReturns !== undefined &&
+                        cbReturns.some((ret) => isProtectedExpr(ret, visited))
+                      ) {
+                        return true;
+                      }
+                    }
+                  }
+                }
+              }
+              if (methodName === "finally") {
+                return isProtectedExpr(callee.object, visited);
+              }
+              if (methodName === "then" || methodName === "catch") {
                 if (isProtectedExpr(callee.object, visited)) {
                   return true;
                 }
@@ -2343,6 +2430,55 @@ export const fencePlugin = deepFreeze({
             ) {
               registerFunction(init, node.id);
             }
+            if (init?.type === "CallExpression") {
+              const initCallee = unwrapExpr(init.callee);
+              if (
+                initCallee?.type === "MemberExpression" &&
+                unwrapExpr(initCallee.object)?.type === "Identifier" &&
+                unwrapExpr(initCallee.object).name === "Promise" &&
+                ((!initCallee.computed &&
+                  initCallee.property.type === "Identifier" &&
+                  initCallee.property.name === "withResolvers") ||
+                  staticStringOf(initCallee.property) === "withResolvers")
+              ) {
+                if (node.id.type === "Identifier") {
+                  const holderSym = getTsSymbol(node.id);
+                  if (holderSym !== undefined) {
+                    withResolversHolders.add(holderSym);
+                  }
+                } else if (node.id.type === "ObjectPattern") {
+                  let promiseSym;
+                  let resolveSym;
+                  for (const prop of node.id.properties) {
+                    if (prop.type !== "Property") {
+                      continue;
+                    }
+                    const keyName =
+                      !prop.computed && prop.key.type === "Identifier"
+                        ? prop.key.name
+                        : staticStringOf(prop.key);
+                    const bindingId =
+                      prop.value.type === "Identifier"
+                        ? prop.value
+                        : prop.value.type === "AssignmentPattern" &&
+                            prop.value.left?.type === "Identifier"
+                          ? prop.value.left
+                          : null;
+                    if (bindingId === null) {
+                      continue;
+                    }
+                    if (keyName === "promise") {
+                      promiseSym = getTsSymbol(bindingId);
+                    } else if (keyName === "resolve") {
+                      resolveSym = getTsSymbol(bindingId);
+                    }
+                  }
+                  if (promiseSym !== undefined && resolveSym !== undefined) {
+                    withResolversResolveMap.set(resolveSym, promiseSym);
+                  }
+                }
+              }
+            }
             recordDestructureObjectProp(node.id, init);
           },
           ForOfStatement(node) {
@@ -2449,6 +2585,14 @@ export const fencePlugin = deepFreeze({
             const calleeSym = getTsSymbol(callee);
             if (calleeSym !== undefined) {
               callLinks.push({ calleeSym, args: node.arguments ?? [] });
+              const linkedPromiseSym = withResolversResolveMap.get(calleeSym);
+              if (linkedPromiseSym !== undefined && node.arguments.length > 0) {
+                const arg0 = node.arguments[0];
+                varLinks.push({
+                  sym: linkedPromiseSym,
+                  expr: arg0.type === "SpreadElement" ? arg0.argument : arg0,
+                });
+              }
             }
             let isMutatorCall = false;
             if (callee.type === "Identifier") {
@@ -2460,6 +2604,20 @@ export const fencePlugin = deepFreeze({
                   ? callee.property.name
                   : staticStringOf(callee.property);
               const obj = unwrapExpr(callee.object);
+              if (
+                methodName === "resolve" &&
+                obj?.type === "Identifier" &&
+                node.arguments.length > 0
+              ) {
+                const holderSym = getTsSymbol(obj);
+                if (holderSym !== undefined && withResolversHolders.has(holderSym)) {
+                  const arg0 = node.arguments[0];
+                  varLinks.push({
+                    sym: holderSym,
+                    expr: arg0.type === "SpreadElement" ? arg0.argument : arg0,
+                  });
+                }
+              }
               if (obj !== null && obj !== undefined && methodName !== null) {
                 let storedArgs = null;
                 if (methodName === "push" || methodName === "unshift") {

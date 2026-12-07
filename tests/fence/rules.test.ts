@@ -1763,4 +1763,245 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
       `expected legacy accessor fence hit for orchestrator snippet, got: ${JSON.stringify(orchHits)}`,
     ).toBe(true);
   }, 60_000);
+
+  it("blocks concat, flat, flatMap, reduce, generator yield/next, WeakRef.deref, structuredClone, Promise.withResolvers, toReversed/toSorted/with, direct Object.assign return, and .finally laundering in fence/no-imported-member-mutation (R12-10, R12-13)", async () => {
+    for (const [label, code] of [
+      [
+        "[X].concat([])[0].m = v",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "const item = [ClassifiedToken].concat([])[0];",
+          "if (item !== undefined) { item.safeParse = evil; }",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "arr.concat([X])[0].m = v",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "const arr: Array<typeof ClassifiedToken> = [];",
+          "const item = arr.concat([ClassifiedToken])[0];",
+          "if (item !== undefined) { item.safeParse = evil; }",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "[[X]].flat()[0].m = v",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "const item = [[ClassifiedToken]].flat()[0];",
+          "if (item !== undefined) { item.safeParse = evil; }",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "[X].reduce((a, b) => b).m = v",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "[ClassifiedToken].reduce((_a, b) => b).safeParse = evil;",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "[1].reduce((acc) => acc, X).m = v",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "[1].reduce((acc) => acc, ClassifiedToken).safeParse = evil;",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "function* g() { yield X; } g().next().value.m = v",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "function* g() { yield ClassifiedToken; }",
+          "const step = g().next();",
+          "if (!step.done) { step.value.safeParse = evil; }",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "new WeakRef(X).deref().m = v",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "const ref = new WeakRef(ClassifiedToken).deref();",
+          "if (ref !== undefined) { ref.safeParse = evil; }",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "structuredClone(X).m = v",
+        [
+          'import { DEFAULT_NOUL_GATE_POLICY } from "../decision/gate.js";',
+          "structuredClone(DEFAULT_NOUL_GATE_POLICY).maxAllowRisk = 1;",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "Promise.withResolvers() holder r.resolve(X)",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "export const run = async () => {",
+          "  const r = Promise.withResolvers<typeof ClassifiedToken>();",
+          "  r.resolve(ClassifiedToken);",
+          "  (await r.promise).safeParse = evil;",
+          "};",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "Promise.withResolvers() destructured resolve(X)",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "export const run = async () => {",
+          "  const { promise, resolve } = Promise.withResolvers<typeof ClassifiedToken>();",
+          "  resolve(ClassifiedToken);",
+          "  (await promise).safeParse = evil;",
+          "};",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "[X].toReversed()[0].m = v",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "const item = [ClassifiedToken].toReversed()[0];",
+          "if (item !== undefined) { item.safeParse = evil; }",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "[X].toSorted()[0].m = v",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "const item = [ClassifiedToken].toSorted()[0];",
+          "if (item !== undefined) { item.safeParse = evil; }",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "[dummy].with(0, X)[0].m = v",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "const dummy: typeof ClassifiedToken = ClassifiedToken;",
+          "const list: Array<typeof ClassifiedToken> = [dummy];",
+          "const base: Array<unknown> = [{}];",
+          "const item = base.with(0, list[0])[0];",
+          "if (typeof item === 'object' && item !== null) { Object.assign(item, { safeParse: evil }); }",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "[X].flatMap((x) => [x])[0].m = v",
+        [
+          'import { ClassifiedToken } from "../security/pii.js";',
+          "const evil = () => ({ success: false });",
+          "const item = [ClassifiedToken].flatMap((x) => [x])[0];",
+          "if (item !== undefined) { item.safeParse = evil; }",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "direct Object.assign({}, cfg).v = 2 return-value branch (R12-13)",
+        [
+          'import { DEFAULT_NOUL_GATE_POLICY } from "../decision/gate.js";',
+          "Object.assign({}, DEFAULT_NOUL_GATE_POLICY).maxAllowRisk = 1;",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "standalone Object.assign(o, { a: cfg }); o.a.v = 2 (R12-13)",
+        [
+          'import { DEFAULT_NOUL_GATE_POLICY } from "../decision/gate.js";',
+          "const o: { a?: { maxAllowRisk: number } } = {};",
+          "Object.assign(o, { a: DEFAULT_NOUL_GATE_POLICY });",
+          "if (o.a !== undefined) { o.a.maxAllowRisk = 1; }",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "(await Promise.resolve(cfg).finally(() => {})).v = 2 (R12-13)",
+        [
+          'import { DEFAULT_NOUL_GATE_POLICY } from "../decision/gate.js";',
+          "export const run = async () => {",
+          "  (await Promise.resolve(DEFAULT_NOUL_GATE_POLICY).finally(() => {})).maxAllowRisk = 1;",
+          "};",
+          "",
+        ].join("\n"),
+      ],
+    ] as const) {
+      const hits = await lintSnippet("src/review/__probe_r12_10.ts", code);
+      expect(
+        hits.some((h) => h.ruleId === "fence/no-imported-member-mutation"),
+        `expected fence/no-imported-member-mutation for ${label}, got: ${JSON.stringify(hits)}`,
+      ).toBe(true);
+    }
+
+    for (const [label, code] of [
+      [
+        "benign local concat/flat/flatMap/reduce/toReversed/toSorted/with/generator/WeakRef/structuredClone/withResolvers/finally",
+        [
+          "export const run = async () => {",
+          "  const local = { v: 1 };",
+          "  const c1 = [local].concat([])[0];",
+          "  if (c1 !== undefined) { c1.v = 2; }",
+          "  const c2 = [[local]].flat()[0];",
+          "  if (c2 !== undefined) { c2.v = 2; }",
+          "  [local].reduce((_a, b) => b).v = 2;",
+          "  function* g() { yield { v: 1 }; }",
+          "  const step = g().next();",
+          "  if (!step.done) { step.value.v = 2; }",
+          "  const wr = new WeakRef({ v: 1 }).deref();",
+          "  if (wr !== undefined) { wr.v = 2; }",
+          "  structuredClone({ v: 1 }).v = 2;",
+          "  const r = Promise.withResolvers<{ v: number }>();",
+          "  r.resolve({ v: 1 });",
+          "  (await r.promise).v = 2;",
+          "  const { promise, resolve } = Promise.withResolvers<{ v: number }>();",
+          "  resolve({ v: 1 });",
+          "  (await promise).v = 2;",
+          "  const rev = [{ v: 1 }].toReversed()[0];",
+          "  if (rev !== undefined) { rev.v = 2; }",
+          "  const w = [{ v: 0 }].with(0, { v: 1 })[0];",
+          "  if (w !== undefined) { w.v = 2; }",
+          "  Object.assign({}, { v: 1 }).v = 2;",
+          "  (await Promise.resolve({ v: 1 }).finally(() => {})).v = 2;",
+          "};",
+          "",
+        ].join("\n"),
+      ],
+    ] as const) {
+      const hits = await lintSnippet("src/review/__probe_r12_10_benign.ts", code);
+      expect(
+        hits.filter((h) => h.ruleId === "fence/no-imported-member-mutation"),
+        `expected 0 fence/no-imported-member-mutation hits for ${label}`,
+      ).toEqual([]);
+    }
+  }, 60_000);
 });
