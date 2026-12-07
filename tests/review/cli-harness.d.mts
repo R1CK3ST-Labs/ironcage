@@ -160,6 +160,8 @@ export function probeLegacyObjectAccessorsRemoved(): CliResult;
 
 export function probeNativeGlobalProvenanceHardening(): CliResult;
 
+export function probeObjectAndFunctionPrototypeOverrideTaming(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

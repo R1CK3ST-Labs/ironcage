@@ -247,6 +247,18 @@ export const SKIPPED_PROTOTYPES = Object.freeze([]);
 
 const ERROR_PROTOTYPE_TAMED_KEYS = ["name", "message", "toString", "constructor"];
 
+const OBJECT_PROTOTYPE_TAMED_KEYS = [
+  "constructor",
+  "hasOwnProperty",
+  "isPrototypeOf",
+  "propertyIsEnumerable",
+  "toString",
+  "valueOf",
+  "toLocaleString",
+];
+
+const FUNCTION_PROTOTYPE_TAMED_KEYS = ["constructor", "apply", "bind", "call", "toString"];
+
 const NATIVE_ERROR_PROTOTYPES = [
   ["Error.prototype", Error.prototype],
   ["TypeError.prototype", TypeError.prototype],
@@ -263,6 +275,7 @@ const tameErrorPrototype = (
   label,
   keys = proto !== null && proto !== undefined ? Object.getOwnPropertyNames(proto) : [],
   failed = null,
+  nonEnumerableKeys = ERROR_PROTOTYPE_TAMED_KEYS,
 ) => {
   if (proto === null || proto === undefined || (typeof proto !== "object" && typeof proto !== "function")) {
     return;
@@ -288,7 +301,7 @@ const tameErrorPrototype = (
       continue;
     }
     const initialValue = desc.value;
-    const instanceEnumerable = !ERROR_PROTOTYPE_TAMED_KEYS.includes(key);
+    const instanceEnumerable = !nonEnumerableKeys.includes(key);
     Object.defineProperty(proto, key, {
       enumerable: desc.enumerable,
       configurable: true,
@@ -758,6 +771,36 @@ export const hardenIntrinsics = (options = {}) => {
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
       });
     }
+  }
+
+  try {
+    tameErrorPrototype(
+      Object.prototype,
+      "Object.prototype",
+      OBJECT_PROTOTYPE_TAMED_KEYS,
+      failed,
+      ["constructor"],
+    );
+  } catch (error) {
+    failed.push({
+      label: "Object.prototype",
+      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    });
+  }
+
+  try {
+    tameErrorPrototype(
+      Function.prototype,
+      "Function.prototype",
+      FUNCTION_PROTOTYPE_TAMED_KEYS,
+      failed,
+      ["constructor"],
+    );
+  } catch (error) {
+    failed.push({
+      label: "Function.prototype",
+      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    });
   }
 
   for (const [label, target] of collectHiddenIntrinsics()) {

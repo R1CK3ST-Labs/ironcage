@@ -69,6 +69,7 @@ import {
   probeNativeErrorSubclassesHardened,
   probeNativeGlobalProvenanceHardening,
   probeNonEntryHostImportIroncageBin,
+  probeObjectAndFunctionPrototypeOverrideTaming,
   probePackedHardenExport,
   probeRegExpCompileAndZodRegistryHardened,
   probeRegExpLegacyStaticsRemoved,
@@ -2916,5 +2917,75 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.appStateCountAfter).toBe(7);
     expect(parsed.consumerWidgetFrozen).toBe(false);
     expect(parsed.consumerWidgetProtoFrozen).toBe(false);
+  }, 60_000);
+
+  it("tames Object.prototype and Function.prototype against the override mistake before freezing so Schema.Class and descendant assignments work while direct prototype writes throw TypeError (R12-5)", () => {
+    const res = probeObjectAndFunctionPrototypeOverrideTaming();
+    expect(res.status, res.stderr).toBe(0);
+    const AttemptSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        objectProtoFrozen: z.boolean(),
+        functionProtoFrozen: z.boolean(),
+        schemaClassOk: z.boolean(),
+        schemaClassValue: z.string().nullable(),
+        schemaClassError: z.string().nullable(),
+        schemaTaggedClassOk: z.boolean(),
+        schemaTaggedClassValue: z.string().nullable(),
+        schemaTaggedClassTag: z.string().nullable(),
+        schemaTaggedClassError: z.string().nullable(),
+        assignObjToString: AttemptSchema,
+        assignObjValueOf: AttemptSchema,
+        objToStringResult: z.string().nullable(),
+        objValueOfResult: z.unknown(),
+        objToStringEnumerable: z.boolean().nullable(),
+        assignObjCtor: AttemptSchema,
+        objCtorEnumerable: z.boolean().nullable(),
+        assignFnProtoToString: AttemptSchema,
+        fnProtoToStringResult: z.string().nullable(),
+        assignFnToString: AttemptSchema,
+        fnToStringResult: z.string().nullable(),
+        directObjectProtoWrite: AttemptSchema,
+        directFunctionProtoWrite: AttemptSchema,
+        fnLengthLocked: z.boolean(),
+        fnNameLocked: z.boolean(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.schemaClassError).toBeNull();
+    expect(parsed.schemaClassOk).toBe(true);
+    expect(parsed.schemaClassValue).toBe("ok");
+    expect(parsed.schemaTaggedClassError).toBeNull();
+    expect(parsed.schemaTaggedClassOk).toBe(true);
+    expect(parsed.schemaTaggedClassValue).toBe("ok");
+    expect(parsed.schemaTaggedClassTag).toBe("T");
+
+    expect(parsed.assignObjToString).toEqual({ threw: false, errorName: null, message: null });
+    expect(parsed.assignObjValueOf).toEqual({ threw: false, errorName: null, message: null });
+    expect(parsed.objToStringResult).toBe("ok");
+    expect(parsed.objValueOfResult).toBe(7);
+    expect(parsed.objToStringEnumerable).toBe(true);
+    expect(parsed.assignObjCtor).toEqual({ threw: false, errorName: null, message: null });
+    expect(parsed.objCtorEnumerable).toBe(false);
+    expect(parsed.assignFnProtoToString).toEqual({ threw: false, errorName: null, message: null });
+    expect(parsed.fnProtoToStringResult).toBe("fp");
+    expect(parsed.assignFnToString).toEqual({ threw: false, errorName: null, message: null });
+    expect(parsed.fnToStringResult).toBe("g");
+
+    expect(parsed.directObjectProtoWrite.threw).toBe(true);
+    expect(parsed.directObjectProtoWrite.errorName).toBe("TypeError");
+    expect(parsed.directFunctionProtoWrite.threw).toBe(true);
+    expect(parsed.directFunctionProtoWrite.errorName).toBe("TypeError");
+
+    expect(parsed.failedCount).toBe(0);
+    expect(parsed.objectProtoFrozen).toBe(true);
+    expect(parsed.functionProtoFrozen).toBe(true);
+    expect(parsed.fnLengthLocked).toBe(true);
+    expect(parsed.fnNameLocked).toBe(true);
   }, 60_000);
 });
