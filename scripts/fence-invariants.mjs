@@ -50,6 +50,8 @@ import {
   TS_TYPE_FLAGS,
 } from "./fence-policy.mjs";
 import {
+  ALLOWED_SRC_EFFECT_IMPORTS,
+  DISCOVERY_EFFECT_NAMESPACE_NAMES,
   EXPLICIT_INTRINSIC_NAMES,
   KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS,
   LOCKED_GLOBAL_DENYLIST,
@@ -2811,6 +2813,28 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
   }
   if (!LOCK_FILES.includes("tests/review/cli-harness.mjs")) {
     problems.push("LOCK_FILES must include tests/review/cli-harness.mjs");
+  }
+  if (
+    !Array.isArray(ALLOWED_SRC_EFFECT_IMPORTS) ||
+    !Object.isFrozen(ALLOWED_SRC_EFFECT_IMPORTS) ||
+    ALLOWED_SRC_EFFECT_IMPORTS.length !== EXACT_EFFECT_ALLOWLIST.length ||
+    !EXACT_EFFECT_ALLOWLIST.every((name) => ALLOWED_SRC_EFFECT_IMPORTS.includes(name)) ||
+    !ALLOWED_SRC_EFFECT_IMPORTS.every((name) => EXACT_EFFECT_ALLOWLIST.includes(name))
+  ) {
+    problems.push(
+      `ALLOWED_SRC_EFFECT_IMPORTS in scripts/harden-intrinsics.mjs must be frozen and match ${EXACT_EFFECT_ALLOWLIST.join(", ")}`,
+    );
+  }
+  if (
+    !Array.isArray(DISCOVERY_EFFECT_NAMESPACE_NAMES) ||
+    !Object.isFrozen(DISCOVERY_EFFECT_NAMESPACE_NAMES) ||
+    !ALLOWED_SRC_PACKAGE_IMPORTS.effect.every((name) =>
+      DISCOVERY_EFFECT_NAMESPACE_NAMES.includes(name),
+    )
+  ) {
+    problems.push(
+      "DISCOVERY_EFFECT_NAMESPACE_NAMES in scripts/harden-intrinsics.mjs must be frozen and cover every entry in ALLOWED_SRC_PACKAGE_IMPORTS.effect",
+    );
   }
   const expectedBuiltinHostGlobals = new Set([
     ...LOCKED_HOST_GLOBAL_NAMES,

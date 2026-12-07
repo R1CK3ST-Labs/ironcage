@@ -1,3 +1,5 @@
+export const ALLOWED_SRC_EFFECT_IMPORTS: readonly string[];
+export const DISCOVERY_EFFECT_NAMESPACE_NAMES: readonly string[];
 export const VALUE_FREEZE_EXEMPT_GLOBALS: readonly string[];
 export const OBJECT_PROTOTYPE_LEGACY_ACCESSORS: readonly string[];
 export const REGEXP_LEGACY_STATICS: readonly string[];

@@ -1,5 +1,6 @@
 import path from "node:path";
 import {
+  ALLOWED_SRC_EFFECT_IMPORTS,
   EXPLICIT_INTRINSIC_NAMES,
   LOCKED_HOST_GLOBAL_NAMES,
   REGEXP_LEGACY_STATICS,
@@ -147,7 +148,7 @@ export const SECRET_EXEC_ONLY_HOST_MODULES = deepFreeze(["node:child_process"]);
 export const ALLOWED_SRC_PACKAGES = deepFreeze(["effect", "zod"]);
 
 export const ALLOWED_SRC_PACKAGE_IMPORTS = deepFreeze({
-  effect: ["Cause", "Context", "Data", "Effect", "Layer", "Option", "Schema", "SchemaGetter"],
+  effect: [...ALLOWED_SRC_EFFECT_IMPORTS],
   zod: ["z"],
 });
 

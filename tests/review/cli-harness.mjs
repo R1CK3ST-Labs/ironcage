@@ -3578,8 +3578,9 @@ export const probeAllowlistedEffectNamespaceCompleteness = () => {
     path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
   ).href;
   const script = [
-    'import { Cause, Context, Data, Duration, Effect, Exit, Layer, Option, Schema, SchemaGetter } from "effect";',
-    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    'import * as EffectPkg from "effect";',
+    `import { ALLOWED_SRC_EFFECT_IMPORTS, hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    "const { Context, Duration, Effect, Exit, Layer, Schema } = EffectPkg;",
     "const attempt = (fn) => {",
     "  try { fn(); return { threw: false, errorName: null }; }",
     '  catch (e) { return { threw: true, errorName: e instanceof Error ? e.name : typeof e }; }',
@@ -3651,17 +3652,8 @@ export const probeAllowlistedEffectNamespaceCompleteness = () => {
     "    cur = Object.getPrototypeOf(cur);",
     "  }",
     "};",
-    "const namespaces = [",
-    '  ["Cause", Cause],',
-    '  ["Context", Context],',
-    '  ["Data", Data],',
-    '  ["Effect", Effect],',
-    '  ["Layer", Layer],',
-    '  ["Option", Option],',
-    '  ["Schema", Schema],',
-    '  ["SchemaGetter", SchemaGetter],',
-    "];",
-    "const RUNNER_SKIP_RE = /^run(?:Sync|SyncExit|Promise|PromiseExit|Fork|Callback)$/;",
+    "const namespaces = ALLOWED_SRC_EFFECT_IMPORTS.map((name) => [name, EffectPkg[name]]);",
+    "const RUNNER_SKIP_RE = /^(?:run|fork)/i;",
     "for (const [nsName, ns] of namespaces) {",
     "  for (const [key, val] of Object.entries(ns)) {",
     '    if (nsName === "Effect" && RUNNER_SKIP_RE.test(key)) continue;',
@@ -3908,6 +3900,115 @@ export const probeBootstrapHardenPostHardeningCopy = () => {
     "  },",
     "});",
     'console.log(JSON.stringify({ exitCode, stderr: stderrChunks.join("") }));',
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};
+
+export const probeEffectModuleWalkAndGeneratorClassHardening = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const script = [
+    'import * as EffectPkg from "effect";',
+    `import { ALLOWED_SRC_EFFECT_IMPORTS, DISCOVERY_EFFECT_NAMESPACE_NAMES, hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    "const { Arbitrary, Cron, Effect, ExecutionPlan, Glob, Graph, String: EffString, TxChunk } = EffectPkg;",
+    "const attempt = (fn) => {",
+    "  try { fn(); return { threw: false, errorName: null }; }",
+    '  catch (e) { return { threw: true, errorName: e instanceof Error ? e.name : typeof e }; }',
+    "};",
+    "const report = hardenRuntime();",
+    "const samples = [",
+    '  ["String.linesIterator", EffString.linesIterator("a\\nb")],',
+    '  ["Cron.sequence", Cron.sequence(Cron.parseUnsafe("0 * * * *"), new Date(0))],',
+    '  ["ExecutionPlan.make", ExecutionPlan.make({ provide: Effect.void })],',
+    '  ["Glob.make", Glob.make("*.ts")],',
+    '  ["TxChunk.makeUnsafe", TxChunk.makeUnsafe([1])],',
+    '  ["Arbitrary.Constant", Arbitrary.Constant(1)],',
+    '  ["Graph.bfs", Graph.bfs(Graph.directed())],',
+    "];",
+    "const checks = {};",
+    "for (const [label, instance] of samples) {",
+    "  const proto = Object.getPrototypeOf(instance);",
+    "  const write = attempt(() => { proto.__ironcage_r14_3_poison = 1; });",
+    "  checks[label] = { frozen: Object.isFrozen(proto), write };",
+    "}",
+    "const walkerCtorFrozen = Object.isFrozen(Graph.Walker);",
+    "const walkerCtorWrite = attempt(() => { Graph.Walker.__ironcage_r14_3_poison = 1; });",
+    "const cronSeqFnFrozen = Object.isFrozen(Cron.sequence);",
+    "const cronSeqFnWrite = attempt(() => { Cron.sequence.__ironcage_r14_3_poison = 1; });",
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedCount: report.failed.length,",
+    "    allowedFrozen: Object.isFrozen(ALLOWED_SRC_EFFECT_IMPORTS),",
+    "    allowedList: [...ALLOWED_SRC_EFFECT_IMPORTS],",
+    "    discoveryFrozen: Object.isFrozen(DISCOVERY_EFFECT_NAMESPACE_NAMES),",
+    "    discoveryCount: DISCOVERY_EFFECT_NAMESPACE_NAMES.length,",
+    "    discoveryCoversAllowed: ALLOWED_SRC_EFFECT_IMPORTS.every((n) => DISCOVERY_EFFECT_NAMESPACE_NAMES.includes(n)),",
+    "    checks,",
+    "    walkerCtorFrozen,",
+    "    walkerCtorWrite,",
+    "    cronSeqFnFrozen,",
+    "    cronSeqFnWrite,",
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};
+
+export const probeEffectDiscoverySideEffectFreeAndMemoized = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const script = [
+    'import { Effect } from "effect";',
+    `import { findUnhardenedReachableEffectPrototypes, hardenRuntime, inspectEffectFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    "const report = hardenRuntime();",
+    "const id1 = Effect.runSync(Effect.fiber).id;",
+    "const discoveryFailures = findUnhardenedReachableEffectPrototypes();",
+    "const id2 = Effect.runSync(Effect.fiber).id;",
+    "const status1 = inspectEffectFreezeStatus();",
+    "const id3 = Effect.runSync(Effect.fiber).id;",
+    "const status2 = inspectEffectFreezeStatus();",
+    "const id4 = Effect.runSync(Effect.fiber).id;",
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedCount: report.failed.length,",
+    "    discoveryFailureCount: discoveryFailures.length,",
+    "    discoveryFibersAllocated: id2 - id1 - 1,",
+    "    inspect1FibersAllocated: id3 - id2 - 1,",
+    "    inspect2FibersAllocated: id4 - id3 - 1,",
+    "    status1AllTrue: Object.values(status1).every((v) => v === true),",
+    "    status2AllTrue: Object.values(status2).every((v) => v === true),",
+    "  }),",
+    ");",
   ].join("\n");
   const res = spawnSync(
     process.execPath,

@@ -59,6 +59,8 @@ import {
   probeEffectAndZodFullHardeningBehavioral,
   probeEffectAndZodInstancePrototypesHardened,
   probeEffectConstructorsFrozen,
+  probeEffectDiscoverySideEffectFreeAndMemoized,
+  probeEffectModuleWalkAndGeneratorClassHardening,
   probeErrorStackTraceLimitHardening,
   probeGlobalUrlRebindBlocked,
   probeHardenFailFastBeforeFreezeOnMissingCodegen,
@@ -3679,5 +3681,94 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       "ironcage: runtime hardening check failed (Effect.exit.prototype: Post-hardening Effect discovery completeness check found unhardened reachable prototype (Effect.exit.prototype))\n",
     );
     expect(parsed.exitCode).toBe(1);
+  }, 60_000);
+
+  it("hardens generator, empty ES class, and extended EffectPkg module prototypes with canonical ALLOWED_SRC_EFFECT_IMPORTS (R14-3)", () => {
+    const res = probeEffectModuleWalkAndGeneratorClassHardening();
+    expect(res.status, res.stderr).toBe(0);
+    const AttemptSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+    });
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        allowedFrozen: z.boolean(),
+        allowedList: z.array(z.string()),
+        discoveryFrozen: z.boolean(),
+        discoveryCount: z.number(),
+        discoveryCoversAllowed: z.boolean(),
+        checks: z.record(
+          z.string(),
+          z.object({
+            frozen: z.boolean(),
+            write: AttemptSchema,
+          }),
+        ),
+        walkerCtorFrozen: z.boolean(),
+        walkerCtorWrite: AttemptSchema,
+        cronSeqFnFrozen: z.boolean(),
+        cronSeqFnWrite: AttemptSchema,
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    for (const label of [
+      "String.linesIterator",
+      "Cron.sequence",
+      "ExecutionPlan.make",
+      "Glob.make",
+      "TxChunk.makeUnsafe",
+      "Arbitrary.Constant",
+      "Graph.bfs",
+    ]) {
+      expect(parsed.checks[label]?.frozen, `${label} prototype frozen`).toBe(true);
+      expect(parsed.checks[label]?.write, `${label} prototype write`).toEqual({
+        threw: true,
+        errorName: "TypeError",
+      });
+    }
+    expect(parsed.walkerCtorFrozen).toBe(true);
+    expect(parsed.walkerCtorWrite).toEqual({ threw: true, errorName: "TypeError" });
+    expect(parsed.cronSeqFnFrozen).toBe(true);
+    expect(parsed.cronSeqFnWrite).toEqual({ threw: true, errorName: "TypeError" });
+    expect(parsed.allowedFrozen).toBe(true);
+    expect(parsed.allowedList).toEqual([
+      "Cause",
+      "Context",
+      "Data",
+      "Effect",
+      "Layer",
+      "Option",
+      "Schema",
+      "SchemaGetter",
+    ]);
+    expect(parsed.discoveryFrozen).toBe(true);
+    expect(parsed.discoveryCount).toBeGreaterThanOrEqual(100);
+    expect(parsed.discoveryCoversAllowed).toBe(true);
+    expect(parsed.failedCount).toBe(0);
+  }, 60_000);
+
+  it("skips Effect run*With/fork* runners with zero probe executions and memoizes fiber sampling across repeated inspections (I-2)", () => {
+    const res = probeEffectDiscoverySideEffectFreeAndMemoized();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        discoveryFailureCount: z.number(),
+        discoveryFibersAllocated: z.number(),
+        inspect1FibersAllocated: z.number(),
+        inspect2FibersAllocated: z.number(),
+        status1AllTrue: z.boolean(),
+        status2AllTrue: z.boolean(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.discoveryFibersAllocated).toBe(0);
+    expect(parsed.inspect1FibersAllocated).toBe(0);
+    expect(parsed.inspect2FibersAllocated).toBe(0);
+    expect(parsed.discoveryFailureCount).toBe(0);
+    expect(parsed.status1AllTrue).toBe(true);
+    expect(parsed.status2AllTrue).toBe(true);
+    expect(parsed.failedCount).toBe(0);
   }, 60_000);
 });

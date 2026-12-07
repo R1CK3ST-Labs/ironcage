@@ -207,6 +207,10 @@ export function probeContextReferencesHardenedAndCliHook(): {
 
 export function probeBootstrapHardenPostHardeningCopy(): CliResult;
 
+export function probeEffectModuleWalkAndGeneratorClassHardening(): CliResult;
+
+export function probeEffectDiscoverySideEffectFreeAndMemoized(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

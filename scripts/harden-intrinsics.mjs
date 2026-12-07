@@ -4,8 +4,11 @@ import { isEvalBlockedByBehavior } from "./bootstrap-codegen.mjs";
 import { runContainedFork, runContainedSync } from "./cli-runtime.mjs";
 
 const {
+  Arbitrary,
   BigDecimal,
+  Cache,
   Cause,
+  Channel,
   Chunk,
   Config,
   ConfigProvider,
@@ -17,8 +20,13 @@ const {
   Duration,
   Effect,
   Effectable,
+  ExecutionPlan,
   Exit,
   Fiber,
+  FiberHandle,
+  FiberMap,
+  FiberSet,
+  Glob,
   Graph,
   HashMap,
   HashRing,
@@ -51,19 +59,75 @@ const {
   Schema,
   SchemaGetter,
   Scope,
+  ScopedCache,
+  ScopedRef,
   SemVer,
   SemVerRange,
   Semaphore,
   Sink,
   Stream,
+  String: EffString,
   SubscriptionRef,
   SynchronizedRef,
   Tracer,
   Trie,
+  TxChunk,
+  TxDeferred,
+  TxHashMap,
+  TxHashSet,
+  TxPriorityQueue,
+  TxPubSub,
+  TxQueue,
+  TxReentrantLock,
+  TxRef,
+  TxSemaphore,
+  TxSubscriptionRef,
 } = EffectPkg;
+
+export const ALLOWED_SRC_EFFECT_IMPORTS = Object.freeze([
+  "Cause",
+  "Context",
+  "Data",
+  "Effect",
+  "Layer",
+  "Option",
+  "Schema",
+  "SchemaGetter",
+]);
+
+export const DISCOVERY_EFFECT_NAMESPACE_NAMES = Object.freeze([
+  ...new Set([
+    ...ALLOWED_SRC_EFFECT_IMPORTS,
+    ...Object.entries(EffectPkg)
+      .filter(
+        ([, v]) =>
+          v !== null &&
+          v !== undefined &&
+          typeof v === "object" &&
+          v[Symbol.toStringTag] === "Module",
+      )
+      .map(([k]) => k),
+  ]),
+]);
 
 const fnToString = Function.prototype.toString;
 const NATIVE_CODE_RE = /\{\s*\[native code\]\s*\}\s*$/;
+const ES_CLASS_SOURCE_RE = /^class(?:[\s{]|$)/;
+
+const isEsClassConstructor = (fn) => {
+  if (typeof fn !== "function") {
+    return false;
+  }
+  const protoDesc = Object.getOwnPropertyDescriptor(fn, "prototype");
+  if (protoDesc === undefined || protoDesc.writable !== false) {
+    return false;
+  }
+  try {
+    return ES_CLASS_SOURCE_RE.test(fnToString.call(fn).trimStart());
+  } catch {
+    return false;
+  }
+};
 
 export const VALUE_FREEZE_EXEMPT_GLOBALS = Object.freeze([
   "process",
@@ -1811,6 +1875,38 @@ const isContextReferenceHardened = (ref) => {
   return true;
 };
 
+let cachedSampleFiberAndStackFrames = null;
+
+const getSampleFiberAndStackFrames = () => {
+  if (cachedSampleFiberAndStackFrames !== null) {
+    return cachedSampleFiberAndStackFrames;
+  }
+  const sampleFiber = runContainedFork(
+    Effect.gen(function* () {
+      yield* Effect.callback((resume, signal) => {
+        void resume;
+        void signal;
+      });
+    }),
+  );
+  const sampleStackFrames = Array.isArray(sampleFiber._stack) ? [...sampleFiber._stack] : [];
+  runContainedSync(Fiber.interrupt(sampleFiber));
+  let uninterruptibleFrames = [];
+  runContainedSync(
+    Effect.uninterruptible(
+      Effect.withFiber((f) => {
+        uninterruptibleFrames = Array.isArray(f._stack) ? [...f._stack] : [];
+        return Effect.void;
+      }),
+    ),
+  );
+  cachedSampleFiberAndStackFrames = Object.freeze({
+    sampleFiber,
+    allStackFrames: Object.freeze([...sampleStackFrames, ...uninterruptibleFrames]),
+  });
+  return cachedSampleFiberAndStackFrames;
+};
+
 let cachedEffectHardeningTargets = null;
 
 export const collectEffectHardeningTargets = () => {
@@ -1915,26 +2011,7 @@ export const collectEffectHardeningTargets = () => {
   const failEff = Effect.fail("e");
   const syncEff = Effect.sync(() => 0);
   const nonExitFail = Effect.suspend(() => Effect.fail("e"));
-  const sampleFiber = runContainedFork(
-    Effect.gen(function* () {
-      yield* Effect.callback((resume, signal) => {
-        void resume;
-        void signal;
-      });
-    }),
-  );
-  const sampleStackFrames = Array.isArray(sampleFiber._stack) ? [...sampleFiber._stack] : [];
-  runContainedSync(Fiber.interrupt(sampleFiber));
-  let uninterruptibleFrames = [];
-  runContainedSync(
-    Effect.uninterruptible(
-      Effect.withFiber((f) => {
-        uninterruptibleFrames = Array.isArray(f._stack) ? [...f._stack] : [];
-        return Effect.void;
-      }),
-    ),
-  );
-  const allStackFrames = [...sampleStackFrames, ...uninterruptibleFrames];
+  const { sampleFiber, allStackFrames } = getSampleFiberAndStackFrames();
   for (const frame of allStackFrames) {
     if (
       frame !== null &&
@@ -2138,6 +2215,39 @@ export const collectEffectHardeningTargets = () => {
     ["Stream.empty", Stream.empty],
     ["Match.value", Match.value(1)],
     ["Match.type", Match.type()],
+    ["Arbitrary.Constant", Arbitrary.Constant(1)],
+    ["ExecutionPlan.make", ExecutionPlan.make({ provide: Effect.void })],
+    ["Glob.make", Glob.make("*.ts")],
+    ["String.linesIterator", EffString.linesIterator("a\nb")],
+    ["String.linesWithSeparators", EffString.linesWithSeparators("a\nb")],
+    ["Cron.sequence", Cron.sequence(Cron.parseUnsafe("0 * * * *"), new Date(0))],
+    ["Graph.bfs", Graph.bfs(Graph.directed())],
+    ["Channel.empty", Channel.empty],
+    ["TxChunk.makeUnsafe", TxChunk.makeUnsafe([1])],
+    ["TxRef.makeUnsafe", TxRef.makeUnsafe(0)],
+    ["TxDeferred.make", runContainedSync(TxDeferred.make())],
+    ["TxHashMap.empty", runContainedSync(TxHashMap.empty())],
+    ["TxHashSet.empty", runContainedSync(TxHashSet.empty())],
+    ["TxPriorityQueue.empty", runContainedSync(TxPriorityQueue.empty())],
+    ["TxPubSub.unbounded", runContainedSync(TxPubSub.unbounded())],
+    ["TxQueue.unbounded", runContainedSync(TxQueue.unbounded())],
+    ["TxReentrantLock.make", runContainedSync(TxReentrantLock.make())],
+    ["TxSemaphore.make", runContainedSync(TxSemaphore.make(1))],
+    ["TxSubscriptionRef.make", runContainedSync(TxSubscriptionRef.make(0))],
+    [
+      "Cache.make",
+      runContainedSync(Cache.make({ capacity: 1, lookup: () => Effect.succeed(1) })),
+    ],
+    [
+      "ScopedCache.make",
+      runContainedSync(
+        Effect.scoped(ScopedCache.make({ capacity: 1, lookup: () => Effect.succeed(1) })),
+      ),
+    ],
+    ["ScopedRef.make", runContainedSync(Effect.scoped(ScopedRef.make(() => 1)))],
+    ["FiberHandle.make", runContainedSync(Effect.scoped(FiberHandle.make()))],
+    ["FiberMap.make", runContainedSync(Effect.scoped(FiberMap.make()))],
+    ["FiberSet.make", runContainedSync(Effect.scoped(FiberSet.make()))],
   ];
 
   for (const [label, seed] of seeds) {
@@ -2235,16 +2345,9 @@ export const collectEffectHardeningTargets = () => {
     const parent = Object.getPrototypeOf(proto);
     const ownNames = Object.getOwnPropertyNames(proto).filter((k) => k !== "constructor");
     const ownSyms = Object.getOwnPropertySymbols(proto);
-    // Skip plain generator function prototypes whose only parent is %GeneratorPrototype%
+    const isClassCtor = isEsClassConstructor(fn);
     if (
-      parent !== null &&
-      NATIVE_BUILTIN_STOP_PROTOTYPES.has(parent) &&
-      ownNames.length === 0 &&
-      ownSyms.length === 0
-    ) {
-      return;
-    }
-    if (
+      isClassCtor ||
       ownNames.length > 0 ||
       ownSyms.length > 0 ||
       (parent !== null && parent !== Object.prototype)
@@ -2483,7 +2586,7 @@ export const findUnhardenedReachableEffectPrototypes = () => {
   };
 
   // (1) Independent walk of every own function/object on Effect with non-Exit probes
-  const EFFECT_RUNNER_SKIP_RE = /^run(?:Sync|SyncExit|Promise|PromiseExit|Fork|Callback)$/;
+  const EFFECT_RUNNER_SKIP_RE = /^(?:run|fork)/i;
   const probeSync = Effect.sync(() => 1);
   const probeFail = Effect.map(Effect.fail("e"), (x) => x);
   const probeArgsMatrix = [
@@ -2502,6 +2605,7 @@ export const findUnhardenedReachableEffectPrototypes = () => {
     [probeSync, () => Effect.void],
     [probeSync, () => probeSync, () => Effect.void],
     [probeSync, Layer.empty],
+    [Context.empty()],
     [probeSync, __HardenServiceProbe, {}],
     [probeSync, "s", { captureStackTrace: false }],
     [Duration.millis(1)],
@@ -2556,48 +2660,11 @@ export const findUnhardenedReachableEffectPrototypes = () => {
     }
   }
 
-  // (2) Independent walk of allowlisted src/ namespaces + key runtime Effect namespaces
-  const discoveryNamespaces = [
-    ["Cause", Cause],
-    ["Context", Context],
-    ["Data", Data],
-    ["Effect", Effect],
-    ["Layer", Layer],
-    ["Option", Option],
-    ["Schema", Schema],
-    ["SchemaGetter", SchemaGetter],
-    ["Config", Config],
-    ["ConfigProvider", ConfigProvider],
-    ["Metric", Metric],
-    ["DateTime", DateTime],
-    ["Semaphore", Semaphore],
-    ["PartitionedSemaphore", PartitionedSemaphore],
-    ["Latch", Latch],
-    ["Effectable", Effectable],
-    ["Exit", Exit],
-    ["Result", Result],
-    ["Chunk", Chunk],
-    ["HashMap", HashMap],
-    ["HashSet", HashSet],
-    ["Queue", Queue],
-    ["PubSub", PubSub],
-    ["Ref", Ref],
-    ["SynchronizedRef", SynchronizedRef],
-    ["SubscriptionRef", SubscriptionRef],
-    ["Deferred", Deferred],
-    ["Scope", Scope],
-    ["Redacted", Redacted],
-    ["Duration", Duration],
-    ["BigDecimal", BigDecimal],
-    ["Match", Match],
-    ["Optic", Optic],
-    ["Newtype", Newtype],
-    ["Schedule", Schedule],
-    ["Stream", Stream],
-    ["Sink", Sink],
-    ["Tracer", Tracer],
-    ["Logger", Logger],
-  ];
+  // (2) Independent walk of ALL EffectPkg module namespaces (superset of allowlisted src/ namespaces)
+  const discoveryNamespaces = DISCOVERY_EFFECT_NAMESPACE_NAMES.map((name) => [
+    name,
+    EffectPkg[name],
+  ]);
 
   for (const [nsName, ns] of discoveryNamespaces) {
     if (ns === null || ns === undefined || typeof ns !== "object") {
@@ -2617,19 +2684,36 @@ export const findUnhardenedReachableEffectPrototypes = () => {
           const parent = Object.getPrototypeOf(proto);
           const ownNames = Object.getOwnPropertyNames(proto).filter((k) => k !== "constructor");
           const ownSyms = Object.getOwnPropertySymbols(proto);
+          const isClassCtor = isEsClassConstructor(memberValue);
           if (
-            !(
-              parent !== null &&
-              NATIVE_BUILTIN_STOP_PROTOTYPES.has(parent) &&
-              ownNames.length === 0 &&
-              ownSyms.length === 0
-            ) &&
-            (ownNames.length > 0 ||
-              ownSyms.length > 0 ||
-              (parent !== null && parent !== Object.prototype))
+            isClassCtor ||
+            ownNames.length > 0 ||
+            ownSyms.length > 0 ||
+            (parent !== null && parent !== Object.prototype)
           ) {
             checkProtoObject(`${nsName}.${memberKey}.prototype`, proto);
             walkProtoChain(`${nsName}.${memberKey}.prototype`, proto);
+            if (!Context.isReference(memberValue)) {
+              checkProtoObject(`${nsName}.${memberKey}`, memberValue);
+              let superCtor = Object.getPrototypeOf(memberValue);
+              let superDepth = 0;
+              while (
+                typeof superCtor === "function" &&
+                !NATIVE_BUILTIN_STOP_PROTOTYPES.has(superCtor) &&
+                superCtor !== Function.prototype &&
+                !isNativeFunction(superCtor) &&
+                !Context.isReference(superCtor)
+              ) {
+                checkProtoObject(
+                  superDepth === 0
+                    ? `${nsName}.${memberKey}.ctorSuper`
+                    : `${nsName}.${memberKey}.ctorSuper#${String(superDepth)}`,
+                  superCtor,
+                );
+                superCtor = Object.getPrototypeOf(superCtor);
+                superDepth += 1;
+              }
+            }
           }
         }
       } else if (typeof memberValue === "object" && memberValue[Symbol.toStringTag] !== "Module") {
@@ -2645,7 +2729,7 @@ export const findUnhardenedReachableEffectPrototypes = () => {
     }
   }
 
-  // Representative factory outputs across probed namespaces
+  // Representative pure synchronous factory outputs across probed namespaces (zero Effect runs)
   const sampleDiscoveryExternalSpan = Tracer.externalSpan({
     spanId: "0000000000000002",
     traceId: "00000000000000000000000000000002",
@@ -2676,12 +2760,10 @@ export const findUnhardenedReachableEffectPrototypes = () => {
     ["Semaphore.makeUnsafe", () => Semaphore.makeUnsafe(1)],
     ["PartitionedSemaphore.makeUnsafe", () => PartitionedSemaphore.makeUnsafe({ permits: 1 })],
     ["Latch.makeUnsafe", () => Latch.makeUnsafe()],
-    ["PubSub.bounded(1)", () => runContainedSync(PubSub.bounded(1))],
-    ["PubSub.bounded(2)", () => runContainedSync(PubSub.bounded(2))],
-    ["PubSub.bounded(3)", () => runContainedSync(PubSub.bounded(3))],
-    ["PubSub.unbounded", () => runContainedSync(PubSub.unbounded())],
-    ["PubSub.dropping", () => runContainedSync(PubSub.dropping(1))],
-    ["PubSub.sliding", () => runContainedSync(PubSub.sliding(1))],
+    ["PubSub.makeAtomicBounded(1)", () => PubSub.makeAtomicBounded(1)],
+    ["PubSub.makeAtomicBounded(2)", () => PubSub.makeAtomicBounded(2)],
+    ["PubSub.makeAtomicBounded(3)", () => PubSub.makeAtomicBounded(3)],
+    ["PubSub.makeAtomicUnbounded", () => PubSub.makeAtomicUnbounded()],
     ["Optic.id", () => Optic.id()],
     ["Optic.key", () => Optic.id().key("a")],
     ["Optic.some", () => Optic.some()],
@@ -2694,6 +2776,16 @@ export const findUnhardenedReachableEffectPrototypes = () => {
     ["Tracer.make", () => Tracer.make({ span: () => sampleDiscoveryExternalSpan })],
     ["Tracer.externalSpan", () => sampleDiscoveryExternalSpan],
     ["Sink.drain", () => Sink.drain],
+    ["Arbitrary.Constant", () => Arbitrary.Constant(1)],
+    ["ExecutionPlan.make", () => ExecutionPlan.make({ provide: Effect.void })],
+    ["Glob.make", () => Glob.make("*.ts")],
+    ["String.linesIterator", () => EffString.linesIterator("a\nb")],
+    ["String.linesWithSeparators", () => EffString.linesWithSeparators("a\nb")],
+    ["Cron.sequence", () => Cron.sequence(Cron.parseUnsafe("0 * * * *"), new Date(0))],
+    ["Graph.bfs", () => Graph.bfs(Graph.directed())],
+    ["Channel.empty", () => Channel.empty],
+    ["TxChunk.makeUnsafe", () => TxChunk.makeUnsafe([1])],
+    ["TxRef.makeUnsafe", () => TxRef.makeUnsafe(0)],
   ];
 
   for (const [label, factory] of factorySamples) {
