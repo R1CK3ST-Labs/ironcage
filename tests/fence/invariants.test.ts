@@ -1723,7 +1723,8 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.failedLabel).toBe("unfreezable.proxy");
   }, 60_000);
 
-  it("keeps docs/threat-model.md, CHANGELOG.md, docs/fence-lock.md, docs/walkthrough.md, and docs/reviewer.md truthful on H1-H10 boundaries and known residuals (H10)", () => {
+  it("keeps README.md, docs/threat-model.md, CHANGELOG.md, docs/fence-lock.md, docs/walkthrough.md, and docs/reviewer.md truthful on H1-H10 and Round 12 boundaries and known residuals (H10, R14-3, R14-6)", () => {
+    const readme = readRepoText("README.md");
     const threatModel = readRepoText("docs/threat-model.md");
     const changelog = readRepoText("CHANGELOG.md");
     const fenceLockDoc = readRepoText("docs/fence-lock.md");
@@ -1731,6 +1732,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     const reviewer = readRepoText("docs/reviewer.md");
 
     for (const [docName, docText] of [
+      ["README.md", readme],
       ["docs/threat-model.md", threatModel],
       ["CHANGELOG.md", changelog],
       ["docs/fence-lock.md", fenceLockDoc],
@@ -1752,11 +1754,90 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
         "isClassifiedBox",
         "hardenIntrinsics({ throwOnFailure: false })",
         'import { hardenIntrinsics } from "ironcage/harden"',
+        "intentionally keep their own function instance extensible",
+        "extensible on their own function instance",
+        "Context.js:617",
+        "if any reachable prototype or",
       ]) {
         expect(docText, `${docName} must not contain stale claim: ${bannedClaim}`).not.toContain(
           bannedClaim,
         );
       }
+    }
+
+    // R14-3: exact synchronized discovery-walk scope wording across all 4 security docs
+    const synchronizedDiscoveryWalkWording =
+      "`findUnhardenedReachableEffectPrototypes()` walks all `EffectPkg` module exports (`DISCOVERY_EFFECT_NAMESPACE_NAMES`, derived from canonical `ALLOWED_SRC_EFFECT_IMPORTS` plus every remaining `EffectPkg` `Module` namespace, skipping native built-in stop prototypes and ephemeral probe objects) and the public `Effect.*` combinator surface (with non-Exit probes, excluding `run*`/`fork*` runners and unexported private factories) plus representative pure synchronous factories and all 29 `Context.Reference` instances, failing closed (`ironcage/harden check failed (...)`) if any prototype, `Context.Reference` descriptor lock, or `~effect/Effect/evaluate` carrier reachable across that walked surface remains extensible, writable, or configurable.";
+
+    for (const [docName, docText] of [
+      ["README.md", readme],
+      ["CHANGELOG.md", changelog],
+      ["docs/threat-model.md", threatModel],
+      ["docs/fence-lock.md", fenceLockDoc],
+    ] as const) {
+      expect(docText, `${docName} must include exact R14-3 discovery-walk wording`).toContain(
+        synchronizedDiscoveryWalkWording,
+      );
+      // R14-1: all 29/29 Context.Reference instances locked & frozen, 0 writable for cli-runtime
+      expect(docText, `${docName} must document 29/29 Context.Reference hardening`).toContain(
+        "29/29",
+      );
+      expect(docText, `${docName} must document installCliRootContainmentHook()`).toContain(
+        "installCliRootContainmentHook()",
+      );
+      expect(docText, `${docName} must document 0 writable Context.Reference instances`).toContain(
+        "**0** `Context.Reference` instances stay writable for `cli-runtime`",
+      );
+      // I-1: exact 5 unlock-eligible host globals in UNLOCK_ELIGIBLE_HOST_GLOBALS
+      expect(docText, `${docName} must reference UNLOCK_ELIGIBLE_HOST_GLOBALS`).toContain(
+        "UNLOCK_ELIGIBLE_HOST_GLOBALS",
+      );
+      for (const eligibleGlobal of [
+        "`fetch`",
+        "`setTimeout`",
+        "`clearTimeout`",
+        "`setInterval`",
+        "`clearInterval`",
+      ]) {
+        expect(
+          docText,
+          `${docName} must list unlock-eligible global ${eligibleGlobal}`,
+        ).toContain(eligibleGlobal);
+      }
+      expect(docText, `${docName} must document WebIDL Symbol.toStringTag exclusion`).toContain(
+        "prototype[Symbol.toStringTag]",
+      );
+    }
+
+    // R14-6: effect@4.1.4 tested version & fail-closed caret upgrade guidance across README, CHANGELOG, threat-model
+    const upgradeGuidanceWording =
+      'This release is tested against `effect@4.1.4`. Because `hardenRuntime()` fails closed on any unhardened prototype, `Context.Reference` descriptor lock, or `~effect/Effect/evaluate` carrier discovered across the walked `EffectPkg` module exports and public `Effect.*` combinator surface at startup, upgrading to a newer `effect` `4.x` version under the caret dependency `"effect": "^4.1.2"` may cause `hardenRuntime()` to throw fatally at startup (`ironcage/harden check failed (...)`). Pin `effect` to `4.1.4` or run a staging smoke test of `hardenRuntime()` before rollout when upgrading `effect`.';
+
+    for (const [docName, docText] of [
+      ["README.md", readme],
+      ["CHANGELOG.md", changelog],
+      ["docs/threat-model.md", threatModel],
+    ] as const) {
+      expect(docText, `${docName} must include R14-6 effect@4.1.4 upgrade guidance`).toContain(
+        upgradeGuidanceWording,
+      );
+    }
+
+    // R14-2: non-type-driven AST taint tracking in docs/threat-model.md and CHANGELOG.md
+    for (const [docName, docText] of [
+      ["docs/threat-model.md", threatModel],
+      ["CHANGELOG.md", changelog],
+    ] as const) {
+      expect(docText, `${docName} must document non-type-driven AST taint tracking`).toContain(
+        "non-type-driven AST taint",
+      );
+      expect(docText, `${docName} must document cross-module helper declarations`).toContain(
+        "cross-module helper declarations",
+      );
+      expect(
+        docText,
+        `${docName} must document runtime hardening check failed stderr copy (I-5)`,
+      ).toContain("ironcage: runtime hardening check failed");
     }
 
     expect(threatModel).toContain("KNOWN RESIDUAL");
@@ -3384,7 +3465,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(hardened.hasZodErrorSuper).toBe(true);
   }, 60_000);
 
-  it("freezes Effect error-subclass, superclass, and module constructors while preserving Context.Reference mutability and consumer Data.TaggedError subclasses (R13-4, R14-5b)", () => {
+  it("freezes Effect error-subclass, superclass, and module constructors while locking all 29 Context.Reference instances and consumer Data.TaggedError subclasses (R13-4, R14-5b)", () => {
     const res = probeEffectConstructorsFrozen();
     expect(res.status, res.stderr).toBe(0);
     const AttemptSchema = z.object({
