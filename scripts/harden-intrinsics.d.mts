@@ -99,6 +99,8 @@ export interface EffectHardeningTarget {
   readonly kind: "tamed-proto" | "value" | "context-ref";
 }
 
+export function allocateUniqueInventoryLabel(seenLabels: Set<string>, rawLabel: string): string;
+
 export function collectEffectHardeningTargets(): readonly EffectHardeningTarget[];
 
 export function hardenEffectPrimitives(): SubHardenReport;

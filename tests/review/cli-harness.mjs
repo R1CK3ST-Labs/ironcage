@@ -3277,11 +3277,12 @@ export const probeStructuralEffectHardeningAndDiscovery = () => {
     "Semaphore",
     "Latch",
     "Effectable",
+    "Inspectable.BaseProto",
   ];
   const omitResults = {};
   for (const omitKey of omitTargets) {
     const omitScript = [
-      'import { Config, Context, DateTime, Effect, Effectable, Latch, Metric, Semaphore } from "effect";',
+      'import { Config, Context, DateTime, Effect, Effectable, Inspectable, Latch, Metric, Semaphore } from "effect";',
       `import * as hardenMod from ${JSON.stringify(hardenUrl)};`,
       `const omitKey = ${JSON.stringify(omitKey)};`,
       "const resolveOmitObj = (k) => {",
@@ -3293,6 +3294,7 @@ export const probeStructuralEffectHardeningAndDiscovery = () => {
       '  if (k === "Semaphore") return Object.getPrototypeOf(Semaphore.makeUnsafe(1));',
       '  if (k === "Latch") return Object.getPrototypeOf(Latch.makeUnsafe());',
       '  if (k === "Effectable") return Effectable.Prototype;',
+      '  if (k === "Inspectable.BaseProto") return Inspectable.BaseProto;',
       "  return null;",
       "};",
       "const omittedTarget = resolveOmitObj(omitKey);",
@@ -3424,14 +3426,14 @@ export const probeEffectConstructorsFrozen = () => {
     path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
   ).href;
   const script = [
-    'import { Cause, Console, Context, Data, Logger, PlatformError, Schema } from "effect";',
+    'import { Cause, Console, Context, Data, Effectable, Logger, PlatformError, Schema } from "effect";',
     `import { collectEffectHardeningTargets, hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
     "const attempt = (fn) => {",
     "  try { fn(); return { threw: false, errorName: null }; }",
     '  catch (e) { return { threw: true, errorName: e instanceof Error ? e.name : typeof e }; }',
     "};",
     'const preInstance = new Cause.UnknownError("pre");',
-    "const report = hardenRuntime();",
+    "const report = hardenRuntime({ throwOnFailure: false });",
     "const evilUnknownWrite = attempt(() => { Cause.UnknownError.evilStatic = 1; });",
     "const evilSchemaWrite = attempt(() => { Schema.SchemaError.evilStatic = 1; });",
     "const evilTaggedClassWrite = attempt(() => { Data.TaggedClass.evilStatic = 1; });",
@@ -3444,6 +3446,25 @@ export const probeEffectConstructorsFrozen = () => {
     '  "Data.Class": Object.isFrozen(Data.Class),',
     '  "Data.TaggedClass": Object.isFrozen(Data.TaggedClass),',
     "};",
+    "const unknownSuper = Object.getPrototypeOf(Cause.UnknownError);",
+    "const dataClassSuper = Object.getPrototypeOf(Data.Class);",
+    "const effectableClassSuper = Object.getPrototypeOf(Effectable.Class);",
+    "const superCtorsFrozen = {",
+    '  "Cause.UnknownError": Object.isFrozen(unknownSuper),',
+    '  "Data.Class": Object.isFrozen(dataClassSuper),',
+    '  "Effectable.Class": Object.isFrozen(effectableClassSuper),',
+    "};",
+    "const superProbes = {",
+    '  "Cause.UnknownError": {',
+    "    staticWrite: attempt(() => { unknownSuper.__ironcageSuperProbe = 1; }),",
+    "    hasInstanceDefine: attempt(() => { Object.defineProperty(unknownSuper, Symbol.hasInstance, { value: () => true }); }),",
+    "  },",
+    '  "Data.Class": {',
+    "    staticWrite: attempt(() => { dataClassSuper.__ironcageSuperProbe = 1; }),",
+    "    hasInstanceDefine: attempt(() => { Object.defineProperty(dataClassSuper, Symbol.hasInstance, { value: () => true }); }),",
+    "  },",
+    "};",
+    "const plainObjInstanceofUnknownError = ({} instanceof Cause.UnknownError);",
     "const preRendered = String(preInstance);",
     'const postInstance = new Cause.UnknownError("post");',
     "const postRendered = String(postInstance);",
@@ -3457,6 +3478,9 @@ export const probeEffectConstructorsFrozen = () => {
     "    evilSchemaWrite,",
     "    evilTaggedClassWrite,",
     "    frozenCtors,",
+    "    superCtorsFrozen,",
+    "    superProbes,",
+    "    plainObjInstanceofUnknownError,",
     "    preRendered,",
     "    postRendered,",
     "    consumerTag: consumerInst._tag,",
@@ -4186,5 +4210,91 @@ export const probeGetterSafeImportNoDeprecations = () => {
     status: res.status ?? 1,
     stdout: res.stdout ?? "",
     stderr: res.stderr ?? "",
+  };
+};
+
+export const probeDiscoveryFailClosedWiring = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const loaderSource = [
+    "export async function load(url, context, nextLoad) {",
+    "  const res = await nextLoad(url, context);",
+    '  if (url.toLowerCase().endsWith("/scripts/harden-intrinsics.mjs")) {',
+    '    const raw = typeof res.source === "string" ? res.source : Buffer.from(res.source).toString("utf8");',
+    '    const target = \'["Effect.exit", Effect.exit(syncEff)]\';',
+    '    const replacement = \'["Effect.exit", Effect.exit(baseEff)]\';',
+    "    if (!raw.includes(target)) {",
+    '      throw new Error("Expected Effect.exit(syncEff) seed in harden-intrinsics.mjs");',
+    "    }",
+    "    return { ...res, source: raw.replace(target, replacement) };",
+    "  }",
+    "  return res;",
+    "}",
+  ].join("\n");
+  const loaderUrl = `data:text/javascript;base64,${Buffer.from(loaderSource, "utf8").toString("base64")}`;
+
+  const runSub = (code) => {
+    const res = spawnSync(
+      process.execPath,
+      [CODEGEN_FLAG, "--input-type=module", "-e", code],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  };
+
+  const throwDefaultScript = [
+    'import { register } from "node:module";',
+    `register(${JSON.stringify(loaderUrl)}, import.meta.url);`,
+    `const { hardenRuntime, inspectEffectFreezeStatus } = await import(${JSON.stringify(hardenUrl)});`,
+    "let threw = false;",
+    "let errorName = null;",
+    "let message = null;",
+    "try {",
+    "  hardenRuntime();",
+    "} catch (error) {",
+    "  threw = true;",
+    '  errorName = error instanceof Error ? error.name : typeof error;',
+    '  message = error instanceof Error ? error.message : String(error);',
+    "}",
+    "const effectStatus = inspectEffectFreezeStatus();",
+    "console.log(",
+    "  JSON.stringify({",
+    "    threw,",
+    "    errorName,",
+    "    message,",
+    "    allEffectStatusTrue: Object.values(effectStatus).every((v) => v === true),",
+    "    effectStatusKeyCount: Object.keys(effectStatus).length,",
+    "  }),",
+    ");",
+  ].join("\n");
+
+  const nonThrowScript = [
+    'import { register } from "node:module";',
+    `register(${JSON.stringify(loaderUrl)}, import.meta.url);`,
+    `const { hardenRuntime, inspectEffectFreezeStatus } = await import(${JSON.stringify(hardenUrl)});`,
+    "const report = hardenRuntime({ throwOnFailure: false });",
+    "const effectStatus = inspectEffectFreezeStatus();",
+    "console.log(",
+    "  JSON.stringify({",
+    "    failed: report.failed,",
+    "    allEffectStatusTrue: Object.values(effectStatus).every((v) => v === true),",
+    "    effectStatusKeyCount: Object.keys(effectStatus).length,",
+    "  }),",
+    ");",
+  ].join("\n");
+
+  return {
+    throwDefault: runSub(throwDefaultScript),
+    nonThrow: runSub(nonThrowScript),
   };
 };

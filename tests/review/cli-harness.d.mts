@@ -220,6 +220,11 @@ export function probeTightenedUnlockedGlobalsMatrix(): {
 
 export function probeGetterSafeImportNoDeprecations(): CliResult;
 
+export function probeDiscoveryFailClosedWiring(): {
+  readonly throwDefault: CliResult;
+  readonly nonThrow: CliResult;
+};
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

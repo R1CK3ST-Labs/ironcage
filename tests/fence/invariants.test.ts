@@ -45,7 +45,11 @@ import {
   runCodegenBootstrap,
   stripCodegenFlags,
 } from "../../scripts/bootstrap-codegen.mjs";
-import { EXPLICIT_INTRINSIC_NAMES, SKIPPED_PROTOTYPES } from "../../scripts/harden-intrinsics.mjs";
+import {
+  allocateUniqueInventoryLabel,
+  EXPLICIT_INTRINSIC_NAMES,
+  SKIPPED_PROTOTYPES,
+} from "../../scripts/harden-intrinsics.mjs";
 import {
   isAllowedHarnessWritePath,
   probeAllGlobalThisBindingsLockedAndRedactPrimordials,
@@ -57,6 +61,7 @@ import {
   probeContextReferencesHardenedAndCliHook,
   probeDenylistHeadersRejected,
   probeDerivedDenylistAndUnknownUnlockedGlobals,
+  probeDiscoveryFailClosedWiring,
   probeEffectAndZodFullHardeningBehavioral,
   probeEffectAndZodInstancePrototypesHardened,
   probeEffectConstructorsFrozen,
@@ -3298,6 +3303,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       "Semaphore",
       "Latch",
       "Effectable",
+      "Inspectable.BaseProto",
     ]) {
       const subRes = res.omitResults[omitKey];
       expect(subRes?.status, `omit ${omitKey} stderr: ${subRes?.stderr ?? ""}`).toBe(0);
@@ -3305,6 +3311,9 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       expect(omitParsed.hasFn, `omit ${omitKey} hasFn`).toBe(true);
       expect(omitParsed.omittedIsFrozen, `omit ${omitKey} omittedIsFrozen`).toBe(false);
       expect(omitParsed.foundCount, `omit ${omitKey} detected`).toBeGreaterThanOrEqual(1);
+      if (omitKey === "Inspectable.BaseProto") {
+        expect(omitParsed.foundLabels, `omit ${omitKey} labels`).toContain("Inspectable.BaseProto");
+      }
       expect(omitParsed.firstError, `omit ${omitKey} error copy`).toContain(
         "Post-hardening Effect discovery completeness check",
       );
@@ -3375,12 +3384,16 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(hardened.hasZodErrorSuper).toBe(true);
   }, 60_000);
 
-  it("freezes Effect error-subclass and module constructors while preserving Context.Reference mutability and consumer Data.TaggedError subclasses (R13-4)", () => {
+  it("freezes Effect error-subclass, superclass, and module constructors while preserving Context.Reference mutability and consumer Data.TaggedError subclasses (R13-4, R14-5b)", () => {
     const res = probeEffectConstructorsFrozen();
     expect(res.status, res.stderr).toBe(0);
     const AttemptSchema = z.object({
       threw: z.boolean(),
       errorName: z.string().nullable(),
+    });
+    const SuperProbeSchema = z.object({
+      staticWrite: AttemptSchema,
+      hasInstanceDefine: AttemptSchema,
     });
     const parsed = z
       .object({
@@ -3389,6 +3402,9 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
         evilSchemaWrite: AttemptSchema,
         evilTaggedClassWrite: AttemptSchema,
         frozenCtors: z.record(z.string(), z.boolean()),
+        superCtorsFrozen: z.record(z.string(), z.boolean()),
+        superProbes: z.record(z.string(), SuperProbeSchema),
+        plainObjInstanceofUnknownError: z.boolean(),
         preRendered: z.string(),
         postRendered: z.string(),
         consumerTag: z.string(),
@@ -3412,6 +3428,23 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       "Data.TaggedClass",
     ]) {
       expect(parsed.frozenCtors[ctorName], `${ctorName} frozen`).toBe(true);
+    }
+    expect(parsed.plainObjInstanceofUnknownError).toBe(false);
+    for (const superName of ["Cause.UnknownError", "Data.Class", "Effectable.Class"]) {
+      expect(parsed.superCtorsFrozen[superName], `${superName} superCtor frozen`).toBe(true);
+    }
+    for (const superName of ["Cause.UnknownError", "Data.Class"]) {
+      expect(parsed.superProbes[superName]?.staticWrite, `${superName} super staticWrite`).toEqual({
+        threw: true,
+        errorName: "TypeError",
+      });
+      expect(
+        parsed.superProbes[superName]?.hasInstanceDefine,
+        `${superName} super Symbol.hasInstance`,
+      ).toEqual({
+        threw: true,
+        errorName: "TypeError",
+      });
     }
     expect(parsed.preRendered).toContain("UnknownError");
     expect(parsed.postRendered).toContain("UnknownError");
@@ -3854,4 +3887,56 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(res.status, res.stderr).toBe(0);
     expect(res.stderr).toBe("");
   }, 60_000);
+
+  it("wires Effect discovery completeness failures into hardenRuntime fail-closed default and non-throw reporting (R14-5a)", () => {
+    const res = probeDiscoveryFailClosedWiring();
+
+    expect(res.throwDefault.status, res.throwDefault.stderr).toBe(0);
+    const throwDefault = z
+      .object({
+        threw: z.boolean(),
+        errorName: z.string().nullable(),
+        message: z.string().nullable(),
+        allEffectStatusTrue: z.boolean(),
+        effectStatusKeyCount: z.number(),
+      })
+      .parse(JSON.parse(res.throwDefault.stdout.trim()));
+
+    expect(throwDefault.threw).toBe(true);
+    expect(throwDefault.errorName).toBe("Error");
+    expect(throwDefault.message).toMatch(
+      /ironcage\/harden check failed \(Effect\.exit\.prototype\): Post-hardening Effect discovery completeness check /,
+    );
+    expect(throwDefault.allEffectStatusTrue).toBe(true);
+    expect(throwDefault.effectStatusKeyCount).toBeGreaterThan(0);
+
+    expect(res.nonThrow.status, res.nonThrow.stderr).toBe(0);
+    const nonThrow = z
+      .object({
+        failed: z.array(z.object({ label: z.string(), error: z.string() })),
+        allEffectStatusTrue: z.boolean(),
+        effectStatusKeyCount: z.number(),
+      })
+      .parse(JSON.parse(res.nonThrow.stdout.trim()));
+
+    expect(
+      nonThrow.failed.some(
+        (entry) =>
+          entry.label === "Effect.exit.prototype" &&
+          entry.error.includes("Post-hardening Effect discovery completeness check"),
+      ),
+      `expected Effect.exit.prototype discovery failure, got: ${JSON.stringify(nonThrow.failed)}`,
+    ).toBe(true);
+    expect(nonThrow.allEffectStatusTrue).toBe(true);
+    expect(nonThrow.effectStatusKeyCount).toBeGreaterThan(0);
+  }, 60_000);
+
+  it("disambiguates colliding inventory labels with deterministic #N suffixes via allocateUniqueInventoryLabel (R14-5c)", () => {
+    const seen = new Set<string>();
+    expect(allocateUniqueInventoryLabel(seen, "dup")).toBe("dup");
+    expect(allocateUniqueInventoryLabel(seen, "dup")).toBe("dup#1");
+    expect(allocateUniqueInventoryLabel(seen, "dup")).toBe("dup#2");
+    expect(allocateUniqueInventoryLabel(seen, "other")).toBe("other");
+    expect([...seen]).toEqual(["dup", "dup#1", "dup#2", "other"]);
+  });
 });

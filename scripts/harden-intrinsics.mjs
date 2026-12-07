@@ -31,7 +31,6 @@ const {
   HashMap,
   HashRing,
   HashSet,
-  Inspectable,
   Latch,
   Layer,
   Logger,
@@ -45,13 +44,11 @@ const {
   Optic,
   Option,
   PartitionedSemaphore,
-  Pipeable,
   PubSub,
   Queue,
   Rational,
   Redacted,
   Ref,
-  Request,
   RequestResolver,
   Resource,
   Result,
@@ -1392,6 +1389,19 @@ class __ZodHardeningProbe {}
 
 let cachedZodHardeningTargets = null;
 
+export const allocateUniqueInventoryLabel = (seenLabels, rawLabel) => {
+  let uniqueLabel = rawLabel;
+  if (seenLabels.has(uniqueLabel)) {
+    let suffix = 1;
+    while (seenLabels.has(`${rawLabel}#${String(suffix)}`)) {
+      suffix += 1;
+    }
+    uniqueLabel = `${rawLabel}#${String(suffix)}`;
+  }
+  seenLabels.add(uniqueLabel);
+  return uniqueLabel;
+};
+
 export const collectZodHardeningTargets = () => {
   if (cachedZodHardeningTargets !== null) {
     return [...cachedZodHardeningTargets];
@@ -1501,15 +1511,7 @@ export const collectZodHardeningTargets = () => {
       return;
     }
     seen.add(target);
-    let uniqueLabel = label;
-    if (seenLabels.has(uniqueLabel)) {
-      let suffix = 1;
-      while (seenLabels.has(`${label}#${String(suffix)}`)) {
-        suffix += 1;
-      }
-      uniqueLabel = `${label}#${String(suffix)}`;
-    }
-    seenLabels.add(uniqueLabel);
+    const uniqueLabel = allocateUniqueInventoryLabel(seenLabels, label);
     targets.push(Object.freeze({ label: uniqueLabel, target, kind }));
   };
   const walkProtoChain = (fallbackPrefix, obj) => {
@@ -1973,15 +1975,7 @@ export const collectEffectHardeningTargets = () => {
       return;
     }
     seenTargets.add(target);
-    let uniqueLabel = label;
-    if (seenLabels.has(uniqueLabel)) {
-      let suffix = 1;
-      while (seenLabels.has(`${label}#${String(suffix)}`)) {
-        suffix += 1;
-      }
-      uniqueLabel = `${label}#${String(suffix)}`;
-    }
-    seenLabels.add(uniqueLabel);
+    const uniqueLabel = allocateUniqueInventoryLabel(seenLabels, label);
     targets.push(Object.freeze({ label: uniqueLabel, target, kind }));
   };
 
@@ -2082,9 +2076,6 @@ export const collectEffectHardeningTargets = () => {
       ? [["Effect.withFiberSucceed", Effect.withFiberSucceed(() => 0)]]
       : []),
     ["Effect.yieldNow", Effect.yieldNow],
-    ...(typeof Effect.yieldNowWith === "function"
-      ? [["Effect.yieldNowWith", Effect.yieldNowWith(0)]]
-      : []),
     ["Effect.never", Effect.never],
     ["Effect.interrupt", Effect.interrupt],
     ["Effect.fiber", Effect.fiber],
@@ -2332,15 +2323,6 @@ export const collectEffectHardeningTargets = () => {
     ) {
       addProtoChain(`${label}.strategy`, seed.strategy);
     }
-  }
-
-  for (const [label, proto] of [
-    ["Inspectable.BaseProto", Inspectable.BaseProto],
-    ["Pipeable.Prototype", Pipeable.Prototype],
-    ["Request.RequestPrototype", Request.RequestPrototype],
-  ]) {
-    addTarget(label, proto, "tamed-proto");
-    addProtoChain(label, proto);
   }
 
   for (const [label, singleton] of [
@@ -2881,9 +2863,6 @@ export const findUnhardenedReachableEffectPrototypes = () => {
         "Post-hardening Effect discovery completeness check found unhardened reachable prototype (Effectable.Prototype)",
     });
   }
-  checkProtoObject("Inspectable.BaseProto", Inspectable.BaseProto);
-  checkProtoObject("Pipeable.Prototype", Pipeable.Prototype);
-  checkProtoObject("Request.RequestPrototype", Request.RequestPrototype);
 
   for (const [refLabel, ref] of collectEffectContextReferences()) {
     if (!isContextReferenceHardened(ref)) {
