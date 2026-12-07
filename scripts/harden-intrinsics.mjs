@@ -1616,6 +1616,55 @@ class __HardenTaggedErrorProbe extends Data.TaggedError("__HardenTaggedErrorProb
 const taggedErrorAnonBase = Object.getPrototypeOf(__HardenTaggedErrorProbe);
 const dataErrorCtor = Object.getPrototypeOf(taggedErrorAnonBase);
 const yieldableErrorCtor = Object.getPrototypeOf(dataErrorCtor);
+
+const snapshotProtoOwnValues = (proto) => {
+  const entries = [];
+  if (proto === null || proto === undefined || typeof proto !== "object") {
+    return Object.freeze(entries);
+  }
+  for (const key of Reflect.ownKeys(proto)) {
+    const desc = Object.getOwnPropertyDescriptor(proto, key);
+    if (desc !== undefined && "value" in desc) {
+      entries.push(Object.freeze([key, desc.value]));
+    }
+  }
+  return Object.freeze(entries);
+};
+
+const BASELINE_EFFECT_ERROR_PROTO_VALUES = new Map([
+  ["Data.Error.prototype", snapshotProtoOwnValues(dataErrorCtor?.prototype)],
+  ["YieldableError.prototype", snapshotProtoOwnValues(yieldableErrorCtor?.prototype)],
+]);
+
+const findEffectErrorProtoBaselineMismatches = (label, target) => {
+  const baseline = BASELINE_EFFECT_ERROR_PROTO_VALUES.get(label);
+  if (
+    baseline === undefined ||
+    target === null ||
+    target === undefined ||
+    typeof target !== "object"
+  ) {
+    return [];
+  }
+  const mismatches = [];
+  for (const [key, baselineVal] of baseline) {
+    if (!Object.hasOwn(target, key)) {
+      mismatches.push(key);
+      continue;
+    }
+    let currentVal;
+    try {
+      currentVal = target[key];
+    } catch {
+      mismatches.push(key);
+      continue;
+    }
+    if (!Object.is(currentVal, baselineVal)) {
+      mismatches.push(key);
+    }
+  }
+  return mismatches;
+};
 class __HardenServiceProbe extends Context.Service()("ironcage/__HardenServiceProbe") {}
 const serviceProbeAnonBase = Object.getPrototypeOf(__HardenServiceProbe);
 class __HardenTaggedClassProbe extends Data.TaggedClass("__HardenTaggedClassProbe") {}
@@ -1958,6 +2007,14 @@ export const hardenEffectPrimitives = () => {
     if (kind !== "tamed-proto") {
       continue;
     }
+    if (BASELINE_EFFECT_ERROR_PROTO_VALUES.has(label)) {
+      for (const key of findEffectErrorProtoBaselineMismatches(label, target)) {
+        failed.push({
+          label: `${label}.${String(key)}`,
+          error: "Pre-hardening prototype mutation detected",
+        });
+      }
+    }
     try {
       const ownKeys = Object.getOwnPropertyNames(target).filter((key) => {
         const desc = Object.getOwnPropertyDescriptor(target, key);
@@ -1995,6 +2052,9 @@ const isEffectPrototypeTamedAndFrozen = (label, target) => {
     return false;
   }
   const requireSetterOnAll = EFFECT_ERROR_BASE_PROTOTYPE_LABELS.has(label);
+  if (requireSetterOnAll && findEffectErrorProtoBaselineMismatches(label, target).length > 0) {
+    return false;
+  }
   for (const key of Object.getOwnPropertyNames(target)) {
     const desc = Object.getOwnPropertyDescriptor(target, key);
     if (desc === undefined || "value" in desc) {

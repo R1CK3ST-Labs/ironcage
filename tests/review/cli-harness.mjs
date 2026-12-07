@@ -3004,3 +3004,49 @@ export const probeSymbolGlobalThisBindingsLocked = () => {
     stderr: res.stderr ?? "",
   };
 };
+
+export const probePreHardenEffectErrorProtoPoisoning = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const script = [
+    'import { Data } from "effect";',
+    `import { hardenRuntime, inspectEffectFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    'class ProbeErr extends Data.TaggedError("ProbeErr") {}',
+    "const dataErrorCtor = Object.getPrototypeOf(Object.getPrototypeOf(ProbeErr));",
+    'dataErrorCtor.prototype.toJSON = () => "POISONED";',
+    "let defaultThrew = false;",
+    "let defaultErrorMessage = null;",
+    "try {",
+    "  hardenRuntime();",
+    "} catch (error) {",
+    "  defaultThrew = true;",
+    '  defaultErrorMessage = error instanceof Error ? error.message : String(error);',
+    "}",
+    "const nonThrowReport = hardenRuntime({ throwOnFailure: false });",
+    "const effectStatus = inspectEffectFreezeStatus();",
+    "console.log(",
+    "  JSON.stringify({",
+    "    defaultThrew,",
+    "    defaultErrorMessage,",
+    "    nonThrowFailed: nonThrowReport.failed,",
+    '    dataErrorProtoStatus: effectStatus["Data.Error.prototype"] ?? null,',
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};

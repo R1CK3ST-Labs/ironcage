@@ -72,6 +72,7 @@ import {
   probeNonEntryHostImportIroncageBin,
   probeObjectAndFunctionPrototypeOverrideTaming,
   probePackedHardenExport,
+  probePreHardenEffectErrorProtoPoisoning,
   probeRegExpCompileAndZodRegistryHardened,
   probeRegExpLegacyStaticsRemoved,
   probeSrcUsageEffectAndZodConformance,
@@ -3131,5 +3132,35 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.statusEntryLocked).toBe(true);
     expect(parsed.globalBindingsLocked).toBe(true);
     expect(parsed.failedCount).toBe(0);
+  }, 60_000);
+
+  it("detects pre-hardening poisoning of Data.Error.prototype own values fail-closed (R12-11)", () => {
+    const res = probePreHardenEffectErrorProtoPoisoning();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        defaultThrew: z.boolean(),
+        defaultErrorMessage: z.string().nullable(),
+        nonThrowFailed: z.array(
+          z.object({
+            label: z.string(),
+            error: z.string(),
+          }),
+        ),
+        dataErrorProtoStatus: z.boolean().nullable(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.defaultThrew).toBe(true);
+    expect(parsed.defaultErrorMessage).toContain("Pre-hardening prototype mutation detected");
+    expect(parsed.defaultErrorMessage).toContain("Data.Error.prototype.toJSON");
+    expect(
+      parsed.nonThrowFailed.some(
+        (entry) =>
+          entry.label === "Data.Error.prototype.toJSON" &&
+          entry.error === "Pre-hardening prototype mutation detected",
+      ),
+    ).toBe(true);
+    expect(parsed.dataErrorProtoStatus).toBe(false);
   }, 60_000);
 });
