@@ -35,6 +35,7 @@ import {
   HTTP_TRANSPORT_WIRING_FILES,
   hostImportGroups,
   isAllowedSrcPackageSpecifier,
+  LEGACY_OBJECT_ACCESSOR_PROPERTIES,
   NODE_BUILTIN_DEFAULT_DENY,
   PROTO_PROPERTY,
   REQUIRED_SRC_SYNTAX_SELECTORS,
@@ -738,6 +739,7 @@ const checkTsAgentRules = (label, config, { allowPredicate = false, allowHttpLiv
     CLASSIFIED_PROPERTY,
     CONSTRUCTOR_PROPERTY,
     PROTO_PROPERTY,
+    ...LEGACY_OBJECT_ACCESSOR_PROPERTIES,
   ]);
   if (severityOf(rules["fence/no-dynamic-computed-key"]) !== "error") {
     problems.push(`${label} must error on fence/no-dynamic-computed-key`);
@@ -809,7 +811,7 @@ const checkPiiConfig = (pii, problems) => {
     problems,
     "pii.ts restricted properties",
     namedOptions(rules["no-restricted-properties"], "property"),
-    [CLASSIFIED_PROPERTY, CONSTRUCTOR_PROPERTY, PROTO_PROPERTY],
+    [CLASSIFIED_PROPERTY, CONSTRUCTOR_PROPERTY, PROTO_PROPERTY, ...LEGACY_OBJECT_ACCESSOR_PROPERTIES],
   );
   if (severityOf(rules["fence/no-dynamic-computed-key"]) !== "error") {
     problems.push("pii.ts must error on fence/no-dynamic-computed-key");
@@ -856,7 +858,7 @@ const checkSrcJsConfig = (srcJs, problems) => {
     problems,
     "src/__fence_probe__.mjs properties",
     namedOptions(rules["no-restricted-properties"], "property"),
-    [CLASSIFIED_PROPERTY, CONSTRUCTOR_PROPERTY, PROTO_PROPERTY],
+    [CLASSIFIED_PROPERTY, CONSTRUCTOR_PROPERTY, PROTO_PROPERTY, ...LEGACY_OBJECT_ACCESSOR_PROPERTIES],
   );
   if (severityOf(rules["fence/no-dynamic-computed-key"]) !== "error") {
     problems.push("src/__fence_probe__.mjs must error on fence/no-dynamic-computed-key");
@@ -886,7 +888,7 @@ const checkTestProbeConfig = (label, cfg, problems) => {
     problems,
     `${label} properties`,
     namedOptions(rules["no-restricted-properties"], "property"),
-    [CLASSIFIED_PROPERTY, CONSTRUCTOR_PROPERTY, PROTO_PROPERTY],
+    [CLASSIFIED_PROPERTY, CONSTRUCTOR_PROPERTY, PROTO_PROPERTY, ...LEGACY_OBJECT_ACCESSOR_PROPERTIES],
   );
   const groups = new Set(
     ruleOptions(rules["no-restricted-imports"]).flatMap((opt) =>
@@ -1128,7 +1130,12 @@ const inspectSrcPackageUsage = (filePath, rel, allowedPackages, isCapabilities, 
   });
 };
 
-const FORBIDDEN_COMPUTED_KEYS = new Set(["constructor", "__proto__", "prototype"]);
+const FORBIDDEN_COMPUTED_KEYS = new Set([
+  "constructor",
+  "__proto__",
+  "prototype",
+  ...LEGACY_OBJECT_ACCESSOR_PROPERTIES,
+]);
 
 const noSubTemplateString = (node) =>
   node !== null &&

@@ -64,6 +64,7 @@ import {
   probeHardenRuntimeExtraTargetFailClosed,
   probeHardenRuntimeSealedRegexesReport,
   probeJsonRebindRedactProtected,
+  probeLegacyObjectAccessorsRemoved,
   probeLockPrepareStackTraceOption,
   probeNativeErrorSubclassesHardened,
   probeNonEntryHostImportIroncageBin,
@@ -2797,5 +2798,42 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.allZodStatusTrue).toBe(true);
     expect(parsed.effectTamedProtoCount).toBeGreaterThanOrEqual(100);
     expect(parsed.zodProtoCount).toBeGreaterThanOrEqual(80);
+  }, 60_000);
+
+  it("deletes legacy Object.prototype accessors before freezing and blocks the orchestrator prototype-forging chain (R12-2)", () => {
+    const res = probeLegacyObjectAccessorsRemoved();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        exportedList: z.array(z.string()),
+        objectLegacyAccessorsRemoved: z.boolean(),
+        statusFlag: z.boolean(),
+        typeofOnObjectProto: z.record(z.string(), z.string()),
+        inPlain: z.boolean(),
+        obtainedProtoIsObjectProto: z.boolean(),
+        invokeThrew: z.boolean(),
+        invokeErrorName: z.string().nullable(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    const legacyNames = [
+      "__define" + "Getter__",
+      "__define" + "Setter__",
+      "__lookup" + "Getter__",
+      "__lookup" + "Setter__",
+    ] as const;
+
+    for (const name of legacyNames) {
+      expect(parsed.typeofOnObjectProto[name], `typeof Object.prototype.${name}`).toBe("undefined");
+    }
+    expect(parsed.inPlain).toBe(false);
+    expect(parsed.obtainedProtoIsObjectProto).toBe(false);
+    expect(parsed.invokeThrew).toBe(true);
+    expect(parsed.invokeErrorName).toBe("TypeError");
+    expect(parsed.objectLegacyAccessorsRemoved).toBe(true);
+    expect(parsed.statusFlag).toBe(true);
+    expect(parsed.failedCount).toBe(0);
+    expect(parsed.exportedList).toEqual([...legacyNames]);
   }, 60_000);
 });

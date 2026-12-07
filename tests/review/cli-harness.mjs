@@ -2434,3 +2434,69 @@ export const probeEffectAndZodFullHardeningBehavioral = () => {
     stderr: res.stderr ?? "",
   };
 };
+
+export const probeLegacyObjectAccessorsRemoved = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const legacyNames = [
+    "__define" + "Getter__",
+    "__define" + "Setter__",
+    "__lookup" + "Getter__",
+    "__lookup" + "Setter__",
+  ];
+  const lookupGetterKey = "__lookup" + "Getter__";
+  const script = [
+    `import { OBJECT_PROTOTYPE_LEGACY_ACCESSORS, hardenRuntime, inspectIntrinsicFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    `const legacyNames = ${JSON.stringify(legacyNames)};`,
+    `const lookupGetterKey = ${JSON.stringify(lookupGetterKey)};`,
+    "const report = hardenRuntime();",
+    "const status = inspectIntrinsicFreezeStatus();",
+    "const typeofOnObjectProto = Object.fromEntries(",
+    "  legacyNames.map((name) => [name, typeof Object.prototype[name]]),",
+    ");",
+    "const plain = {};",
+    "const inPlain = lookupGetterKey in plain;",
+    "const lg = plain[lookupGetterKey];",
+    "let obtainedProto = null;",
+    "let invokeThrew = false;",
+    "let invokeErrorName = null;",
+    "try {",
+    '  const protoGetter = lg.call(plain, ["__pro", "to__"].join(""));',
+    '  if (typeof protoGetter === "function") {',
+    "    obtainedProto = protoGetter.call(plain);",
+    "  }",
+    "} catch (error) {",
+    "  invokeThrew = true;",
+    '  invokeErrorName = error instanceof Error ? error.name : typeof error;',
+    "}",
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedCount: report.failed.length,",
+    "    exportedList: [...OBJECT_PROTOTYPE_LEGACY_ACCESSORS],",
+    "    objectLegacyAccessorsRemoved: status.objectLegacyAccessorsRemoved,",
+    '    statusFlag: status.frozenStatus["Object.prototype.legacyAccessorsRemoved"] ?? false,',
+    "    typeofOnObjectProto,",
+    "    inPlain,",
+    "    obtainedProtoIsObjectProto: obtainedProto === Object.prototype,",
+    "    invokeThrew,",
+    "    invokeErrorName,",
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};

@@ -299,6 +299,14 @@ export const SYNTAX_CONSTRUCTOR_SELECTORS = deepFreeze([
   "ObjectPattern > Property[key.name='__proto__'], ObjectPattern > Property[key.value='__proto__']",
   "ObjectExpression > Property[key.name='__proto__'], ObjectExpression > Property[key.value='__proto__']",
   "TSPropertySignature[key.name='__proto__'], TSPropertySignature[key.value='__proto__'], TSMethodSignature[key.name='__proto__'], PropertyDefinition[key.name='__proto__'], MethodDefinition[key.name='__proto__']",
+  "MemberExpression[computed=false][property.name=/^__(define|lookup)(Getter|Setter)__$/]",
+  "MemberExpression[computed=true][property.value=/^__(define|lookup)(Getter|Setter)__$/]",
+  "MemberExpression[computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked=/^__(define|lookup)(Getter|Setter)__$/]",
+  "ObjectPattern > Property[key.name=/^__(define|lookup)(Getter|Setter)__$/], ObjectPattern > Property[key.value=/^__(define|lookup)(Getter|Setter)__$/]",
+  "ObjectExpression > Property[key.name=/^__(define|lookup)(Getter|Setter)__$/], ObjectExpression > Property[key.value=/^__(define|lookup)(Getter|Setter)__$/]",
+  "TSPropertySignature[key.name=/^__(define|lookup)(Getter|Setter)__$/], TSPropertySignature[key.value=/^__(define|lookup)(Getter|Setter)__$/], TSMethodSignature[key.name=/^__(define|lookup)(Getter|Setter)__$/], PropertyDefinition[key.name=/^__(define|lookup)(Getter|Setter)__$/], MethodDefinition[key.name=/^__(define|lookup)(Getter|Setter)__$/]",
+  "Literal[value=/^__(define|lookup)(Getter|Setter)__$/]",
+  "TemplateLiteral[expressions.length=0][quasis.0.value.cooked=/^__(define|lookup)(Getter|Setter)__$/]",
 ]);
 
 export const SYNTAX_CONSTRUCTOR_LITERAL = "Literal[value='constructor']";
@@ -411,6 +419,12 @@ export const REQUIRED_SRC_SYNTAX_SELECTORS = deepFreeze([
 export const CLASSIFIED_PROPERTY = "__classifiedValue";
 export const CONSTRUCTOR_PROPERTY = "constructor";
 export const PROTO_PROPERTY = "__proto__";
+export const LEGACY_OBJECT_ACCESSOR_PROPERTIES = deepFreeze([
+  "__defineGetter__",
+  "__defineSetter__",
+  "__lookupGetter__",
+  "__lookupSetter__",
+]);
 
 const EXT_SUFFIX_RE = /\.(?:[cm]?[jt]sx?)$/i;
 const FUNCTION_NODE_TYPES = new Set([
@@ -798,7 +812,12 @@ const checkPackageSpecifier = ({
   }
 };
 
-const FORBIDDEN_COMPUTED_KEYS = new Set(["constructor", "__proto__", "prototype"]);
+const FORBIDDEN_COMPUTED_KEYS = new Set([
+  "constructor",
+  "__proto__",
+  "prototype",
+  ...LEGACY_OBJECT_ACCESSOR_PROPERTIES,
+]);
 
 const normalizeFsPath = (target) => {
   const resolved = path.resolve(target);

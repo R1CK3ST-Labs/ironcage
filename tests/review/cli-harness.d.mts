@@ -153,6 +153,8 @@ export function probeSrcUsageEffectAndZodConformance(): CliResult;
 
 export function probeEffectAndZodFullHardeningBehavioral(): CliResult;
 
+export function probeLegacyObjectAccessorsRemoved(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

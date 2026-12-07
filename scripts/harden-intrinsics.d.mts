@@ -1,3 +1,4 @@
+export const OBJECT_PROTOTYPE_LEGACY_ACCESSORS: readonly string[];
 export const REGEXP_LEGACY_STATICS: readonly string[];
 export const EXPLICIT_INTRINSIC_NAMES: readonly string[];
 export const KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS: readonly string[];
@@ -47,6 +48,7 @@ export function inspectIntrinsicFreezeStatus(): {
   readonly weakMapProtoFrozen: boolean;
   readonly prepareStackTraceWritable: boolean;
   readonly prepareStackTraceConfigurable: boolean;
+  readonly objectLegacyAccessorsRemoved: boolean;
   readonly regexpLegacyStaticsRemoved: boolean;
   readonly regexpCompileRemoved: boolean;
   readonly globalBindingsLocked: boolean;

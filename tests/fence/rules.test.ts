@@ -1688,4 +1688,79 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
       ).toEqual([]);
     }
   }, 60_000);
+
+  it("blocks legacy Object.prototype accessors (__defineGetter__/__defineSetter__/__lookupGetter__/__lookupSetter__) across member, literal, in, computed, destructuring, and orchestrator chain (R12-2)", async () => {
+    const legacyNames = [
+      "__define" + "Getter__",
+      "__define" + "Setter__",
+      "__lookup" + "Getter__",
+      "__lookup" + "Setter__",
+    ] as const;
+
+    for (const name of legacyNames) {
+      const cases: ReadonlyArray<readonly [string, string]> = [
+        [
+          `${name} member access`,
+          `const o: Record<string, unknown> = {};\nexport const x: unknown = o.${name};\n`,
+        ],
+        [
+          `${name} string literal`,
+          `export const k = "${name}";\n`,
+        ],
+        [
+          `${name} template literal`,
+          `export const k = \`${name}\`;\n`,
+        ],
+        [
+          `${name} in-check`,
+          `const o: Record<string, unknown> = {};\nexport const has = "${name}" in o;\n`,
+        ],
+        [
+          `${name} computed literal`,
+          `const o: Record<string, unknown> = {};\nexport const x: unknown = o["${name}"];\n`,
+        ],
+        [
+          `${name} destructuring`,
+          `const o: Record<string, unknown> = {};\nexport const { ${name}: fn } = o;\n`,
+        ],
+      ];
+      for (const [label, code] of cases) {
+        const hits = await lintSnippet("src/review/__probe_r12_2.ts", code);
+        expect(
+          hits.some(
+            (h) =>
+              h.ruleId === "no-restricted-syntax" ||
+              h.ruleId === "no-restricted-properties" ||
+              h.ruleId === "fence/no-dynamic-computed-key",
+          ),
+          `expected legacy accessor fence hit for ${label}, got: ${JSON.stringify(hits)}`,
+        ).toBe(true);
+      }
+    }
+
+    const lookupGetter = "__lookup" + "Getter__";
+    const orchestratorSnippet = [
+      "export const forgeProto = (): unknown => {",
+      "  const plain: object = {};",
+      `  if ("${lookupGetter}" in plain) {`,
+      `    const lg = plain.${lookupGetter};`,
+      '    if (typeof lg === "function") {',
+      '      return lg.call(plain, ["__pro", "to__"].join(""));',
+      "    }",
+      "  }",
+      "  return undefined;",
+      "};",
+      "",
+    ].join("\n");
+    const orchHits = await lintSnippet("src/review/__probe_r12_2_orch.ts", orchestratorSnippet);
+    expect(
+      orchHits.some(
+        (h) =>
+          h.ruleId === "no-restricted-syntax" ||
+          h.ruleId === "no-restricted-properties" ||
+          h.ruleId === "fence/no-dynamic-computed-key",
+      ),
+      `expected legacy accessor fence hit for orchestrator snippet, got: ${JSON.stringify(orchHits)}`,
+    ).toBe(true);
+  }, 60_000);
 });

@@ -13,6 +13,7 @@ import {
   fencePlugin,
   HTTP_TRANSPORT_WIRING_FILES,
   hostImportGroups,
+  LEGACY_OBJECT_ACCESSOR_PROPERTIES,
   NODE_BUILTIN_DEFAULT_DENY,
   PROTO_PROPERTY,
   SYNTAX_AMBIENT_DECLARATIONS,
@@ -85,6 +86,9 @@ const constructorSelectorMessage = (selector) => {
   if (selector.includes("__proto__")) {
     return "Access to .__proto__ and __proto__ keys is banned.";
   }
+  if (selector.includes("define|lookup")) {
+    return "Access to legacy Object.prototype accessors (__defineGetter__/__defineSetter__/__lookupGetter__/__lookupSetter__) is banned.";
+  }
   return "Access to .constructor is banned. It can reach the Function constructor.";
 };
 
@@ -142,6 +146,10 @@ const restrictedPropertiesRule = [
     property: PROTO_PROPERTY,
     message: "Access to .__proto__ is banned.",
   },
+  ...LEGACY_OBJECT_ACCESSOR_PROPERTIES.map((property) => ({
+    property,
+    message: `Access to legacy Object.prototype accessor .${property} is banned.`,
+  })),
 ];
 
 const constructorLiteralEntries = [

@@ -37,6 +37,13 @@ const {
   SynchronizedRef,
 } = EffectPkg;
 
+export const OBJECT_PROTOTYPE_LEGACY_ACCESSORS = Object.freeze([
+  "__defineGetter__",
+  "__defineSetter__",
+  "__lookupGetter__",
+  "__lookupSetter__",
+]);
+
 export const REGEXP_LEGACY_STATICS = Object.freeze([
   "input",
   "$_",
@@ -615,6 +622,23 @@ export const hardenIntrinsics = (options = {}) => {
     }
   }
 
+  for (const prop of OBJECT_PROTOTYPE_LEGACY_ACCESSORS) {
+    try {
+      delete Object.prototype[prop];
+      if (prop in Object.prototype || Object.hasOwn(Object.prototype, prop)) {
+        failed.push({
+          label: `Object.prototype.${prop}`,
+          error: `Failed to delete Object.prototype legacy accessor '${prop}'`,
+        });
+      }
+    } catch (error) {
+      failed.push({
+        label: `Object.prototype.${prop}`,
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      });
+    }
+  }
+
   for (const [label, target] of collectHiddenIntrinsics()) {
     freezeIfPresent(label, target, frozen, failed);
   }
@@ -750,6 +774,10 @@ export const inspectIntrinsicFreezeStatus = () => {
       globalBindingsLocked = false;
     }
   }
+  const objectLegacyAccessorsRemoved = OBJECT_PROTOTYPE_LEGACY_ACCESSORS.every(
+    (prop) => !(prop in Object.prototype) && !Object.hasOwn(Object.prototype, prop),
+  );
+  frozenStatus["Object.prototype.legacyAccessorsRemoved"] = objectLegacyAccessorsRemoved;
   const regexpLegacyStaticsRemoved = REGEXP_LEGACY_STATICS.every(
     (prop) => !(prop in RegExp) && !Object.hasOwn(RegExp, prop),
   );
@@ -762,6 +790,7 @@ export const inspectIntrinsicFreezeStatus = () => {
     weakMapProtoFrozen: Object.isFrozen(WeakMap.prototype),
     prepareStackTraceWritable: stackDesc?.writable ?? true,
     prepareStackTraceConfigurable: stackDesc?.configurable ?? true,
+    objectLegacyAccessorsRemoved,
     regexpLegacyStaticsRemoved,
     regexpCompileRemoved,
     globalBindingsLocked,
