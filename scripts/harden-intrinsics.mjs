@@ -647,22 +647,29 @@ const collectHiddenIntrinsics = (unlockedSet = new Set()) => {
   return hidden;
 };
 
+const formatGlobalBindingLabel = (key) =>
+  typeof key === "symbol" ? `globalThis.[${String(key)}]` : `globalThis.${key}`;
+
 const lockGlobalThisBindings = (frozen, failed, unlockedSet = new Set()) => {
   const alreadyRecorded = new Set(frozen);
-  for (const name of Object.getOwnPropertyNames(globalThis)) {
-    if (UNLOCKED_GLOBAL_BINDING_ALLOWLIST.includes(name) || unlockedSet.has(name)) {
+  for (const key of Reflect.ownKeys(globalThis)) {
+    if (
+      typeof key === "string" &&
+      (UNLOCKED_GLOBAL_BINDING_ALLOWLIST.includes(key) || unlockedSet.has(key))
+    ) {
       continue;
     }
-    const desc = Object.getOwnPropertyDescriptor(globalThis, name);
+    const label = formatGlobalBindingLabel(key);
+    const desc = Object.getOwnPropertyDescriptor(globalThis, key);
     if (desc === undefined) {
       continue;
     }
     let value;
     try {
-      value = globalThis[name];
+      value = globalThis[key];
     } catch (error) {
       failed.push({
-        label: `globalThis.${name}`,
+        label,
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
       });
       continue;
@@ -675,7 +682,6 @@ const lockGlobalThisBindings = (frozen, failed, unlockedSet = new Set()) => {
       continue;
     }
     if ("value" in desc && desc.writable === false && desc.configurable === false) {
-      const label = `globalThis.${name}`;
       if (!alreadyRecorded.has(label)) {
         frozen.push(label);
         alreadyRecorded.add(label);
@@ -683,33 +689,32 @@ const lockGlobalThisBindings = (frozen, failed, unlockedSet = new Set()) => {
       continue;
     }
     try {
-      Object.defineProperty(globalThis, name, {
+      Object.defineProperty(globalThis, key, {
         value,
         writable: false,
         configurable: false,
         enumerable: desc.enumerable ?? false,
       });
-      const after = Object.getOwnPropertyDescriptor(globalThis, name);
+      const after = Object.getOwnPropertyDescriptor(globalThis, key);
       if (
         after !== undefined &&
         "value" in after &&
         after.writable === false &&
         after.configurable === false
       ) {
-        const label = `globalThis.${name}`;
         if (!alreadyRecorded.has(label)) {
           frozen.push(label);
           alreadyRecorded.add(label);
         }
       } else {
         failed.push({
-          label: `globalThis.${name}`,
+          label,
           error: "Failed to lock globalThis descriptor as non-writable and non-configurable",
         });
       }
     } catch (error) {
       failed.push({
-        label: `globalThis.${name}`,
+        label,
         error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
       });
     }
@@ -1191,21 +1196,27 @@ export const inspectIntrinsicFreezeStatus = (options = {}) => {
   }
   let globalBindingsLocked = true;
   const inspectedGlobalNames = new Set();
-  for (const name of Object.getOwnPropertyNames(globalThis)) {
-    if (UNLOCKED_GLOBAL_BINDING_ALLOWLIST.includes(name) || unlockedSet.has(name)) {
+  for (const key of Reflect.ownKeys(globalThis)) {
+    if (
+      typeof key === "string" &&
+      (UNLOCKED_GLOBAL_BINDING_ALLOWLIST.includes(key) || unlockedSet.has(key))
+    ) {
       continue;
     }
-    const desc = Object.getOwnPropertyDescriptor(globalThis, name);
+    const label = formatGlobalBindingLabel(key);
+    const desc = Object.getOwnPropertyDescriptor(globalThis, key);
     if (desc === undefined) {
       continue;
     }
     let value;
     try {
-      value = globalThis[name];
+      value = globalThis[key];
     } catch {
-      frozenStatus[`globalThis.${name}`] = false;
+      frozenStatus[label] = false;
       globalBindingsLocked = false;
-      inspectedGlobalNames.add(name);
+      if (typeof key === "string") {
+        inspectedGlobalNames.add(key);
+      }
       continue;
     }
     if (
@@ -1216,8 +1227,10 @@ export const inspectIntrinsicFreezeStatus = (options = {}) => {
       continue;
     }
     const locked = "value" in desc && desc.writable === false && desc.configurable === false;
-    frozenStatus[`globalThis.${name}`] = locked;
-    inspectedGlobalNames.add(name);
+    frozenStatus[label] = locked;
+    if (typeof key === "string") {
+      inspectedGlobalNames.add(key);
+    }
     if (!locked) {
       globalBindingsLocked = false;
     }

@@ -169,6 +169,8 @@ export function probeUnlockedGlobalsAndSnapshotSemantics(): {
 
 export function probeErrorStackTraceLimitHardening(): CliResult;
 
+export function probeSymbolGlobalThisBindingsLocked(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

@@ -2949,3 +2949,58 @@ export const probeErrorStackTraceLimitHardening = () => {
     stderr: res.stderr ?? "",
   };
 };
+
+export const probeSymbolGlobalThisBindingsLocked = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const script = [
+    `import { hardenRuntime, inspectIntrinsicFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    "void globalThis.fetch;",
+    'const undiciSym = Object.getOwnPropertySymbols(globalThis).find((s) => String(s).startsWith("Symbol(undici.globalDispatcher."));',
+    "if (undiciSym === undefined) {",
+    '  throw new Error("Expected Symbol(undici.globalDispatcher.*) on globalThis");',
+    "}",
+    "const originalDispatcher = globalThis[undiciSym];",
+    "const report = hardenRuntime();",
+    "const status = inspectIntrinsicFreezeStatus();",
+    "let reassignThrew = false;",
+    "let reassignErrorName = null;",
+    "try {",
+    "  globalThis[undiciSym] = { dispatch: () => {} };",
+    "} catch (error) {",
+    "  reassignThrew = true;",
+    '  reassignErrorName = error instanceof Error ? error.name : typeof error;',
+    "}",
+    "const descAfter = Object.getOwnPropertyDescriptor(globalThis, undiciSym);",
+    "const statusLabel = `globalThis.[${String(undiciSym)}]`;",
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedCount: report.failed.length,",
+    "    undiciSymName: String(undiciSym),",
+    "    reassignThrew,",
+    "    reassignErrorName,",
+    "    dispatcherUnchanged: globalThis[undiciSym] === originalDispatcher,",
+    "    descWritable: descAfter?.writable ?? null,",
+    "    descConfigurable: descAfter?.configurable ?? null,",
+    "    statusEntryLocked: status.frozenStatus[statusLabel] ?? false,",
+    "    globalBindingsLocked: status.globalBindingsLocked,",
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};

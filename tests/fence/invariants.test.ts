@@ -75,6 +75,7 @@ import {
   probeRegExpCompileAndZodRegistryHardened,
   probeRegExpLegacyStaticsRemoved,
   probeSrcUsageEffectAndZodConformance,
+  probeSymbolGlobalThisBindingsLocked,
   probeUnlockedGlobalsAndSnapshotSemantics,
   probeZodRegexesHardened,
   readRepoText,
@@ -3102,5 +3103,33 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.errorNonExtensible).toBe(true);
     expect(parsed.stackLimitWritable).toBe(true);
     expect(parsed.stackLimitConfigurable).toBe(false);
+  }, 60_000);
+
+  it("locks symbol-keyed globalThis properties including Symbol(undici.globalDispatcher.*) via Reflect.ownKeys (R12-8)", () => {
+    const res = probeSymbolGlobalThisBindingsLocked();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        undiciSymName: z.string(),
+        reassignThrew: z.boolean(),
+        reassignErrorName: z.string().nullable(),
+        dispatcherUnchanged: z.boolean(),
+        descWritable: z.boolean().nullable(),
+        descConfigurable: z.boolean().nullable(),
+        statusEntryLocked: z.boolean(),
+        globalBindingsLocked: z.boolean(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.reassignThrew).toBe(true);
+    expect(parsed.reassignErrorName).toBe("TypeError");
+    expect(parsed.dispatcherUnchanged).toBe(true);
+    expect(parsed.undiciSymName).toMatch(/^Symbol\(undici\.globalDispatcher\./);
+    expect(parsed.descWritable).toBe(false);
+    expect(parsed.descConfigurable).toBe(false);
+    expect(parsed.statusEntryLocked).toBe(true);
+    expect(parsed.globalBindingsLocked).toBe(true);
+    expect(parsed.failedCount).toBe(0);
   }, 60_000);
 });
