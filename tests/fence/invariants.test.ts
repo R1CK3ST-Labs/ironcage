@@ -2312,24 +2312,45 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.registryMutatorsNeutered).toBe(true);
   }, 60_000);
 
-  it("keeps ClassifiedEmail immune to unhardened z.regexes.email.compile poisoning via frozen EMAIL_PATTERN (R10-14, R11-6)", () => {
+  it("keeps EMAIL_PATTERN module-private and ClassifiedEmail immune to unhardened and pre-captured RegExp.prototype.compile poisoning (R10-14, R11-6, R12-4)", () => {
     const res = probeClassifiedEmailIndependentOfZodRegexes();
-    expect(res.status, res.stderr).toBe(0);
-    const parsed = z
+    expect(res.unhardened.status, res.unhardened.stderr).toBe(0);
+    const unhardened = z
       .object({
+        hasEmailPatternExport: z.boolean(),
+        reachableRegexCount: z.number(),
         zEmailPoisonedAccepted: z.boolean(),
         classifiedInvalidAccepted: z.boolean(),
         classifiedInvalidIssueCode: z.string().nullable(),
         classifiedValidAccepted: z.boolean(),
-        emailPatternFrozen: z.boolean(),
       })
-      .parse(JSON.parse(res.stdout.trim()));
+      .parse(JSON.parse(res.unhardened.stdout.trim()));
 
-    expect(parsed.zEmailPoisonedAccepted).toBe(true);
-    expect(parsed.emailPatternFrozen).toBe(true);
-    expect(parsed.classifiedInvalidAccepted).toBe(false);
-    expect(parsed.classifiedInvalidIssueCode).toBe("custom");
-    expect(parsed.classifiedValidAccepted).toBe(true);
+    expect(unhardened.classifiedInvalidAccepted).toBe(false);
+    expect(unhardened.hasEmailPatternExport).toBe(false);
+    expect(unhardened.reachableRegexCount).toBe(0);
+    expect(unhardened.zEmailPoisonedAccepted).toBe(true);
+    expect(unhardened.classifiedInvalidIssueCode).toBe("custom");
+    expect(unhardened.classifiedValidAccepted).toBe(true);
+
+    expect(res.preCapturedCompile.status, res.preCapturedCompile.stderr).toBe(0);
+    const preCaptured = z
+      .object({
+        failedCount: z.number(),
+        hasEmailPatternExport: z.boolean(),
+        reachableRegexCount: z.number(),
+        classifiedInvalidAccepted: z.boolean(),
+        classifiedInvalidIssueCode: z.string().nullable(),
+        classifiedValidAccepted: z.boolean(),
+      })
+      .parse(JSON.parse(res.preCapturedCompile.stdout.trim()));
+
+    expect(preCaptured.classifiedInvalidAccepted).toBe(false);
+    expect(preCaptured.hasEmailPatternExport).toBe(false);
+    expect(preCaptured.reachableRegexCount).toBe(0);
+    expect(preCaptured.classifiedInvalidIssueCode).toBe("custom");
+    expect(preCaptured.classifiedValidAccepted).toBe(true);
+    expect(preCaptured.failedCount).toBe(0);
   }, 60_000);
 
   it("defaults requireCodegenFlag to true in hardenRuntime with check-failed error copy (R10-6)", () => {

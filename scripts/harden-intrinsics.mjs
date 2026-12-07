@@ -1285,8 +1285,11 @@ export const hardenZodGlobals = () => {
         // `def.pattern.lastIndex = 0` in strict mode before `.test()`, so freezing
         // `z.regexes.*` RegExp instances crashes `z.email().safeParse(...)`.
         // `Object.preventExtensions(value)` plus deleting `RegExp.prototype.compile`
-        // and freezing `RegExp.prototype` keeps pattern/flags immutable without
-        // breaking Zod's `lastIndex = 0` reset.
+        // and freezing `RegExp.prototype` blocks post-hardening mutation without
+        // breaking Zod's `lastIndex = 0` reset (note: a caller that pre-captured
+        // `RegExp.prototype.compile` before `hardenRuntime()` can still mutate any
+        // reachable RegExp instance in place; `ClassifiedEmail` avoids this by
+        // keeping its `EMAIL_PATTERN` module-private and unreachable).
         try {
           Object.preventExtensions(value);
           sealedRegexes.push(`zod.regexes.${key}`);

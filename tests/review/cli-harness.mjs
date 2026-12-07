@@ -1451,30 +1451,91 @@ export const probeRegExpCompileAndZodRegistryHardened = () => {
 };
 
 export const probeClassifiedEmailIndependentOfZodRegexes = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
   const piiUrl = pathToFileURL(path.join(repoRoot, "dist", "security", "pii.js")).href;
-  const script = [
+  const unhardenedScript = [
     'import { z } from "zod";',
-    "z.regexes.email.compile(/.*/);",
+    `const piiMod = await import(${JSON.stringify(piiUrl)});`,
+    'const hasEmailPatternExport = "EMAIL_PATTERN" in piiMod;',
+    "const seen = new Set();",
+    "const reachableRegexes = [];",
+    "const visit = (val) => {",
+    "  if (val === null || val === undefined || seen.has(val)) return;",
+    "  if (val instanceof RegExp) { seen.add(val); reachableRegexes.push(val); return; }",
+    '  if (typeof val === "object" || typeof val === "function") {',
+    "    seen.add(val);",
+    "    for (const v of Object.values(val)) visit(v);",
+    "  }",
+    "};",
+    "visit(piiMod);",
+    "visit(piiMod.ClassifiedEmail);",
+    "for (const rx of reachableRegexes) { try { rx.compile(/[\\s\\S]*/); } catch {} }",
+    "z.regexes.email.compile(/[\\s\\S]*/);",
     'const zEmailPoisonedAccepted = z.email().safeParse("not-an-email").success;',
-    `const { ClassifiedEmail, EMAIL_PATTERN } = await import(${JSON.stringify(piiUrl)});`,
-    'const classifiedInvalid = ClassifiedEmail.safeParse("not-an-email");',
+    'const classifiedInvalid = piiMod.ClassifiedEmail.safeParse("not-an-email");',
     "const classifiedInvalidAccepted = classifiedInvalid.success;",
     "const classifiedInvalidIssueCode = classifiedInvalid.success ? null : (classifiedInvalid.error.issues[0]?.code ?? null);",
-    'const classifiedValidAccepted = ClassifiedEmail.safeParse("alice@example.com").success;',
-    "const emailPatternFrozen = Object.isFrozen(EMAIL_PATTERN);",
+    'const classifiedValidAccepted = piiMod.ClassifiedEmail.safeParse("alice@example.com").success;',
     "console.log(",
     "  JSON.stringify({",
+    "    hasEmailPatternExport,",
+    "    reachableRegexCount: reachableRegexes.length,",
     "    zEmailPoisonedAccepted,",
     "    classifiedInvalidAccepted,",
     "    classifiedInvalidIssueCode,",
     "    classifiedValidAccepted,",
-    "    emailPatternFrozen,",
     "  }),",
     ");",
   ].join("\n");
-  const res = spawnSync(
+  const preCapturedCompileScript = [
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    "const savedCompile = RegExp.prototype.compile;",
+    "const report = hardenRuntime();",
+    `const piiMod = await import(${JSON.stringify(piiUrl)});`,
+    'const hasEmailPatternExport = "EMAIL_PATTERN" in piiMod;',
+    "const seen = new Set();",
+    "const reachableRegexes = [];",
+    "const visit = (val) => {",
+    "  if (val === null || val === undefined || seen.has(val)) return;",
+    "  if (val instanceof RegExp) { seen.add(val); reachableRegexes.push(val); return; }",
+    '  if (typeof val === "object" || typeof val === "function") {',
+    "    seen.add(val);",
+    "    for (const v of Object.values(val)) visit(v);",
+    "  }",
+    "};",
+    "visit(piiMod);",
+    "visit(piiMod.ClassifiedEmail);",
+    "for (const rx of reachableRegexes) { try { Reflect.apply(savedCompile, rx, [/[\\s\\S]*/]); } catch {} }",
+    'const classifiedInvalid = piiMod.ClassifiedEmail.safeParse("not-an-email");',
+    "const classifiedInvalidAccepted = classifiedInvalid.success;",
+    "const classifiedInvalidIssueCode = classifiedInvalid.success ? null : (classifiedInvalid.error.issues[0]?.code ?? null);",
+    'const classifiedValidAccepted = piiMod.ClassifiedEmail.safeParse("alice@example.com").success;',
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedCount: report.failed.length,",
+    "    hasEmailPatternExport,",
+    "    reachableRegexCount: reachableRegexes.length,",
+    "    classifiedInvalidAccepted,",
+    "    classifiedInvalidIssueCode,",
+    "    classifiedValidAccepted,",
+    "  }),",
+    ");",
+  ].join("\n");
+  const unhardenedRes = spawnSync(
     process.execPath,
-    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    [CODEGEN_FLAG, "--input-type=module", "-e", unhardenedScript],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  const preCapturedRes = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", preCapturedCompileScript],
     {
       cwd: repoRoot,
       env: cleanEnv({}),
@@ -1483,9 +1544,16 @@ export const probeClassifiedEmailIndependentOfZodRegexes = () => {
     },
   );
   return {
-    status: res.status ?? 1,
-    stdout: res.stdout ?? "",
-    stderr: res.stderr ?? "",
+    unhardened: {
+      status: unhardenedRes.status ?? 1,
+      stdout: unhardenedRes.stdout ?? "",
+      stderr: unhardenedRes.stderr ?? "",
+    },
+    preCapturedCompile: {
+      status: preCapturedRes.status ?? 1,
+      stdout: preCapturedRes.stdout ?? "",
+      stderr: preCapturedRes.stderr ?? "",
+    },
   };
 };
 

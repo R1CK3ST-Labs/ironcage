@@ -117,7 +117,10 @@ export function probeNonEntryHostImportIroncageBin(withCodegenFlag?: boolean): {
 
 export function probeRegExpCompileAndZodRegistryHardened(): CliResult;
 
-export function probeClassifiedEmailIndependentOfZodRegexes(): CliResult;
+export function probeClassifiedEmailIndependentOfZodRegexes(): {
+  readonly unhardened: CliResult;
+  readonly preCapturedCompile: CliResult;
+};
 
 export function probeHardenRuntimeDefaultCodegenCheck(): CliResult;
 

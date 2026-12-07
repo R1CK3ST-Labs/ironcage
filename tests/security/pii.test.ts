@@ -3,6 +3,7 @@ import { Cause, Effect, Exit, Layer, Option } from "effect";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import * as ironcage from "../../src/index.js";
+import * as piiModule from "../../src/security/pii.js";
 import { Logger } from "../../src/capabilities/logger.js";
 import {
   AuditError,
@@ -16,7 +17,6 @@ import {
   ClassifiedPhone,
   ClassifiedSecret,
   ClassifiedToken,
-  EMAIL_PATTERN,
   declassify,
   isSealedClassifiedBox,
   makeClassifiedSchema,
@@ -411,15 +411,48 @@ describe("ClassifiedPhone, ClassifiedSecret, and makeClassifiedSchema", () => {
     }
   });
 
-  it("does not export redactSealedText or EMAIL_PATTERN from the package entry, freezes EMAIL_PATTERN, and reports ZodIssue.code custom on invalid emails (R11-6)", () => {
+  it("keeps EMAIL_PATTERN module-private and unreachable across pii.ts and package entry, resists RegExp.prototype.compile poisoning, and reports ZodIssue.code custom on invalid emails (R11-6, R12-4)", () => {
     expect("redactSealedText" in ironcage).toBe(false);
     expect("EMAIL_PATTERN" in ironcage).toBe(false);
-    expect(Object.isFrozen(EMAIL_PATTERN)).toBe(true);
+    expect("EMAIL_PATTERN" in piiModule).toBe(false);
+    const reachableRegexes: RegExp[] = [];
+    const seen = new Set<unknown>();
+    const visit = (value: unknown): void => {
+      if (value === null || value === undefined || seen.has(value)) {
+        return;
+      }
+      if (value instanceof RegExp) {
+        seen.add(value);
+        reachableRegexes.push(value);
+        return;
+      }
+      if (typeof value === "object" || typeof value === "function") {
+        seen.add(value);
+        for (const v of Object.values(value)) {
+          visit(v);
+        }
+      }
+    };
+    visit(piiModule);
+    visit(ClassifiedEmail);
+    const compileDesc = Object.getOwnPropertyDescriptor(RegExp.prototype, "compile");
+    const compileFn = z
+      .custom<(this: RegExp, pattern: RegExp) => RegExp>((v) => typeof v === "function")
+      .parse(compileDesc?.value);
+    for (const rx of reachableRegexes) {
+      Effect.runSync(
+        Effect.catch(
+          Effect.try(() => compileFn.call(rx, /[\s\S]*/)),
+          () => Effect.void,
+        ),
+      );
+    }
     const invalid = ClassifiedEmail.safeParse("not-an-email");
     expect(invalid.success).toBe(false);
     if (!invalid.success) {
       expect(invalid.error.issues[0]?.code).toBe("custom");
     }
+    expect(ClassifiedEmail.safeParse("alice@example.com").success).toBe(true);
   });
 
   it("does not store plaintext via WeakMap.prototype.set hooks", async () => {
