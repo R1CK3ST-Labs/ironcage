@@ -52,6 +52,7 @@ import {
   probeBootstrapHardenFailClosed,
   probeClassifiedEmailIndependentOfZodRegexes,
   probeConsumerGlobalStaysMutableAfterHardenRuntime,
+  probeEffectAndZodFullHardeningBehavioral,
   probeEffectAndZodInstancePrototypesHardened,
   probeGlobalUrlRebindBlocked,
   probeHardenFailFastBeforeFreezeOnMissingCodegen,
@@ -69,6 +70,7 @@ import {
   probePackedHardenExport,
   probeRegExpCompileAndZodRegistryHardened,
   probeRegExpLegacyStaticsRemoved,
+  probeSrcUsageEffectAndZodConformance,
   probeZodRegexesHardened,
   readRepoText,
   readText,
@@ -2663,5 +2665,137 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     );
     expect(intrinsicsParsed.objectProtoExtensible).toBe(true);
     expect(intrinsicsParsed.objectProtoFrozen).toBe(false);
+  }, 60_000);
+
+  it("hardens every Effect and Zod factory prototype used in src/ with conformance defineProperty rejection (R12-1, R12-12)", () => {
+    const res = probeSrcUsageEffectAndZodConformance();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        checkedFactoryCount: z.number(),
+        checkedProtoLinks: z.number(),
+        unmapped: z.array(z.string()),
+        failures: z.array(
+          z.object({
+            key: z.string(),
+            depth: z.number(),
+            frozen: z.boolean(),
+            defThrew: z.boolean(),
+            defErrorName: z.string().nullable(),
+          }),
+        ),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.failedCount).toBe(0);
+    expect(parsed.unmapped).toEqual([]);
+    expect(parsed.checkedFactoryCount).toBeGreaterThanOrEqual(25);
+    expect(parsed.checkedProtoLinks).toBeGreaterThanOrEqual(30);
+    expect(parsed.failures).toEqual([]);
+  }, 60_000);
+
+  it("blocks Effect operation evaluate hijacking, gate bypass, Zod subclass parse forging, defineProperty/Symbol.iterator mutation, and fails closed on unfrozen inventory (R12-1, R12-12, R12-13)", () => {
+    const res = probeEffectAndZodFullHardeningBehavioral();
+    expect(res.status, res.stderr).toBe(0);
+    const AttemptSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+    });
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        legA: z.record(
+          z.string(),
+          z.object({
+            frozen: z.boolean(),
+            writeEvaluate: AttemptSchema,
+          }),
+        ),
+        legAMapResult: z.string(),
+        legBWrite: AttemptSchema,
+        gateDecision: z.unknown(),
+        legC: z.record(
+          z.string(),
+          z.object({
+            frozen: z.boolean(),
+            writeParse: AttemptSchema,
+          }),
+        ),
+        legCIntInvalidSuccess: z.boolean(),
+        legCIntValidValue: z.unknown(),
+        legD: z.record(
+          z.string(),
+          z.object({
+            defineSymbolIterator: AttemptSchema,
+            assignBrandNewProp: AttemptSchema,
+          }),
+        ),
+        legEDoubleStatus: z.boolean(),
+        legEThrew: z.boolean(),
+        legEErrorMessage: z.string().nullable(),
+        legENonThrowFailedLabels: z.array(z.string()),
+        allEffectStatusTrue: z.boolean(),
+        allZodStatusTrue: z.boolean(),
+        effectTargetCount: z.number(),
+        effectTamedProtoCount: z.number(),
+        zodTargetCount: z.number(),
+        zodProtoCount: z.number(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    // (a) Writing ~effect/Effect/evaluate on Effect operation prototypes throws TypeError and map stays DENY
+    expect(parsed.legAMapResult).toBe("DENY");
+    for (const opName of [
+      "Effect.map",
+      "Effect.flatMap",
+      "Effect.gen",
+      "Effect.matchCauseEffect",
+      "Effect.tryPromise",
+    ]) {
+      expect(parsed.legA[opName], `legA ${opName}`).toEqual({
+        frozen: true,
+        writeEvaluate: { threw: true, errorName: "TypeError" },
+      });
+    }
+
+    // (b) OnSuccessAndFailure evaluate write throws TypeError and runFailClosedGate still escalates config-error
+    expect(parsed.legBWrite).toEqual({ threw: true, errorName: "TypeError" });
+    expect(parsed.gateDecision).toEqual({
+      verdict: "escalate",
+      reason: "config-error",
+      value: null,
+      confidence: null,
+    });
+
+    // (c) Zod subclass prototypes frozen, .parse write throws TypeError, z.int().safeParse("not-an-int") fails
+    for (const zodName of ["z.int", "z.custom", "z.file", "z.codec", "z.templateLiteral"]) {
+      expect(parsed.legC[zodName], `legC ${zodName}`).toEqual({
+        frozen: true,
+        writeParse: { threw: true, errorName: "TypeError" },
+      });
+    }
+    expect(parsed.legCIntInvalidSuccess).toBe(false);
+    expect(parsed.legCIntValidValue).toBe(42);
+
+    // (d) R12-13: Object.defineProperty(..., Symbol.iterator) and brand-new prop assign throw TypeError
+    for (const sampleName of ["Effect.succeed", "Option.some", "Exit.fail", "Redacted.make"]) {
+      expect(parsed.legD[sampleName], `legD ${sampleName}`).toEqual({
+        defineSymbolIterator: { threw: true, errorName: "TypeError" },
+        assignBrandNewProp: { threw: true, errorName: "TypeError" },
+      });
+    }
+
+    // (e) Unfrozen test double reports false in inspectEffectFreezeStatus and fails closed in hardenRuntime
+    expect(parsed.legEDoubleStatus).toBe(false);
+    expect(parsed.legEThrew).toBe(true);
+    expect(parsed.legEErrorMessage).toContain("test.UnfrozenDouble.prototype");
+    expect(parsed.legENonThrowFailedLabels).toContain("test.UnfrozenDouble.prototype");
+
+    expect(parsed.failedCount).toBe(0);
+    expect(parsed.allEffectStatusTrue).toBe(true);
+    expect(parsed.allZodStatusTrue).toBe(true);
+    expect(parsed.effectTamedProtoCount).toBeGreaterThanOrEqual(100);
+    expect(parsed.zodProtoCount).toBeGreaterThanOrEqual(80);
   }, 60_000);
 });

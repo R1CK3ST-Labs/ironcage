@@ -149,6 +149,10 @@ export function probeHardenFailFastBeforeFreezeOnMissingCodegen(): {
   readonly intrinsics: CliResult;
 };
 
+export function probeSrcUsageEffectAndZodConformance(): CliResult;
+
+export function probeEffectAndZodFullHardeningBehavioral(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

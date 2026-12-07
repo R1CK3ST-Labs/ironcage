@@ -133,3 +133,9 @@ export const runContainedPromise = (effect, deps) =>
 
 export const runContainedPromiseExit = (effect, deps) =>
   Effect.runPromiseExit(withContainedRootDefaults(effect, deps));
+
+export const runContainedSync = (effect) =>
+  Effect.runSync(Effect.provide(effect, CLI_CONTAINMENT_LAYER));
+
+export const runContainedFork = (effect) =>
+  Effect.runFork(Effect.provide(effect, CLI_CONTAINMENT_LAYER));

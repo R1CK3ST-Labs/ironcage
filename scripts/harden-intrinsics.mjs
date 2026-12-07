@@ -1,17 +1,41 @@
-import {
-  Cause,
-  Context,
-  Data,
-  Effect,
-  Exit,
-  Layer,
-  Option,
-  Redacted,
-  Schema,
-  SchemaGetter,
-} from "effect";
+import * as EffectPkg from "effect";
 import { z } from "zod";
 import { isEvalBlockedByBehavior } from "./bootstrap-codegen.mjs";
+import { runContainedFork, runContainedSync } from "./cli-runtime.mjs";
+
+const {
+  BigDecimal,
+  Cause,
+  Chunk,
+  Context,
+  Data,
+  DateTime,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  HashMap,
+  HashSet,
+  Layer,
+  Match,
+  MutableHashMap,
+  MutableHashSet,
+  MutableList,
+  MutableRef,
+  Option,
+  Queue,
+  Redacted,
+  Ref,
+  Result,
+  Schedule,
+  Schema,
+  SchemaGetter,
+  Scope,
+  Stream,
+  SubscriptionRef,
+  SynchronizedRef,
+} = EffectPkg;
 
 export const REGEXP_LEGACY_STATICS = Object.freeze([
   "input",
@@ -757,10 +781,20 @@ const NEUTERED_REGISTRY_MUTATORS = Object.freeze({
   }),
 });
 
-const warmAndCollectZodPrototypes = () => {
+class __ZodHardeningProbe {}
+
+let cachedZodHardeningTargets = null;
+
+export const collectZodHardeningTargets = () => {
+  if (cachedZodHardeningTargets !== null) {
+    return [...cachedZodHardeningTargets];
+  }
   const samples = [
     z.string(),
     z.number(),
+    z.int(),
+    z.float32(),
+    z.int64(),
     z.boolean(),
     z.bigint(),
     z.symbol(),
@@ -777,6 +811,7 @@ const warmAndCollectZodPrototypes = () => {
     z.array(z.string()),
     z.object({ _: z.string() }),
     z.union([z.string(), z.number()]),
+    z.xor([z.string(), z.number()]),
     z.discriminatedUnion("k", [z.object({ k: z.literal("a") })]),
     z.intersection(z.object({}), z.object({})),
     z.tuple([z.string()]),
@@ -785,6 +820,15 @@ const warmAndCollectZodPrototypes = () => {
     z.set(z.string()),
     z.lazy(() => z.string()),
     z.promise(z.string()),
+    z.custom(() => true),
+    z.instanceof(__ZodHardeningProbe),
+    z.function(),
+    z.file(),
+    z.templateLiteral(["id-", z.string()]),
+    z.codec(z.string(), z.string(), { decode: (x) => x, encode: (x) => x }),
+    z.preprocess((x) => x, z.string()),
+    z.stringbool(),
+    z.success(z.string()),
     z.string().optional(),
     z.string().exactOptional(),
     z.string().nullable(),
@@ -811,38 +855,93 @@ const warmAndCollectZodPrototypes = () => {
     z.ipv6(),
     z.cidrv4(),
     z.cidrv6(),
+    z.mac(),
+    z.creditCard(),
+    z.iban(),
     z.base64(),
     z.base64url(),
     z.e164(),
     z.jwt(),
+    z.stringFormat("ironcage-probe", /^[a-z]+$/),
     z.iso.date(),
     z.iso.time(),
     z.iso.datetime(),
     z.iso.duration(),
+    new z.ZodType({ type: "any" }),
+    new z.ZodStringFormat({ type: "string", format: "x", check: "string_format" }),
     new z.ZodError([]),
+    new z.ZodRealError([]),
   ];
   const seen = new Set();
-  const protos = [];
-  for (const sample of samples) {
-    let cur = Object.getPrototypeOf(sample);
+  const targets = [];
+  const recordTarget = (label, target, kind) => {
+    if (
+      target === null ||
+      target === undefined ||
+      (typeof target !== "object" && typeof target !== "function")
+    ) {
+      return;
+    }
+    if (
+      target === Object.prototype ||
+      target === Error.prototype ||
+      target === Function.prototype
+    ) {
+      return;
+    }
+    if (seen.has(target)) {
+      return;
+    }
+    seen.add(target);
+    targets.push(Object.freeze({ label, target, kind }));
+  };
+  const walkProtoChain = (fallbackPrefix, obj) => {
+    let cur = Object.getPrototypeOf(obj);
     while (
       cur !== null &&
       cur !== Object.prototype &&
       cur !== Error.prototype &&
       cur !== Function.prototype
     ) {
-      if (!seen.has(cur)) {
-        seen.add(cur);
-        const ctorName =
-          typeof cur.constructor === "function" && cur.constructor.name
-            ? cur.constructor.name
-            : `ZodProto#${String(protos.length)}`;
-        protos.push([`zod.${ctorName}.prototype`, cur]);
-      }
+      const ctorName =
+        typeof cur.constructor === "function" && cur.constructor.name
+          ? cur.constructor.name
+          : `${fallbackPrefix}#${String(targets.length)}`;
+      recordTarget(`zod.${ctorName}.prototype`, cur, "proto");
       cur = Object.getPrototypeOf(cur);
     }
+  };
+  for (let i = 0; i < samples.length; i += 1) {
+    walkProtoChain(`ZodSample${String(i)}`, samples[i]);
   }
-  return protos;
+  for (const [key, value] of Object.entries(z)) {
+    if (!key.startsWith("Zod") || typeof value !== "function") {
+      continue;
+    }
+    recordTarget(`zod.${key}`, value, "ctor");
+    if ("prototype" in value && value.prototype !== null && typeof value.prototype === "object") {
+      recordTarget(`zod.${key}.prototype`, value.prototype, "proto");
+      walkProtoChain(key, value.prototype);
+    }
+  }
+  if (z.core !== null && z.core !== undefined && typeof z.core === "object") {
+    for (const [key, value] of Object.entries(z.core)) {
+      if (!key.startsWith("$Zod") || typeof value !== "function") {
+        continue;
+      }
+      recordTarget(`zod.core.${key}`, value, "ctor");
+      if (
+        "prototype" in value &&
+        value.prototype !== null &&
+        typeof value.prototype === "object"
+      ) {
+        recordTarget(`zod.core.${key}.prototype`, value.prototype, "proto");
+        walkProtoChain(`core.${key}`, value.prototype);
+      }
+    }
+  }
+  cachedZodHardeningTargets = Object.freeze(targets);
+  return [...cachedZodHardeningTargets];
 };
 
 export const hardenZodGlobals = () => {
@@ -858,8 +957,8 @@ export const hardenZodGlobals = () => {
     });
   }
   try {
-    for (const [label, proto] of warmAndCollectZodPrototypes()) {
-      freezeIfPresent(label, proto, frozen, failed);
+    for (const { label, target } of collectZodHardeningTargets()) {
+      freezeIfPresent(label, target, frozen, failed);
     }
   } catch (error) {
     failed.push({
@@ -956,95 +1055,406 @@ export const hardenZodGlobals = () => {
   return { frozen, sealedRegexes, failed };
 };
 
+const NATIVE_BUILTIN_STOP_PROTOTYPES = new Set([
+  Object.prototype,
+  Function.prototype,
+  Error.prototype,
+  TypeError.prototype,
+  RangeError.prototype,
+  SyntaxError.prototype,
+  EvalError.prototype,
+  ReferenceError.prototype,
+  URIError.prototype,
+  AggregateError.prototype,
+  Array.prototype,
+  String.prototype,
+  Number.prototype,
+  Boolean.prototype,
+  Symbol.prototype,
+  BigInt.prototype,
+  Date.prototype,
+  RegExp.prototype,
+  Map.prototype,
+  Set.prototype,
+  WeakMap.prototype,
+  WeakSet.prototype,
+  Promise.prototype,
+  ArrayBuffer.prototype,
+  SharedArrayBuffer.prototype,
+  DataView.prototype,
+  Object.getPrototypeOf(Uint8Array.prototype),
+  Uint8Array.prototype,
+  Int8Array.prototype,
+  Uint8ClampedArray.prototype,
+  Int16Array.prototype,
+  Uint16Array.prototype,
+  Int32Array.prototype,
+  Uint32Array.prototype,
+  Float32Array.prototype,
+  Float64Array.prototype,
+  BigInt64Array.prototype,
+  BigUint64Array.prototype,
+  Object.getPrototypeOf([][Symbol.iterator]()),
+  Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())),
+  Object.getPrototypeOf(function* () {}).prototype,
+  Object.getPrototypeOf(async function* () {}).prototype,
+]);
+
 class __HardenTaggedErrorProbe extends Data.TaggedError("__HardenTaggedErrorProbe") {}
 const taggedErrorAnonBase = Object.getPrototypeOf(__HardenTaggedErrorProbe);
 const dataErrorCtor = Object.getPrototypeOf(taggedErrorAnonBase);
 const yieldableErrorCtor = Object.getPrototypeOf(dataErrorCtor);
+class __HardenServiceProbe extends Context.Service()("ironcage/__HardenServiceProbe") {}
+const serviceProbeAnonBase = Object.getPrototypeOf(__HardenServiceProbe);
+class __HardenTaggedClassProbe extends Data.TaggedClass("__HardenTaggedClassProbe") {}
+const taggedClassAnonBase = Object.getPrototypeOf(__HardenTaggedClassProbe);
 
-const effectSucceedProto = Object.getPrototypeOf(Effect.succeed(0));
-const effectFailProto = Object.getPrototypeOf(Effect.fail("e"));
-const effectSyncProto = Object.getPrototypeOf(Effect.sync(() => 0));
-const exitSucceedProto = Object.getPrototypeOf(Exit.succeed(0));
-const exitFailProto = Object.getPrototypeOf(Exit.fail("e"));
-const optionSomeProto = Object.getPrototypeOf(Option.some(0));
-const optionNoneProto = Object.getPrototypeOf(Option.none());
-const optionBaseProto = Object.getPrototypeOf(optionSomeProto);
-const sampleCauseFail = Cause.fail("e");
-const causeProto = Object.getPrototypeOf(sampleCauseFail);
-const causeFailProto = Object.getPrototypeOf(sampleCauseFail.reasons[0]);
-const causeDieProto = Object.getPrototypeOf(Cause.die("e").reasons[0]);
-const causeInterruptProto = Object.getPrototypeOf(Cause.interrupt(1).reasons[0]);
-const layerProto = Object.getPrototypeOf(Layer.empty);
-const contextProto = Object.getPrototypeOf(Context.empty());
-const dataClassProto = Data.Class.prototype;
-const dataClassBaseProto = Object.getPrototypeOf(dataClassProto);
-const redactedProto = Object.getPrototypeOf(Redacted.make(""));
-const schemaProto = Object.getPrototypeOf(Schema.String);
-const schemaAstProto = Object.getPrototypeOf(Schema.String.ast);
-const schemaAstBaseProto = Object.getPrototypeOf(schemaAstProto);
-const schemaGetterProto = Object.getPrototypeOf(SchemaGetter.passthrough());
+const EPHEMERAL_PROBE_OBJECTS = new Set([
+  __HardenTaggedErrorProbe,
+  __HardenTaggedErrorProbe.prototype,
+  taggedErrorAnonBase,
+  taggedErrorAnonBase?.prototype,
+  __HardenServiceProbe,
+  __HardenServiceProbe.prototype,
+  serviceProbeAnonBase,
+  serviceProbeAnonBase?.prototype,
+  __HardenTaggedClassProbe,
+  __HardenTaggedClassProbe.prototype,
+  taggedClassAnonBase,
+  taggedClassAnonBase?.prototype,
+]);
 
-const EFFECT_TAMED_PROTOTYPES = [
-  ["Data.Error.prototype", dataErrorCtor?.prototype],
-  ["YieldableError.prototype", yieldableErrorCtor?.prototype],
-  ["Effect.succeed.prototype", effectSucceedProto],
-  ["Effect.fail.prototype", effectFailProto],
-  ["Effect.sync.prototype", effectSyncProto],
-  ["Exit.succeed.prototype", exitSucceedProto],
-  ["Exit.fail.prototype", exitFailProto],
-  ["Option.some.prototype", optionSomeProto],
-  ["Option.none.prototype", optionNoneProto],
-  ["Option.base.prototype", optionBaseProto],
-  ["Cause.prototype", causeProto],
-  ["Cause.Fail.prototype", causeFailProto],
-  ["Cause.Die.prototype", causeDieProto],
-  ["Cause.Interrupt.prototype", causeInterruptProto],
-  ["Layer.prototype", layerProto],
-  ["Context.prototype", contextProto],
-  ["Data.Class.prototype", dataClassProto],
-  ...(dataClassBaseProto !== null && dataClassBaseProto !== Object.prototype
-    ? [["Data.Class.base.prototype", dataClassBaseProto]]
-    : []),
-  ["Redacted.prototype", redactedProto],
-  ["Schema.prototype", schemaProto],
-  ["Schema.AST.prototype", schemaAstProto],
-  ...(schemaAstBaseProto !== null && schemaAstBaseProto !== Object.prototype
-    ? [["Schema.AST.base.prototype", schemaAstBaseProto]]
-    : []),
-  ["SchemaGetter.prototype", schemaGetterProto],
-];
+let cachedEffectHardeningTargets = null;
 
-const EFFECT_PRIMITIVE_TARGETS = [
-  [
+export const collectEffectHardeningTargets = () => {
+  if (cachedEffectHardeningTargets !== null) {
+    return [...cachedEffectHardeningTargets];
+  }
+  const targets = [];
+  const seenTargets = new Set();
+
+  const addTarget = (label, target, kind) => {
+    if (
+      target === null ||
+      target === undefined ||
+      (typeof target !== "object" && typeof target !== "function")
+    ) {
+      return;
+    }
+    if (NATIVE_BUILTIN_STOP_PROTOTYPES.has(target) || EPHEMERAL_PROBE_OBJECTS.has(target)) {
+      return;
+    }
+    if (target[Symbol.toStringTag] === "Module") {
+      return;
+    }
+    if (seenTargets.has(target)) {
+      return;
+    }
+    seenTargets.add(target);
+    targets.push(Object.freeze({ label, target, kind }));
+  };
+
+  const addProtoChain = (prefix, obj) => {
+    if (
+      obj === null ||
+      obj === undefined ||
+      (typeof obj !== "object" && typeof obj !== "function")
+    ) {
+      return;
+    }
+    let cur = Object.getPrototypeOf(obj);
+    let depth = 0;
+    while (cur !== null && !NATIVE_BUILTIN_STOP_PROTOTYPES.has(cur)) {
+      if (typeof cur === "function") {
+        addTarget(depth === 0 ? `${prefix}.super` : `${prefix}.super#${String(depth)}`, cur, "value");
+      } else if (typeof cur === "object") {
+        addTarget(
+          depth === 0 ? `${prefix}.prototype` : `${prefix}.proto#${String(depth)}`,
+          cur,
+          "tamed-proto",
+        );
+      }
+      cur = Object.getPrototypeOf(cur);
+      depth += 1;
+    }
+  };
+
+  // Canonical error/service base labels preserved for existing status consumers
+  addTarget(
     "ServiceProto",
     Object.getPrototypeOf(Context.Service("ironcage/__BootstrapServiceProtoProbe")),
-  ],
-  ["Data.Error", dataErrorCtor],
-  ["YieldableError", yieldableErrorCtor],
-  ...EFFECT_TAMED_PROTOTYPES,
-  ["Layer.empty", Layer.empty],
-  ["Effect.void", Effect.void],
-  ["Effect.undefined", Effect.undefined],
-  ["Effect.succeedNone", Effect.succeedNone],
-  ["Effect.yieldNow", Effect.yieldNow],
-  ["Effect.never", Effect.never],
-  ["Effect.interrupt", Effect.interrupt],
-  ["Effect.Do", Effect.Do],
-  ["Effect.abortSignal", Effect.abortSignal],
-  ["Effect.currentParentSpan", Effect.currentParentSpan],
-  ["Effect.currentSpan", Effect.currentSpan],
-  ["Effect.fiber", Effect.fiber],
-  ["Effect.fiberId", Effect.fiberId],
-  ["Effect.tracer", Effect.tracer],
-  ["Effect.txRetry", Effect.txRetry],
-];
+    "tamed-proto",
+  );
+  addTarget("Data.Error", dataErrorCtor, "value");
+  addTarget("YieldableError", yieldableErrorCtor, "value");
+  addTarget("Data.Error.prototype", dataErrorCtor?.prototype, "tamed-proto");
+  addTarget("YieldableError.prototype", yieldableErrorCtor?.prototype, "tamed-proto");
+
+  const baseEff = Effect.succeed(0);
+  const failEff = Effect.fail("e");
+  const sampleFiber = runContainedFork(
+    Effect.gen(function* () {
+      yield* Effect.callback((resume, signal) => {
+        void resume;
+        void signal;
+      });
+    }),
+  );
+  const sampleStackFrames = Array.isArray(sampleFiber._stack) ? [...sampleFiber._stack] : [];
+  runContainedSync(Fiber.interrupt(sampleFiber));
+  const sampleQueue = runContainedSync(Queue.bounded(1));
+  const sampleCauseFail = Cause.fail("e");
+
+  const seeds = [
+    ["Effect.succeed", baseEff],
+    ["Effect.fail", failEff],
+    ["Effect.die", Effect.die("d")],
+    ["Effect.sync", Effect.sync(() => 0)],
+    ["Effect.suspend", Effect.suspend(() => baseEff)],
+    ["Effect.gen", Effect.gen(function* () { return 0; })],
+    ["Effect.promise", Effect.promise(() => Promise.resolve(0))],
+    ["Effect.try", Effect.try(() => 0)],
+    ["Effect.tryPromise", Effect.tryPromise(() => Promise.resolve(0))],
+    ["Effect.callback", Effect.callback(() => {})],
+    ...(typeof Effect.withFiber === "function"
+      ? [["Effect.withFiber", Effect.withFiber(() => baseEff)]]
+      : []),
+    ["Effect.yieldNow", Effect.yieldNow],
+    ["Effect.never", Effect.never],
+    ["Effect.interrupt", Effect.interrupt],
+    ["Effect.fiber", Effect.fiber],
+    ["Effect.fiberId", Effect.fiberId],
+    ["Effect.currentSpan", Effect.currentSpan],
+    ["Effect.currentParentSpan", Effect.currentParentSpan],
+    ["Effect.abortSignal", Effect.abortSignal],
+    ["Effect.tracer", Effect.tracer],
+    ["Effect.txRetry", Effect.txRetry],
+    ["Effect.Do", Effect.Do],
+    ["Effect.void", Effect.void],
+    ["Effect.undefined", Effect.undefined],
+    ["Effect.succeedNone", Effect.succeedNone],
+    ["Effect.map", Effect.map(baseEff, (x) => x)],
+    ["Effect.flatMap", Effect.flatMap(baseEff, () => baseEff)],
+    ["Effect.mapError", Effect.mapError(failEff, (e) => e)],
+    ["Effect.catch", Effect.catch(failEff, () => baseEff)],
+    [
+      "Effect.matchCauseEffect",
+      Effect.matchCauseEffect(baseEff, {
+        onFailure: () => baseEff,
+        onSuccess: () => baseEff,
+      }),
+    ],
+    ["Effect.match", Effect.match(baseEff, { onFailure: () => 0, onSuccess: () => 1 })],
+    ["Effect.matchCause", Effect.matchCause(baseEff, { onFailure: () => 0, onSuccess: () => 1 })],
+    ["Effect.exit", Effect.exit(baseEff)],
+    ["Effect.onExit", Effect.onExit(baseEff, () => Effect.void)],
+    ["Effect.ensuring", Effect.ensuring(baseEff, Effect.void)],
+    [
+      "Effect.acquireUseRelease",
+      Effect.acquireUseRelease(baseEff, () => baseEff, () => Effect.void),
+    ],
+    ["Effect.interruptible", Effect.interruptible(baseEff)],
+    ["Effect.uninterruptible", Effect.uninterruptible(baseEff)],
+    [
+      "Effect.whileLoop",
+      Effect.whileLoop({ while: () => false, body: () => Effect.void, step: () => {} }),
+    ],
+    ["Effect.provide", Effect.provide(baseEff, Layer.empty)],
+    ["Effect.provideService", Effect.provideService(baseEff, __HardenServiceProbe, {})],
+    ["Effect.withSpan", Effect.withSpan(baseEff, "s", { captureStackTrace: false })],
+    ["Effect.sleep", Effect.sleep(Duration.millis(1))],
+    ["Effect.asVoid", Effect.asVoid(baseEff)],
+    ["FiberImpl", sampleFiber],
+    ...sampleStackFrames.map((frame, index) => [
+      `Effect.stackFrame.${typeof frame?.["~effect/Effect/identifier"] === "string" ? frame["~effect/Effect/identifier"] : String(index)}`,
+      frame,
+    ]),
+    ["Exit.succeed", Exit.succeed(0)],
+    ["Exit.fail", Exit.fail("e")],
+    ["Option.some", Option.some(0)],
+    ["Option.none", Option.none()],
+    ["Result.succeed", Result.succeed(0)],
+    ["Result.fail", Result.fail("e")],
+    ["Cause", sampleCauseFail],
+    ["Cause.Fail", sampleCauseFail.reasons[0]],
+    ["Cause.Die", Cause.die("e").reasons[0]],
+    ["Cause.Interrupt", Cause.interrupt(1).reasons[0]],
+    ["Layer", Layer.empty],
+    ["Layer.succeed", Layer.succeed(__HardenServiceProbe, {})],
+    ["Layer.effect", Layer.effect(__HardenServiceProbe, Effect.succeed({}))],
+    ["Layer.mergeAll", Layer.mergeAll(Layer.empty, Layer.empty)],
+    ["Layer.provide", Layer.provide(Layer.empty, Layer.empty)],
+    ["Context", Context.empty()],
+    ["Context.make", Context.make(__HardenServiceProbe, {})],
+    ["ServiceClass", __HardenServiceProbe],
+    ["TaggedErrorInstance", new __HardenTaggedErrorProbe({})],
+    ["TaggedClassInstance", new __HardenTaggedClassProbe({})],
+    ["Duration.millis", Duration.millis(10)],
+    ["Duration.infinity", Duration.infinity],
+    ["Duration.zero", Duration.zero],
+    ["Duration.nanos", Duration.nanos(1n)],
+    ["Chunk.empty", Chunk.empty()],
+    ["Chunk.of", Chunk.of(1)],
+    ["Chunk.fromIterable", Chunk.fromIterable([1, 2])],
+    ["HashMap.empty", HashMap.empty()],
+    ["HashMap.make", HashMap.make(["a", 1])],
+    ["HashSet.empty", HashSet.empty()],
+    ["HashSet.make", HashSet.make(1)],
+    ["Ref.make", Ref.makeUnsafe(0)],
+    ["SynchronizedRef.make", SynchronizedRef.makeUnsafe(0)],
+    ["SubscriptionRef.make", runContainedSync(SubscriptionRef.make(0))],
+    ["Deferred.make", Deferred.makeUnsafe()],
+    ["Queue.bounded", sampleQueue],
+    ["Queue.take", Queue.take(sampleQueue)],
+    ["Scope.make", Scope.makeUnsafe()],
+    ["MutableRef.make", MutableRef.make(0)],
+    ["MutableHashMap.empty", MutableHashMap.empty()],
+    ["MutableHashSet.empty", MutableHashSet.empty()],
+    ["MutableList.make", MutableList.make()],
+    ["Redacted", Redacted.make("x")],
+    ["DateTime.zoned", DateTime.makeZonedFromString("2026-01-01T00:00:00Z[UTC]")],
+    ["BigDecimal", BigDecimal.fromNumberUnsafe(1)],
+    ["Schema", Schema.String],
+    ["Schema.Number", Schema.Number],
+    ["Schema.Boolean", Schema.Boolean],
+    ["Schema.BigInt", Schema.BigInt],
+    ["Schema.Symbol", Schema.Symbol],
+    ["Schema.Struct", Schema.Struct({ a: Schema.String })],
+    ["Schema.Tuple", Schema.Tuple([Schema.String])],
+    ["Schema.Array", Schema.Array(Schema.String)],
+    ["Schema.Record", Schema.Record(Schema.String, Schema.String)],
+    ["Schema.Union", Schema.Union([Schema.String, Schema.Number])],
+    ["Schema.Literal", Schema.Literal("x")],
+    ["Schema.Option", Schema.Option(Schema.String)],
+    ["Schema.MutableJson", Schema.MutableJson],
+    ["SchemaGetter", SchemaGetter.passthrough()],
+    ["SchemaGetter.parseJson", SchemaGetter.parseJson()],
+    ["Schedule.once", Schedule.once],
+    ["Stream.empty", Stream.empty],
+    ["Match.value", Match.value(1)],
+  ];
+
+  for (const [label, seed] of seeds) {
+    addProtoChain(label, seed);
+    if (
+      seed !== null &&
+      typeof seed === "object" &&
+      "ast" in seed &&
+      seed.ast !== null &&
+      typeof seed.ast === "object"
+    ) {
+      addProtoChain(`${label}.AST`, seed.ast);
+    }
+  }
+
+  for (const [label, singleton] of [
+    ["Layer.empty", Layer.empty],
+    ["Effect.void", Effect.void],
+    ["Effect.undefined", Effect.undefined],
+    ["Effect.succeedNone", Effect.succeedNone],
+    ["Effect.yieldNow", Effect.yieldNow],
+    ["Effect.never", Effect.never],
+    ["Effect.interrupt", Effect.interrupt],
+    ["Effect.Do", Effect.Do],
+    ["Effect.abortSignal", Effect.abortSignal],
+    ["Effect.currentParentSpan", Effect.currentParentSpan],
+    ["Effect.currentSpan", Effect.currentSpan],
+    ["Effect.fiber", Effect.fiber],
+    ["Effect.fiberId", Effect.fiberId],
+    ["Effect.tracer", Effect.tracer],
+    ["Effect.txRetry", Effect.txRetry],
+  ]) {
+    addTarget(label, singleton, "value");
+  }
+
+  const walkCtorProto = (label, fn) => {
+    if (
+      typeof fn !== "function" ||
+      !("prototype" in fn) ||
+      fn.prototype === null ||
+      typeof fn.prototype !== "object"
+    ) {
+      return;
+    }
+    const proto = fn.prototype;
+    if (NATIVE_BUILTIN_STOP_PROTOTYPES.has(proto)) {
+      return;
+    }
+    const parent = Object.getPrototypeOf(proto);
+    const ownNames = Object.getOwnPropertyNames(proto).filter((k) => k !== "constructor");
+    const ownSyms = Object.getOwnPropertySymbols(proto);
+    // Skip plain generator function prototypes whose only parent is %GeneratorPrototype%
+    if (
+      parent !== null &&
+      NATIVE_BUILTIN_STOP_PROTOTYPES.has(parent) &&
+      ownNames.length === 0 &&
+      ownSyms.length === 0
+    ) {
+      return;
+    }
+    if (
+      ownNames.length > 0 ||
+      ownSyms.length > 0 ||
+      (parent !== null && parent !== Object.prototype)
+    ) {
+      addTarget(`${label}.prototype`, proto, "tamed-proto");
+      addProtoChain(label, proto);
+    }
+  };
+
+  for (const [key, value] of Object.entries(EffectPkg)) {
+    if (
+      value === null ||
+      value === undefined ||
+      (typeof value !== "object" && typeof value !== "function")
+    ) {
+      continue;
+    }
+    if (typeof value === "function") {
+      walkCtorProto(key, value);
+      addTarget(key, value, "value");
+    } else if (value[Symbol.toStringTag] === "Module") {
+      for (const [memberKey, memberValue] of Object.entries(value)) {
+        if (
+          memberValue === null ||
+          memberValue === undefined ||
+          (typeof memberValue !== "object" && typeof memberValue !== "function")
+        ) {
+          continue;
+        }
+        if (typeof memberValue === "function") {
+          walkCtorProto(`${key}.${memberKey}`, memberValue);
+        } else if (memberValue[Symbol.toStringTag] !== "Module") {
+          addProtoChain(`${key}.${memberKey}`, memberValue);
+        }
+      }
+    } else {
+      addProtoChain(key, value);
+      addTarget(key, value, "value");
+    }
+  }
+
+  cachedEffectHardeningTargets = Object.freeze(targets);
+  return [...cachedEffectHardeningTargets];
+};
 
 export const hardenEffectPrimitives = () => {
   const frozen = [];
   const failed = [];
-  for (const [label, proto] of EFFECT_TAMED_PROTOTYPES) {
+  const targets = collectEffectHardeningTargets();
+  for (const { label, target, kind } of targets) {
+    if (kind !== "tamed-proto") {
+      continue;
+    }
     try {
-      tameErrorPrototype(proto, label, Object.getOwnPropertyNames(proto), failed);
+      const ownKeys = Object.getOwnPropertyNames(target).filter((key) => {
+        const desc = Object.getOwnPropertyDescriptor(target, key);
+        if (desc === undefined || !("value" in desc)) {
+          return false;
+        }
+        return desc.writable === true || desc.configurable === false;
+      });
+      tameErrorPrototype(target, label, ownKeys, failed);
     } catch (error) {
       failed.push({
         label,
@@ -1052,13 +1462,12 @@ export const hardenEffectPrimitives = () => {
       });
     }
   }
-  for (const [label, target] of EFFECT_PRIMITIVE_TARGETS) {
+  for (const { label, target } of targets) {
     freezeIfPresent(label, target, frozen, failed);
   }
   return { frozen, failed };
 };
 
-const EFFECT_TAMED_PROTOTYPE_LABELS = new Set(EFFECT_TAMED_PROTOTYPES.map(([label]) => label));
 const EFFECT_ERROR_BASE_PROTOTYPE_LABELS = new Set([
   "Data.Error.prototype",
   "YieldableError.prototype",
@@ -1090,17 +1499,27 @@ const isEffectPrototypeTamedAndFrozen = (label, target) => {
   return true;
 };
 
-export const inspectEffectFreezeStatus = () => {
+export const inspectEffectFreezeStatus = (extraTargets = []) => {
   const frozenStatus = {};
-  for (const [label, target] of EFFECT_PRIMITIVE_TARGETS) {
-    frozenStatus[label] = EFFECT_TAMED_PROTOTYPE_LABELS.has(label)
-      ? isEffectPrototypeTamedAndFrozen(label, target)
-      : Object.isFrozen(target);
+  for (const { label, target, kind } of collectEffectHardeningTargets()) {
+    frozenStatus[label] =
+      kind === "tamed-proto"
+        ? isEffectPrototypeTamedAndFrozen(label, target)
+        : Object.isFrozen(target);
+  }
+  if (Array.isArray(extraTargets)) {
+    for (const entry of extraTargets) {
+      if (Array.isArray(entry) && entry.length >= 2) {
+        const label = String(entry[0]);
+        const target = entry[1];
+        frozenStatus[label] = isEffectPrototypeTamedAndFrozen(label, target);
+      }
+    }
   }
   return frozenStatus;
 };
 
-export const inspectZodFreezeStatus = () => {
+export const inspectZodFreezeStatus = (extraTargets = []) => {
   const frozenStatus = {};
   try {
     frozenStatus["zod.config"] = Object.isFrozen(z.config());
@@ -1145,9 +1564,16 @@ export const inspectZodFreezeStatus = () => {
       }
     }
   }
-  frozenStatus["zod.ZodString.prototype"] = Object.isFrozen(z.ZodString.prototype);
-  frozenStatus["zod.ZodObject.prototype"] = Object.isFrozen(z.ZodObject.prototype);
-  frozenStatus["zod.ZodError.prototype"] = Object.isFrozen(z.ZodError.prototype);
+  for (const { label, target } of collectZodHardeningTargets()) {
+    frozenStatus[label] = Object.isFrozen(target);
+  }
+  if (Array.isArray(extraTargets)) {
+    for (const entry of extraTargets) {
+      if (Array.isArray(entry) && entry.length >= 2) {
+        frozenStatus[String(entry[0])] = Object.isFrozen(entry[1]);
+      }
+    }
+  }
   return frozenStatus;
 };
 
@@ -1169,6 +1595,26 @@ export const hardenRuntime = (options = {}) => {
   const zodReport = hardenZodGlobals();
   const frozen = [...intrinsicReport.frozen, ...effectReport.frozen, ...zodReport.frozen];
   const failed = [...intrinsicReport.failed, ...effectReport.failed, ...zodReport.failed];
+  const hasReportedFailure = (label) =>
+    failed.some((entry) => entry.label === label || entry.label.startsWith(`${label}.`));
+  const effectStatus = inspectEffectFreezeStatus(options?.extraEffectTargets);
+  for (const [label, ok] of Object.entries(effectStatus)) {
+    if (ok !== true && !hasReportedFailure(label)) {
+      failed.push({
+        label,
+        error: "Post-hardening Effect freeze inventory check returned false",
+      });
+    }
+  }
+  const zodStatus = inspectZodFreezeStatus(options?.extraZodTargets);
+  for (const [label, ok] of Object.entries(zodStatus)) {
+    if (ok !== true && !hasReportedFailure(label)) {
+      failed.push({
+        label,
+        error: "Post-hardening Zod freeze inventory check returned false",
+      });
+    }
+  }
   if (throwOnFailure && failed.length > 0) {
     throw formatHardenFailureError(failed[0]);
   }

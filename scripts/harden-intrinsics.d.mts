@@ -28,6 +28,8 @@ export interface HardenOptions {
    */
   readonly requireCodegenFlag?: boolean;
   readonly extraTargets?: ReadonlyArray<readonly [string, unknown]>;
+  readonly extraEffectTargets?: ReadonlyArray<readonly [string, unknown]>;
+  readonly extraZodTargets?: ReadonlyArray<readonly [string, unknown]>;
 }
 
 export type HardenIntrinsicsOptions = HardenOptions;
@@ -56,9 +58,27 @@ export interface SubHardenReport {
   readonly failed: readonly { readonly label: string; readonly error: string }[];
 }
 
+export interface EffectHardeningTarget {
+  readonly label: string;
+  readonly target: object;
+  readonly kind: "tamed-proto" | "value";
+}
+
+export function collectEffectHardeningTargets(): readonly EffectHardeningTarget[];
+
 export function hardenEffectPrimitives(): SubHardenReport;
 
-export function inspectEffectFreezeStatus(): Readonly<Record<string, boolean>>;
+export function inspectEffectFreezeStatus(
+  extraTargets?: ReadonlyArray<readonly [string, unknown]>,
+): Readonly<Record<string, boolean>>;
+
+export interface ZodHardeningTarget {
+  readonly label: string;
+  readonly target: object;
+  readonly kind: "ctor" | "proto";
+}
+
+export function collectZodHardeningTargets(): readonly ZodHardeningTarget[];
 
 export interface ZodHardenReport extends SubHardenReport {
   readonly sealedRegexes: readonly string[];
@@ -66,7 +86,9 @@ export interface ZodHardenReport extends SubHardenReport {
 
 export function hardenZodGlobals(): ZodHardenReport;
 
-export function inspectZodFreezeStatus(): Readonly<Record<string, boolean>>;
+export function inspectZodFreezeStatus(
+  extraTargets?: ReadonlyArray<readonly [string, unknown]>,
+): Readonly<Record<string, boolean>>;
 
 /**
  * Full fail-closed runtime hardening for library consumers importing `dist/`: freezes built-in

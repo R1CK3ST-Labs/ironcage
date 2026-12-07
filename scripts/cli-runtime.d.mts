@@ -1,4 +1,4 @@
-import type { Console, Effect, Exit, Layer } from "effect";
+import type { Console, Effect, Exit, Fiber, Layer } from "effect";
 
 export interface ContainedRuntimeCacheKeys {
   readonly loggers?: string | null;
@@ -27,3 +27,7 @@ export function runContainedPromiseExit<A, E>(
   effect: Effect.Effect<A, E, never>,
   deps?: ContainedRuntimeDeps,
 ): Promise<Exit.Exit<A, E>>;
+
+export function runContainedSync<A, E>(effect: Effect.Effect<A, E, never>): A;
+
+export function runContainedFork<A, E>(effect: Effect.Effect<A, E, never>): Fiber.Fiber<A, E>;
