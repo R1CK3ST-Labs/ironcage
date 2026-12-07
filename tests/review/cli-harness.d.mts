@@ -167,6 +167,8 @@ export function probeUnlockedGlobalsAndSnapshotSemantics(): {
   readonly unlocked: CliResult;
 };
 
+export function probeErrorStackTraceLimitHardening(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

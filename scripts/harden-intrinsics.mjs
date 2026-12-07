@@ -721,6 +721,149 @@ const formatHardenFailureError = (first) =>
     ? new Error(`ironcage/harden check failed (${first.label}): ${first.error}`)
     : new Error(`ironcage/harden failed to freeze ${first.label}: ${first.error}`);
 
+const isErrorConstructorHardened = (errCtor = Error) => {
+  if (Object.isExtensible(errCtor)) {
+    return false;
+  }
+  const stackLimitDesc = Object.getOwnPropertyDescriptor(errCtor, "stackTraceLimit");
+  if (
+    stackLimitDesc === undefined ||
+    !("value" in stackLimitDesc) ||
+    stackLimitDesc.writable !== true ||
+    stackLimitDesc.configurable !== false
+  ) {
+    return false;
+  }
+  const prepareDesc = Object.getOwnPropertyDescriptor(errCtor, "prepareStackTrace");
+  if (prepareDesc === undefined || prepareDesc.configurable !== false) {
+    return false;
+  }
+  for (const key of Reflect.ownKeys(errCtor)) {
+    if (key === "stackTraceLimit" || key === "prepareStackTrace") {
+      continue;
+    }
+    const desc = Object.getOwnPropertyDescriptor(errCtor, key);
+    if (desc === undefined || desc.configurable !== false) {
+      return false;
+    }
+    if ("value" in desc && desc.writable !== false) {
+      return false;
+    }
+  }
+  return true;
+};
+
+const hardenErrorConstructor = (lockPrepareStackTrace, frozen, failed) => {
+  if (lockPrepareStackTrace) {
+    try {
+      Object.defineProperty(Error, "prepareStackTrace", {
+        value: Error.prepareStackTrace,
+        writable: false,
+        configurable: false,
+      });
+    } catch (error) {
+      failed.push({
+        label: "Error.prepareStackTrace",
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      });
+    }
+  } else {
+    try {
+      const existingDesc = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
+      if (existingDesc === undefined || existingDesc.configurable === true) {
+        let currentPrepareStackTrace = Error.prepareStackTrace;
+        Object.defineProperty(Error, "prepareStackTrace", {
+          enumerable: false,
+          configurable: false,
+          get() {
+            return currentPrepareStackTrace;
+          },
+          set(value) {
+            currentPrepareStackTrace = value;
+          },
+        });
+      } else if (typeof existingDesc.set !== "function") {
+        failed.push({
+          label: "Error.prepareStackTrace",
+          error: "TypeError: Error.prepareStackTrace is already locked non-configurable",
+        });
+      }
+    } catch (error) {
+      failed.push({
+        label: "Error.prepareStackTrace",
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      });
+    }
+  }
+
+  try {
+    const stackLimitDesc = Object.getOwnPropertyDescriptor(Error, "stackTraceLimit");
+    if (
+      stackLimitDesc === undefined ||
+      !("value" in stackLimitDesc) ||
+      stackLimitDesc.writable !== true ||
+      stackLimitDesc.configurable !== false
+    ) {
+      Object.defineProperty(Error, "stackTraceLimit", {
+        value: Error.stackTraceLimit,
+        writable: true,
+        enumerable: stackLimitDesc?.enumerable ?? true,
+        configurable: false,
+      });
+    }
+  } catch (error) {
+    failed.push({
+      label: "Error.stackTraceLimit",
+      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    });
+  }
+
+  for (const key of Reflect.ownKeys(Error)) {
+    if (key === "prepareStackTrace" || key === "stackTraceLimit") {
+      continue;
+    }
+    const desc = Object.getOwnPropertyDescriptor(Error, key);
+    if (desc === undefined) {
+      continue;
+    }
+    if (desc.configurable === false && (!("value" in desc) || desc.writable === false)) {
+      continue;
+    }
+    try {
+      if ("value" in desc) {
+        Object.defineProperty(Error, key, {
+          value: desc.value,
+          writable: false,
+          enumerable: desc.enumerable ?? false,
+          configurable: false,
+        });
+      } else {
+        Object.defineProperty(Error, key, {
+          get: desc.get,
+          set: desc.set,
+          enumerable: desc.enumerable ?? false,
+          configurable: false,
+        });
+      }
+    } catch (error) {
+      failed.push({
+        label: `Error.${globalKeyLabel(key)}`,
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      });
+    }
+  }
+
+  try {
+    Object.preventExtensions(Error);
+    frozen.push("Error");
+  } catch (error) {
+    failed.push({
+      label: "Error",
+      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    });
+  }
+};
+
 export const hardenIntrinsics = (options = {}) => {
   const unlockedGlobals = validateUnlockedGlobals(options?.unlockedGlobals);
   const unlockedSet = new Set(unlockedGlobals);
@@ -742,47 +885,7 @@ export const hardenIntrinsics = (options = {}) => {
     failed.push(codegenFailure);
   }
 
-  if (lockPrepareStackTrace) {
-    try {
-      Object.defineProperty(Error, "prepareStackTrace", {
-        value: Error.prepareStackTrace,
-        writable: false,
-        configurable: false,
-      });
-    } catch (error) {
-      failed.push({
-        label: "Error.prepareStackTrace",
-        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-      });
-    }
-  } else {
-    try {
-      const existingDesc = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");
-      if (existingDesc === undefined || existingDesc.configurable === true) {
-        let currentPrepareStackTrace = Error.prepareStackTrace;
-        Object.defineProperty(Error, "prepareStackTrace", {
-          enumerable: false,
-          configurable: true,
-          get() {
-            return currentPrepareStackTrace;
-          },
-          set(value) {
-            currentPrepareStackTrace = value;
-          },
-        });
-      } else if (typeof existingDesc.set !== "function") {
-        failed.push({
-          label: "Error.prepareStackTrace",
-          error: "TypeError: Error.prepareStackTrace is already locked non-configurable",
-        });
-      }
-    } catch (error) {
-      failed.push({
-        label: "Error.prepareStackTrace",
-        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-      });
-    }
-  }
+  hardenErrorConstructor(lockPrepareStackTrace, frozen, failed);
 
   for (const [label, proto] of NATIVE_ERROR_PROTOTYPES) {
     try {
@@ -928,7 +1031,9 @@ export const hardenIntrinsics = (options = {}) => {
     ) {
       continue;
     }
-    freezeIfPresent(name, value, frozen, failed);
+    if (value !== Error) {
+      freezeIfPresent(name, value, frozen, failed);
+    }
     if (typeof value === "function" && "prototype" in value) {
       freezeIfPresent(`${name}.prototype`, value.prototype, frozen, failed);
     }
@@ -939,7 +1044,9 @@ export const hardenIntrinsics = (options = {}) => {
       continue;
     }
     const { label, value, kind } = entry;
-    freezeIfPresent(label, value, frozen, failed);
+    if (value !== Error) {
+      freezeIfPresent(label, value, frozen, failed);
+    }
     if (kind === "native-fn") {
       if (
         "prototype" in value &&
@@ -992,7 +1099,8 @@ export const hardenIntrinsics = (options = {}) => {
       continue;
     }
     const label = globalKeyLabel(key);
-    if (!Object.isFrozen(value)) {
+    const ctorHardened = value === Error ? isErrorConstructorHardened(Error) : Object.isFrozen(value);
+    if (!ctorHardened) {
       failed.push({
         label,
         error: "Post-hardening native intrinsic constructor is not frozen",
@@ -1046,7 +1154,7 @@ export const inspectIntrinsicFreezeStatus = (options = {}) => {
     ) {
       continue;
     }
-    frozenStatus[name] = Object.isFrozen(value);
+    frozenStatus[name] = value === Error ? isErrorConstructorHardened(Error) : Object.isFrozen(value);
     if (typeof value === "function" && "prototype" in value) {
       const protoLabel = `${name}.prototype`;
       if (!SKIPPED_PROTOTYPES.includes(protoLabel)) {
@@ -1068,7 +1176,7 @@ export const inspectIntrinsicFreezeStatus = (options = {}) => {
       continue;
     }
     const label = globalKeyLabel(key);
-    frozenStatus[label] = Object.isFrozen(value);
+    frozenStatus[label] = value === Error ? isErrorConstructorHardened(Error) : Object.isFrozen(value);
     if (
       "prototype" in value &&
       value.prototype !== null &&

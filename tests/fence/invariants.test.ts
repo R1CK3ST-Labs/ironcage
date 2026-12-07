@@ -54,6 +54,7 @@ import {
   probeConsumerGlobalStaysMutableAfterHardenRuntime,
   probeEffectAndZodFullHardeningBehavioral,
   probeEffectAndZodInstancePrototypesHardened,
+  probeErrorStackTraceLimitHardening,
   probeGlobalUrlRebindBlocked,
   probeHardenFailFastBeforeFreezeOnMissingCodegen,
   probeHardenLateGlobalAndFrozenLists,
@@ -1883,7 +1884,9 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
   it("locks Error.prepareStackTrace by default and allows opting out with { lockPrepareStackTrace: false } (R9-9)", () => {
     const ResultSchema = z.object({
       failedCount: z.number(),
-      errorFrozen: z.boolean(),
+      errorNonExtensible: z.boolean(),
+      captureStackTraceLocked: z.boolean(),
+      stackTraceLimitWritableNonConfigurable: z.boolean(),
       writable: z.boolean().nullable(),
       configurable: z.boolean().nullable(),
       assignThrew: z.boolean(),
@@ -1895,7 +1898,9 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(lockedRes.status, lockedRes.stderr).toBe(0);
     const locked = ResultSchema.parse(JSON.parse(lockedRes.stdout.trim()));
     expect(locked.failedCount).toBe(0);
-    expect(locked.errorFrozen).toBe(true);
+    expect(locked.errorNonExtensible).toBe(true);
+    expect(locked.captureStackTraceLocked).toBe(true);
+    expect(locked.stackTraceLimitWritableNonConfigurable).toBe(true);
     expect(locked.writable).toBe(false);
     expect(locked.configurable).toBe(false);
     expect(locked.assignThrew).toBe(true);
@@ -1905,7 +1910,9 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(unlockedRes.status, unlockedRes.stderr).toBe(0);
     const unlocked = ResultSchema.parse(JSON.parse(unlockedRes.stdout.trim()));
     expect(unlocked.failedCount).toBe(0);
-    expect(unlocked.errorFrozen).toBe(true);
+    expect(unlocked.errorNonExtensible).toBe(true);
+    expect(unlocked.captureStackTraceLocked).toBe(true);
+    expect(unlocked.stackTraceLimitWritableNonConfigurable).toBe(true);
     expect(unlocked.assignThrew).toBe(false);
     expect(unlocked.customStack).toMatch(/^custom:\d+$/);
   }, 60_000);
@@ -3053,5 +3060,47 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(unlocked.denylistFrozen).toBe(true);
     expect(unlocked.denylistSize).toBe(31);
     expect(unlocked.failedCount).toBe(0);
+  }, 60_000);
+
+  it("keeps Error.stackTraceLimit writable and non-configurable under preventExtensions(Error) so Cause.pretty and Schema.decodeUnknownExit work (R12-7)", () => {
+    const res = probeErrorStackTraceLimitHardening();
+    expect(res.status, res.stderr).toBe(0);
+    const AttemptSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        errorStatusHardened: z.boolean(),
+        errorNonExtensible: z.boolean(),
+        stackLimitWritable: z.boolean().nullable(),
+        stackLimitConfigurable: z.boolean().nullable(),
+        causePrettyResult: z.string().nullable(),
+        causePrettyError: z.string().nullable(),
+        decodeExitFailed: z.boolean(),
+        decodeExitError: z.string().nullable(),
+        writeCaptureStackTrace: AttemptSchema,
+        redefineStackTraceLimit: AttemptSchema,
+        defineExtraOnError: AttemptSchema,
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.causePrettyError).toBeNull();
+    expect(parsed.causePrettyResult).toContain("boom");
+    expect(parsed.decodeExitError).toBeNull();
+    expect(parsed.decodeExitFailed).toBe(true);
+    expect(parsed.writeCaptureStackTrace.threw).toBe(true);
+    expect(parsed.writeCaptureStackTrace.errorName).toBe("TypeError");
+    expect(parsed.redefineStackTraceLimit.threw).toBe(true);
+    expect(parsed.redefineStackTraceLimit.errorName).toBe("TypeError");
+    expect(parsed.defineExtraOnError.threw).toBe(true);
+    expect(parsed.defineExtraOnError.errorName).toBe("TypeError");
+    expect(parsed.failedCount).toBe(0);
+    expect(parsed.errorStatusHardened).toBe(true);
+    expect(parsed.errorNonExtensible).toBe(true);
+    expect(parsed.stackLimitWritable).toBe(true);
+    expect(parsed.stackLimitConfigurable).toBe(false);
   }, 60_000);
 });
