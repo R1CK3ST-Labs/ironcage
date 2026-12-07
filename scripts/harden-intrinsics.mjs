@@ -102,25 +102,93 @@ const collectProvenanceNativeGlobals = () => {
   return entries;
 };
 
-const freezeProtoChainUpToBuiltins = (baseLabel, startObj, frozen, failed) => {
-  let cur = startObj;
-  let depth = 0;
-  while (
-    cur !== null &&
-    cur !== undefined &&
-    cur !== Object.prototype &&
-    cur !== Error.prototype &&
-    cur !== Function.prototype
-  ) {
-    freezeIfPresent(
-      depth === 0 ? baseLabel : `${baseLabel}.proto#${String(depth)}`,
-      cur,
-      frozen,
-      failed,
-    );
-    cur = Object.getPrototypeOf(cur);
-    depth += 1;
+const collectIntrinsicValueTargets = (unlockedSet = new Set()) => {
+  const targets = [];
+  const seenLabels = new Set();
+  const pushTarget = (label, target) => {
+    if (
+      target === null ||
+      target === undefined ||
+      (typeof target !== "object" && typeof target !== "function")
+    ) {
+      return;
+    }
+    if (seenLabels.has(label)) {
+      return;
+    }
+    seenLabels.add(label);
+    targets.push([label, target]);
+  };
+  const pushProtoChainUpToBuiltins = (baseLabel, startObj) => {
+    const visited = new Set();
+    let cur = startObj;
+    let depth = 0;
+    while (
+      cur !== null &&
+      cur !== undefined &&
+      !visited.has(cur) &&
+      cur !== Object.prototype &&
+      cur !== Error.prototype &&
+      cur !== Function.prototype
+    ) {
+      visited.add(cur);
+      pushTarget(depth === 0 ? baseLabel : `${baseLabel}.proto#${String(depth)}`, cur);
+      cur = Object.getPrototypeOf(cur);
+      depth += 1;
+    }
+  };
+
+  for (const name of collectGlobalIntrinsicNames()) {
+    if (unlockedSet.has(name)) {
+      continue;
+    }
+    const value = globalThis[name];
+    if (
+      value === null ||
+      value === undefined ||
+      (typeof value !== "function" && typeof value !== "object")
+    ) {
+      continue;
+    }
+    pushTarget(name, value);
+    if (typeof value === "function" && "prototype" in value) {
+      pushTarget(`${name}.prototype`, value.prototype);
+    }
   }
+
+  for (const entry of collectProvenanceNativeGlobals()) {
+    if (typeof entry.key === "string" && unlockedSet.has(entry.key)) {
+      continue;
+    }
+    const { label, value, kind } = entry;
+    pushTarget(label, value);
+    if (kind === "native-fn") {
+      if (
+        "prototype" in value &&
+        value.prototype !== null &&
+        value.prototype !== undefined &&
+        (typeof value.prototype === "object" || typeof value.prototype === "function")
+      ) {
+        pushProtoChainUpToBuiltins(`${label}.prototype`, value.prototype);
+      }
+    } else if (kind === "native-obj") {
+      const ctor = value.constructor;
+      if (typeof ctor === "function" && ctor !== Object && isNativeFunction(ctor)) {
+        pushTarget(`${label}.constructor`, ctor);
+        if (
+          "prototype" in ctor &&
+          ctor.prototype !== null &&
+          ctor.prototype !== undefined &&
+          (typeof ctor.prototype === "object" || typeof ctor.prototype === "function")
+        ) {
+          pushProtoChainUpToBuiltins(`${label}.constructor.prototype`, ctor.prototype);
+        }
+      }
+      pushProtoChainUpToBuiltins(`${label}.prototype`, Object.getPrototypeOf(value));
+    }
+  }
+
+  return targets;
 };
 
 export const OBJECT_PROTOTYPE_LEGACY_ACCESSORS = Object.freeze([
@@ -615,31 +683,11 @@ const collectHiddenIntrinsics = (unlockedSet = new Set()) => {
     }
   }
 
-  for (const fnName of [
-    "setTimeout",
-    "clearTimeout",
-    "setInterval",
-    "clearInterval",
-    "setImmediate",
-    "clearImmediate",
-    "queueMicrotask",
-    "encodeURIComponent",
-    "decodeURIComponent",
-    "encodeURI",
-    "decodeURI",
-    "escape",
-    "unescape",
-    "parseInt",
-    "parseFloat",
-    "isNaN",
-    "isFinite",
-    "structuredClone",
-    "atob",
-    "btoa",
-    "fetch",
-    "eval",
-  ]) {
-    if (!unlockedSet.has(fnName) && typeof globalThis[fnName] === "function") {
+  for (const fnName of LOCKED_HOST_GLOBAL_NAMES) {
+    if (VALUE_FREEZE_EXEMPT_SET.has(fnName) || unlockedSet.has(fnName)) {
+      continue;
+    }
+    if (typeof globalThis[fnName] === "function") {
       hidden.push([fnName, globalThis[fnName]]);
     }
   }
@@ -1024,67 +1072,9 @@ export const hardenIntrinsics = (options = {}) => {
     });
   }
 
-  for (const name of collectGlobalIntrinsicNames()) {
-    if (unlockedSet.has(name)) {
-      continue;
-    }
-    const value = globalThis[name];
-    if (
-      value === null ||
-      value === undefined ||
-      (typeof value !== "function" && typeof value !== "object")
-    ) {
-      continue;
-    }
-    if (value !== Error) {
-      freezeIfPresent(name, value, frozen, failed);
-    }
-    if (typeof value === "function" && "prototype" in value) {
-      freezeIfPresent(`${name}.prototype`, value.prototype, frozen, failed);
-    }
-  }
-
-  for (const entry of provenanceNativeGlobals) {
-    if (typeof entry.key === "string" && unlockedSet.has(entry.key)) {
-      continue;
-    }
-    const { label, value, kind } = entry;
-    if (value !== Error) {
-      freezeIfPresent(label, value, frozen, failed);
-    }
-    if (kind === "native-fn") {
-      if (
-        "prototype" in value &&
-        value.prototype !== null &&
-        value.prototype !== undefined &&
-        (typeof value.prototype === "object" || typeof value.prototype === "function")
-      ) {
-        freezeProtoChainUpToBuiltins(`${label}.prototype`, value.prototype, frozen, failed);
-      }
-    } else if (kind === "native-obj") {
-      const ctor = value.constructor;
-      if (typeof ctor === "function" && ctor !== Object && isNativeFunction(ctor)) {
-        freezeIfPresent(`${label}.constructor`, ctor, frozen, failed);
-        if (
-          "prototype" in ctor &&
-          ctor.prototype !== null &&
-          ctor.prototype !== undefined &&
-          (typeof ctor.prototype === "object" || typeof ctor.prototype === "function")
-        ) {
-          freezeProtoChainUpToBuiltins(
-            `${label}.constructor.prototype`,
-            ctor.prototype,
-            frozen,
-            failed,
-          );
-        }
-      }
-      freezeProtoChainUpToBuiltins(
-        `${label}.prototype`,
-        Object.getPrototypeOf(value),
-        frozen,
-        failed,
-      );
+  for (const [label, target] of collectIntrinsicValueTargets(unlockedSet)) {
+    if (target !== Error) {
+      freezeIfPresent(label, target, frozen, failed);
     }
   }
 
@@ -1147,52 +1137,15 @@ export const hardenIntrinsics = (options = {}) => {
 export const inspectIntrinsicFreezeStatus = (options = {}) => {
   const unlockedSet = new Set(validateUnlockedGlobals(options?.unlockedGlobals));
   const frozenStatus = {};
-  for (const [label, target] of collectHiddenIntrinsics()) {
+  for (const [label, target] of collectHiddenIntrinsics(unlockedSet)) {
     frozenStatus[label] = Object.isFrozen(target);
   }
-  for (const name of EXPLICIT_INTRINSIC_NAMES) {
-    const value = globalThis[name];
-    if (
-      value === null ||
-      value === undefined ||
-      (typeof value !== "function" && typeof value !== "object")
-    ) {
+  for (const [label, target] of collectIntrinsicValueTargets(unlockedSet)) {
+    if (SKIPPED_PROTOTYPES.includes(label)) {
       continue;
     }
-    frozenStatus[name] = value === Error ? isErrorConstructorHardened(Error) : Object.isFrozen(value);
-    if (typeof value === "function" && "prototype" in value) {
-      const protoLabel = `${name}.prototype`;
-      if (!SKIPPED_PROTOTYPES.includes(protoLabel)) {
-        frozenStatus[protoLabel] = Object.isFrozen(value.prototype);
-      }
-    }
-  }
-  for (const key of Reflect.ownKeys(globalThis)) {
-    if (typeof key === "string" && VALUE_FREEZE_EXEMPT_SET.has(key)) {
-      continue;
-    }
-    let value;
-    try {
-      value = globalThis[key];
-    } catch {
-      continue;
-    }
-    if (!isNativeFunction(value)) {
-      continue;
-    }
-    const label = globalKeyLabel(key);
-    frozenStatus[label] = value === Error ? isErrorConstructorHardened(Error) : Object.isFrozen(value);
-    if (
-      "prototype" in value &&
-      value.prototype !== null &&
-      value.prototype !== undefined &&
-      (typeof value.prototype === "object" || typeof value.prototype === "function")
-    ) {
-      const protoLabel = `${label}.prototype`;
-      if (!SKIPPED_PROTOTYPES.includes(protoLabel)) {
-        frozenStatus[protoLabel] = Object.isFrozen(value.prototype);
-      }
-    }
+    frozenStatus[label] =
+      target === Error ? isErrorConstructorHardened(Error) : Object.isFrozen(target);
   }
   let globalBindingsLocked = true;
   const inspectedGlobalNames = new Set();
@@ -1279,7 +1232,9 @@ export const inspectIntrinsicFreezeStatus = (options = {}) => {
 
 const NEUTERED_REGISTRY_MUTATORS = Object.freeze({
   add: Object.freeze(function disabledGlobalRegistryAdd() {
-    throw new TypeError("z.globalRegistry.add() is disabled after runtime hardening");
+    throw new TypeError(
+      "z.globalRegistry.add() (used by .describe() and .meta()) is disabled after ironcage runtime hardening; register schema metadata before calling hardenRuntime()",
+    );
   }),
   remove: Object.freeze(function disabledGlobalRegistryRemove() {
     throw new TypeError("z.globalRegistry.remove() is disabled after runtime hardening");

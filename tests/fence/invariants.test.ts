@@ -78,6 +78,7 @@ import {
   probeSrcUsageEffectAndZodConformance,
   probeSymbolGlobalThisBindingsLocked,
   probeUnlockedGlobalsAndSnapshotSemantics,
+  probeZodDescribeAndMetaPostHardeningError,
   probeZodRegexesHardened,
   readRepoText,
   readText,
@@ -3162,5 +3163,32 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       ),
     ).toBe(true);
     expect(parsed.dataErrorProtoStatus).toBe(false);
+  }, 60_000);
+
+  it("surfaces descriptive z.globalRegistry.add() error copy on post-hardening .describe() and .meta() calls (R12-9d, R12-12)", () => {
+    const res = probeZodDescribeAndMetaPostHardeningError();
+    expect(res.status, res.stderr).toBe(0);
+    const AttemptSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        describeAttempt: AttemptSchema,
+        metaAttempt: AttemptSchema,
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    const expectedCopy =
+      "(used by .describe() and .meta()) is disabled after ironcage runtime hardening; register schema metadata before calling hardenRuntime()";
+    expect(parsed.describeAttempt.threw).toBe(true);
+    expect(parsed.describeAttempt.errorName).toBe("TypeError");
+    expect(parsed.describeAttempt.message).toContain(expectedCopy);
+    expect(parsed.metaAttempt.threw).toBe(true);
+    expect(parsed.metaAttempt.errorName).toBe("TypeError");
+    expect(parsed.metaAttempt.message).toContain(expectedCopy);
+    expect(parsed.failedCount).toBe(0);
   }, 60_000);
 });

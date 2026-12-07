@@ -2808,6 +2808,20 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
   if (!LOCK_FILES.includes("tests/review/cli-harness.mjs")) {
     problems.push("LOCK_FILES must include tests/review/cli-harness.mjs");
   }
+  const expectedBuiltinHostGlobals = new Set([
+    ...LOCKED_HOST_GLOBAL_NAMES,
+    ...UNLOCKED_GLOBAL_BINDING_ALLOWLIST,
+  ]);
+  const actualBuiltinHostGlobals = new Set(BUILTIN_HOST_GLOBAL_NAMES);
+  if (
+    actualBuiltinHostGlobals.size !== expectedBuiltinHostGlobals.size ||
+    [...expectedBuiltinHostGlobals].some((name) => !actualBuiltinHostGlobals.has(name)) ||
+    [...actualBuiltinHostGlobals].some((name) => !expectedBuiltinHostGlobals.has(name))
+  ) {
+    problems.push(
+      "BUILTIN_HOST_GLOBAL_NAMES in scripts/fence-policy.mjs drifted from LOCKED_HOST_GLOBAL_NAMES + UNLOCKED_GLOBAL_BINDING_ALLOWLIST in scripts/harden-intrinsics.mjs",
+    );
+  }
   const expectedBuiltinGlobals = new Set([
     ...EXPLICIT_INTRINSIC_NAMES,
     ...BUILTIN_HOST_GLOBAL_NAMES,

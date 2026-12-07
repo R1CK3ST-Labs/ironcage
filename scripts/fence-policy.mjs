@@ -1,5 +1,10 @@
 import path from "node:path";
-import { EXPLICIT_INTRINSIC_NAMES, REGEXP_LEGACY_STATICS } from "./harden-intrinsics.mjs";
+import {
+  EXPLICIT_INTRINSIC_NAMES,
+  LOCKED_HOST_GLOBAL_NAMES,
+  REGEXP_LEGACY_STATICS,
+  UNLOCKED_GLOBAL_BINDING_ALLOWLIST,
+} from "./harden-intrinsics.mjs";
 
 /**
  * Shared fence policy. eslint.config.mjs applies it, and the verifier
@@ -42,39 +47,11 @@ const freezeReadonlySet = (set) => {
   return Object.freeze(set);
 };
 
-export const BUILTIN_HOST_GLOBAL_NAMES = deepFreeze([
-  "__zod_globalConfig",
-  "__zod_globalRegistry",
-  "atob",
-  "btoa",
-  "clearImmediate",
-  "clearInterval",
-  "clearTimeout",
-  "console",
-  "crypto",
-  "decodeURI",
-  "decodeURIComponent",
-  "encodeURI",
-  "encodeURIComponent",
-  "escape",
-  "eval",
-  "fetch",
-  "global",
-  "globalThis",
-  "isFinite",
-  "isNaN",
-  "navigator",
-  "parseFloat",
-  "parseInt",
-  "performance",
-  "process",
-  "queueMicrotask",
-  "setImmediate",
-  "setInterval",
-  "setTimeout",
-  "structuredClone",
-  "unescape",
-]);
+export const BUILTIN_HOST_GLOBAL_NAMES = deepFreeze(
+  [...new Set([...LOCKED_HOST_GLOBAL_NAMES, ...UNLOCKED_GLOBAL_BINDING_ALLOWLIST])].sort(
+    (left, right) => (left < right ? -1 : left > right ? 1 : 0),
+  ),
+);
 
 export const BUILTIN_GLOBAL_NAMES = freezeReadonlySet(
   new Set([

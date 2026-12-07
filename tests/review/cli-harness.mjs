@@ -3050,3 +3050,42 @@ export const probePreHardenEffectErrorProtoPoisoning = () => {
     stderr: res.stderr ?? "",
   };
 };
+
+export const probeZodDescribeAndMetaPostHardeningError = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const script = [
+    'import { z } from "zod";',
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    "const report = hardenRuntime();",
+    "const attempt = (fn) => {",
+    "  try { fn(); return { threw: false, errorName: null, message: null }; }",
+    '  catch (e) { return { threw: true, errorName: e instanceof Error ? e.name : typeof e, message: e instanceof Error ? e.message : String(e) }; }',
+    "};",
+    'const describeAttempt = attempt(() => { z.string().describe("d"); });',
+    'const metaAttempt = attempt(() => { z.string().meta({ id: "x" }); });',
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedCount: report.failed.length,",
+    "    describeAttempt,",
+    "    metaAttempt,",
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};
