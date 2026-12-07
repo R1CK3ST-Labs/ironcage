@@ -154,7 +154,12 @@ export function probeHardenFailFastBeforeFreezeOnMissingCodegen(): {
 
 export function probeSrcUsageEffectAndZodConformance(): CliResult;
 
-export function probeEffectAndZodFullHardeningBehavioral(): CliResult;
+export function probeEffectAndZodFullHardeningBehavioral(): {
+  readonly status: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly isolatedGate: CliResult;
+};
 
 export function probeLegacyObjectAccessorsRemoved(): CliResult;
 
@@ -191,6 +196,8 @@ export function probeDerivedDenylistAndUnknownUnlockedGlobals(): {
   readonly numberUnlock: CliResult;
   readonly validation: CliResult;
 };
+
+export function probeAllowlistedEffectNamespaceCompleteness(): CliResult;
 
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,

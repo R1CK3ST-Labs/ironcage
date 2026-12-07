@@ -49,6 +49,7 @@ import { EXPLICIT_INTRINSIC_NAMES, SKIPPED_PROTOTYPES } from "../../scripts/hard
 import {
   isAllowedHarnessWritePath,
   probeAllGlobalThisBindingsLockedAndRedactPrimordials,
+  probeAllowlistedEffectNamespaceCompleteness,
   probeBootstrapHardenFailClosed,
   probeClassifiedEmailIndependentOfZodRegexes,
   probeConsumerGlobalStaysMutableAfterHardenRuntime,
@@ -2736,11 +2737,28 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
 
   it("blocks Effect operation evaluate hijacking, gate bypass, Zod subclass parse forging, defineProperty/Symbol.iterator mutation, and fails closed on unfrozen inventory (R12-1, R12-12, R12-13)", () => {
     const res = probeEffectAndZodFullHardeningBehavioral();
-    expect(res.status, res.stderr).toBe(0);
     const AttemptSchema = z.object({
       threw: z.boolean(),
       errorName: z.string().nullable(),
     });
+
+    // Kill mutant (i): assert isolated OnSuccessAndFailure evaluate write + runFailClosedGate BEFORE legA
+    expect(res.isolatedGate.status, res.isolatedGate.stderr).toBe(0);
+    const isolatedParsed = z
+      .object({
+        isolatedLegBWrite: AttemptSchema,
+        isolatedGateDecision: z.unknown(),
+      })
+      .parse(JSON.parse(res.isolatedGate.stdout.trim()));
+    expect(isolatedParsed.isolatedGateDecision).toEqual({
+      verdict: "escalate",
+      reason: "config-error",
+      value: null,
+      confidence: null,
+    });
+    expect(isolatedParsed.isolatedLegBWrite).toEqual({ threw: true, errorName: "TypeError" });
+
+    expect(res.status, res.stderr).toBe(0);
     const parsed = z
       .object({
         failedCount: z.number(),
@@ -3472,5 +3490,40 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     const fenceLockDoc = readRepoText("docs/fence-lock.md");
     expect(fenceLockDoc).toContain("scripts/harden-intrinsics.d.mts");
     expect(fenceLockDoc).toContain("edits to `scripts/fence-policy.mjs` itself are caught by the `fence.lock.json` SHA-256 checksum");
+  }, 60_000);
+
+  it("hardens all ~effect/Effect/evaluate carriers reachable from the 8 allowlisted src/ Effect namespaces with non-Exit arguments (R13-6)", () => {
+    const res = probeAllowlistedEffectNamespaceCompleteness();
+    expect(res.status, res.stderr).toBe(0);
+    const AttemptSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+    });
+    const parsed = z
+      .object({
+        hardenError: z.string().nullable(),
+        exitWrite: AttemptSchema,
+        withFiberSucceedWrite: AttemptSchema,
+        exitFailOutcome: z.string(),
+        withFiberSucceedOutcome: z.string(),
+        evaluateCarrierCount: z.number(),
+        unhardenedEvaluateProtos: z.array(
+          z.object({
+            label: z.string(),
+            op: z.string().nullable(),
+            frozen: z.boolean(),
+          }),
+        ),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    // FIRST behavioural assertions: Effect.exit(non-Exit) and Effect.withFiberSucceed cannot be evaluate-hijacked
+    expect(parsed.exitFailOutcome).toBe("Failure:DENY");
+    expect(parsed.withFiberSucceedOutcome).toBe("SAFE");
+    expect(parsed.exitWrite).toEqual({ threw: true, errorName: "TypeError" });
+    expect(parsed.withFiberSucceedWrite).toEqual({ threw: true, errorName: "TypeError" });
+    expect(parsed.evaluateCarrierCount).toBeGreaterThanOrEqual(15);
+    expect(parsed.unhardenedEvaluateProtos).toEqual([]);
+    expect(parsed.hardenError).toBeNull();
   }, 60_000);
 });

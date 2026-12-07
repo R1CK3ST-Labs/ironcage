@@ -1698,43 +1698,46 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
     ] as const;
 
     for (const name of legacyNames) {
-      const cases: ReadonlyArray<readonly [string, string]> = [
+      const cases: ReadonlyArray<readonly [string, string, readonly string[]]> = [
         [
           `${name} member access`,
           `const o: Record<string, unknown> = {};\nexport const x: unknown = o.${name};\n`,
+          ["no-restricted-syntax", "no-restricted-properties"],
         ],
         [
           `${name} string literal`,
           `export const k = "${name}";\n`,
+          ["no-restricted-syntax"],
         ],
         [
           `${name} template literal`,
           `export const k = \`${name}\`;\n`,
+          ["no-restricted-syntax"],
         ],
         [
           `${name} in-check`,
           `const o: Record<string, unknown> = {};\nexport const has = "${name}" in o;\n`,
+          ["no-restricted-syntax"],
         ],
         [
           `${name} computed literal`,
           `const o: Record<string, unknown> = {};\nexport const x: unknown = o["${name}"];\n`,
+          ["no-restricted-syntax", "no-restricted-properties", "fence/no-dynamic-computed-key"],
         ],
         [
           `${name} destructuring`,
           `const o: Record<string, unknown> = {};\nexport const { ${name}: fn } = o;\n`,
+          ["no-restricted-syntax", "no-restricted-properties"],
         ],
       ];
-      for (const [label, code] of cases) {
+      for (const [label, code, requiredRules] of cases) {
         const hits = await lintSnippet("src/review/__probe_r12_2.ts", code);
-        expect(
-          hits.some(
-            (h) =>
-              h.ruleId === "no-restricted-syntax" ||
-              h.ruleId === "no-restricted-properties" ||
-              h.ruleId === "fence/no-dynamic-computed-key",
-          ),
-          `expected legacy accessor fence hit for ${label}, got: ${JSON.stringify(hits)}`,
-        ).toBe(true);
+        for (const requiredRule of requiredRules) {
+          expect(
+            hits.some((h) => h.ruleId === requiredRule),
+            `expected ${requiredRule} hit for ${label}, got: ${JSON.stringify(hits)}`,
+          ).toBe(true);
+        }
       }
     }
 
@@ -1753,15 +1756,12 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
       "",
     ].join("\n");
     const orchHits = await lintSnippet("src/review/__probe_r12_2_orch.ts", orchestratorSnippet);
-    expect(
-      orchHits.some(
-        (h) =>
-          h.ruleId === "no-restricted-syntax" ||
-          h.ruleId === "no-restricted-properties" ||
-          h.ruleId === "fence/no-dynamic-computed-key",
-      ),
-      `expected legacy accessor fence hit for orchestrator snippet, got: ${JSON.stringify(orchHits)}`,
-    ).toBe(true);
+    for (const requiredRule of ["no-restricted-syntax", "no-restricted-properties"]) {
+      expect(
+        orchHits.some((h) => h.ruleId === requiredRule),
+        `expected ${requiredRule} hit for orchestrator snippet, got: ${JSON.stringify(orchHits)}`,
+      ).toBe(true);
+    }
   }, 60_000);
 
   it("blocks concat, flat, flatMap, reduce, generator yield/next, WeakRef.deref, structuredClone, Promise.withResolvers, toReversed/toSorted/with, direct Object.assign return, and .finally laundering in fence/no-imported-member-mutation (R12-10, R12-13)", async () => {
