@@ -78,6 +78,7 @@ import {
   probeSrcUsageEffectAndZodConformance,
   probeStructuralEffectHardeningAndDiscovery,
   probeSymbolGlobalThisBindingsLocked,
+  probeUniqueInventoryLabels,
   probeUnlockedGlobalsAndSnapshotSemantics,
   probeZodDescribeAndMetaPostHardeningError,
   probeZodRegexesHardened,
@@ -3301,5 +3302,49 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       /^ironcage\/harden check failed \(test\.I3ZodDouble\.prototype\): Post-hardening /,
     );
     expect(parsed.i3ZodCheck.message).not.toContain("failed to freeze");
+  }, 60_000);
+
+  it("assigns unique inventory labels for all Effect and Zod targets so parent prototypes cannot mask unfrozen child prototypes (R13-3)", () => {
+    const res = probeUniqueInventoryLabels();
+    expect(res.unhardened.status, res.unhardened.stderr).toBe(0);
+    const unhardened = z
+      .object({
+        childProtoFrozen: z.boolean(),
+        parentProtoFrozen: z.boolean(),
+        forgedToString: z.string(),
+        unknownErrorProtoStatus: z.boolean().nullable(),
+        unknownErrorSuperStatus: z.boolean().nullable(),
+      })
+      .parse(JSON.parse(res.unhardened.stdout.trim()));
+
+    // FIRST behavioural assertion: unfrozen Cause.UnknownError.prototype with frozen parent must report false
+    expect(unhardened.forgedToString).toBe("FORGED");
+    expect(unhardened.unknownErrorProtoStatus).toBe(false);
+    expect(unhardened.childProtoFrozen).toBe(false);
+    expect(unhardened.parentProtoFrozen).toBe(true);
+    expect(unhardened.unknownErrorSuperStatus).toBe(true);
+
+    expect(res.hardened.status, res.hardened.stderr).toBe(0);
+    const hardened = z
+      .object({
+        failedCount: z.number(),
+        effectTargetCount: z.number(),
+        effectUniqueLabelCount: z.number(),
+        effectStatusKeyCount: z.number(),
+        allEffectStatusTrue: z.boolean(),
+        zodTargetCount: z.number(),
+        zodUniqueLabelCount: z.number(),
+        allZodStatusTrue: z.boolean(),
+        hasZodErrorSuper: z.boolean(),
+      })
+      .parse(JSON.parse(res.hardened.stdout.trim()));
+
+    expect(hardened.failedCount).toBe(0);
+    expect(hardened.effectStatusKeyCount).toBe(hardened.effectTargetCount);
+    expect(hardened.effectUniqueLabelCount).toBe(hardened.effectTargetCount);
+    expect(hardened.allEffectStatusTrue).toBe(true);
+    expect(hardened.zodUniqueLabelCount).toBe(hardened.zodTargetCount);
+    expect(hardened.allZodStatusTrue).toBe(true);
+    expect(hardened.hasZodErrorSuper).toBe(true);
   }, 60_000);
 });

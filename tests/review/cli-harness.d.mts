@@ -180,6 +180,11 @@ export function probeStructuralEffectHardeningAndDiscovery(): {
   readonly omitResults: Readonly<Record<string, CliResult>>;
 };
 
+export function probeUniqueInventoryLabels(): {
+  readonly unhardened: CliResult;
+  readonly hardened: CliResult;
+};
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

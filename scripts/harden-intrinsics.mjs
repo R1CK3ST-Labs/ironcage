@@ -1362,6 +1362,7 @@ export const collectZodHardeningTargets = () => {
     new z.ZodRealError([]),
   ];
   const seen = new Set();
+  const seenLabels = new Set();
   const targets = [];
   const recordTarget = (label, target, kind) => {
     if (
@@ -1382,7 +1383,16 @@ export const collectZodHardeningTargets = () => {
       return;
     }
     seen.add(target);
-    targets.push(Object.freeze({ label, target, kind }));
+    let uniqueLabel = label;
+    if (seenLabels.has(uniqueLabel)) {
+      let suffix = 1;
+      while (seenLabels.has(`${label}#${String(suffix)}`)) {
+        suffix += 1;
+      }
+      uniqueLabel = `${label}#${String(suffix)}`;
+    }
+    seenLabels.add(uniqueLabel);
+    targets.push(Object.freeze({ label: uniqueLabel, target, kind }));
   };
   const walkProtoChain = (fallbackPrefix, obj) => {
     let cur = Object.getPrototypeOf(obj);
@@ -1396,7 +1406,9 @@ export const collectZodHardeningTargets = () => {
         typeof cur.constructor === "function" && cur.constructor.name
           ? cur.constructor.name
           : `${fallbackPrefix}#${String(targets.length)}`;
-      recordTarget(`zod.${ctorName}.prototype`, cur, "proto");
+      const baseLabel = `zod.${ctorName}.prototype`;
+      const candidateLabel = seenLabels.has(baseLabel) ? `${baseLabel}.super` : baseLabel;
+      recordTarget(candidateLabel, cur, "proto");
       cur = Object.getPrototypeOf(cur);
     }
   };
@@ -1674,6 +1686,7 @@ export const collectEffectHardeningTargets = () => {
   }
   const targets = [];
   const seenTargets = new Set();
+  const seenLabels = new Set();
 
   const addTarget = (label, target, kind) => {
     if (
@@ -1693,7 +1706,38 @@ export const collectEffectHardeningTargets = () => {
       return;
     }
     seenTargets.add(target);
-    targets.push(Object.freeze({ label, target, kind }));
+    let uniqueLabel = label;
+    if (seenLabels.has(uniqueLabel)) {
+      let suffix = 1;
+      while (seenLabels.has(`${label}#${String(suffix)}`)) {
+        suffix += 1;
+      }
+      uniqueLabel = `${label}#${String(suffix)}`;
+    }
+    seenLabels.add(uniqueLabel);
+    targets.push(Object.freeze({ label: uniqueLabel, target, kind }));
+  };
+
+  const addParentProtoChain = (prefix, obj) => {
+    if (
+      obj === null ||
+      obj === undefined ||
+      (typeof obj !== "object" && typeof obj !== "function")
+    ) {
+      return;
+    }
+    let cur = Object.getPrototypeOf(obj);
+    let depth = 0;
+    while (cur !== null && !NATIVE_BUILTIN_STOP_PROTOTYPES.has(cur)) {
+      const superLabel = depth === 0 ? `${prefix}.super` : `${prefix}.super#${String(depth)}`;
+      if (typeof cur === "function") {
+        addTarget(superLabel, cur, "value");
+      } else if (typeof cur === "object") {
+        addTarget(superLabel, cur, "tamed-proto");
+      }
+      cur = Object.getPrototypeOf(cur);
+      depth += 1;
+    }
   };
 
   const addProtoChain = (prefix, obj) => {
@@ -2069,7 +2113,7 @@ export const collectEffectHardeningTargets = () => {
       (parent !== null && parent !== Object.prototype)
     ) {
       addTarget(`${label}.prototype`, proto, "tamed-proto");
-      addProtoChain(label, proto);
+      addParentProtoChain(`${label}.prototype`, proto);
     }
   };
 

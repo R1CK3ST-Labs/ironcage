@@ -3277,3 +3277,91 @@ export const probeStructuralEffectHardeningAndDiscovery = () => {
     omitResults,
   };
 };
+
+export const probeUniqueInventoryLabels = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const runSub = (code) => {
+    const res = spawnSync(
+      process.execPath,
+      [CODEGEN_FLAG, "--input-type=module", "-e", code],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  };
+
+  // Unhardened child: tame+freeze ONLY parent of Cause.UnknownError.prototype while leaving child proto unfrozen
+  const unhardenedScript = [
+    'import { Cause } from "effect";',
+    `import { inspectEffectFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    "const childProto = Cause.UnknownError.prototype;",
+    "const parentProto = Object.getPrototypeOf(childProto);",
+    "for (const key of Object.getOwnPropertyNames(parentProto)) {",
+    "  const desc = Object.getOwnPropertyDescriptor(parentProto, key);",
+    '  if (desc === undefined || !("value" in desc) || desc.configurable === false) continue;',
+    "  const initial = desc.value;",
+    "  Object.defineProperty(parentProto, key, {",
+    "    enumerable: desc.enumerable,",
+    "    configurable: true,",
+    "    get() { return initial; },",
+    "    set(v) {",
+    '      if (this === parentProto) throw new TypeError("readonly");',
+    "      Object.defineProperty(this, key, { value: v, writable: true, enumerable: true, configurable: true });",
+    "    },",
+    "  });",
+    "}",
+    "Object.freeze(parentProto);",
+    'childProto.toString = () => "FORGED";',
+    'const forgedToString = new Cause.UnknownError("x").toString();',
+    "const status = inspectEffectFreezeStatus();",
+    "console.log(",
+    "  JSON.stringify({",
+    "    childProtoFrozen: Object.isFrozen(childProto),",
+    "    parentProtoFrozen: Object.isFrozen(parentProto),",
+    "    forgedToString,",
+    '    unknownErrorProtoStatus: status["Cause.UnknownError.prototype"] ?? null,',
+    '    unknownErrorSuperStatus: status["Cause.UnknownError.prototype.super"] ?? null,',
+    "  }),",
+    ");",
+  ].join("\n");
+
+  // Hardened child: verify unique labels match target counts for both Effect and Zod
+  const hardenedScript = [
+    `import { collectEffectHardeningTargets, collectZodHardeningTargets, hardenRuntime, inspectEffectFreezeStatus, inspectZodFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    "const report = hardenRuntime();",
+    "const effectTargets = collectEffectHardeningTargets();",
+    "const effectStatus = inspectEffectFreezeStatus();",
+    "const zodTargets = collectZodHardeningTargets();",
+    "const zodStatus = inspectZodFreezeStatus();",
+    "const uniqueEffectLabels = new Set(effectTargets.map((t) => t.label));",
+    "const uniqueZodLabels = new Set(zodTargets.map((t) => t.label));",
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedCount: report.failed.length,",
+    "    effectTargetCount: effectTargets.length,",
+    "    effectUniqueLabelCount: uniqueEffectLabels.size,",
+    "    effectStatusKeyCount: Object.keys(effectStatus).length,",
+    "    allEffectStatusTrue: Object.values(effectStatus).every((v) => v === true),",
+    "    zodTargetCount: zodTargets.length,",
+    "    zodUniqueLabelCount: uniqueZodLabels.size,",
+    "    allZodStatusTrue: Object.values(zodStatus).every((v) => v === true),",
+    '    hasZodErrorSuper: uniqueZodLabels.has("zod.ZodError.prototype.super"),',
+    "  }),",
+    ");",
+  ].join("\n");
+
+  return {
+    unhardened: runSub(unhardenedScript),
+    hardened: runSub(hardenedScript),
+  };
+};
