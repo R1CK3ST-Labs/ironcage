@@ -1,4 +1,4 @@
-import { ConfigProvider, Console, Effect, Layer, Logger } from "effect";
+import { ConfigProvider, Console, Context, Effect, Layer, Logger } from "effect";
 
 const noop = () => {};
 
@@ -38,6 +38,45 @@ const SELF_CHECK_STDERR_MSG =
 
 let containmentDepth = 0;
 let restoreRootDefaults = null;
+let cliHookInstalled = false;
+let activeCliOverrides = null;
+
+export const installCliRootContainmentHook = () => {
+  if (cliHookInstalled) {
+    return;
+  }
+  const refs = [
+    ["loggers", Logger.CurrentLoggers],
+    ["console", Console.Console],
+    ["config", ConfigProvider.ConfigProvider],
+  ];
+  for (const [, ref] of refs) {
+    if (Object.isFrozen(ref)) {
+      return;
+    }
+  }
+  for (const [slot, ref] of refs) {
+    const origDefaultValueFn = ref.defaultValue;
+    const origCachedValue = Context.get(Context.empty(), ref);
+    Object.defineProperty(ref, "defaultValue", {
+      value: Object.freeze(() =>
+        activeCliOverrides !== null ? activeCliOverrides[slot] : origDefaultValueFn(),
+      ),
+      writable: false,
+      enumerable: true,
+      configurable: false,
+    });
+    Object.defineProperty(ref, DEFAULT_VALUE_CACHE_KEY, {
+      get: Object.freeze(() =>
+        activeCliOverrides !== null ? activeCliOverrides[slot] : origCachedValue,
+      ),
+      set: undefined,
+      enumerable: true,
+      configurable: false,
+    });
+  }
+  cliHookInstalled = true;
+};
 
 const saveAndOverrideRef = (ref, val, cacheKey = DEFAULT_VALUE_CACHE_KEY) => {
   const hasKey = typeof cacheKey === "string" && cacheKey.length > 0;
@@ -79,29 +118,39 @@ const withContainedRootDefaults = (effect, deps = {}) =>
     const configCacheKey =
       cacheKeys.config !== undefined ? cacheKeys.config : defaultCacheKey;
     const proc = deps.proc ?? process;
+    const useCliHook =
+      cliHookInstalled && deps.cacheKey === undefined && deps.cacheKeys === undefined;
     return yield* Effect.acquireUseRelease(
       Effect.sync(() => {
         if (containmentDepth === 0) {
-          const restoreLoggers = saveAndOverrideRef(
-            Logger.CurrentLoggers,
-            loggers,
-            loggersCacheKey,
-          );
-          const restoreConsole = saveAndOverrideRef(
-            Console.Console,
-            con,
-            consoleCacheKey,
-          );
-          const restoreConfig = saveAndOverrideRef(
-            ConfigProvider.ConfigProvider,
-            cfg,
-            configCacheKey,
-          );
-          const restoreAll = () => {
-            restoreLoggers();
-            restoreConsole();
-            restoreConfig();
-          };
+          let restoreAll;
+          if (useCliHook) {
+            activeCliOverrides = { loggers, console: con, config: cfg };
+            restoreAll = () => {
+              activeCliOverrides = null;
+            };
+          } else {
+            const restoreLoggers = saveAndOverrideRef(
+              Logger.CurrentLoggers,
+              loggers,
+              loggersCacheKey,
+            );
+            const restoreConsole = saveAndOverrideRef(
+              Console.Console,
+              con,
+              consoleCacheKey,
+            );
+            const restoreConfig = saveAndOverrideRef(
+              ConfigProvider.ConfigProvider,
+              cfg,
+              configCacheKey,
+            );
+            restoreAll = () => {
+              restoreLoggers();
+              restoreConsole();
+              restoreConfig();
+            };
+          }
           const loggersOk =
             Effect.runSync(Logger.CurrentLoggers) === loggers && loggers.size === 0;
           const consoleOk = Effect.runSync(Console.Console) === silentConsole;

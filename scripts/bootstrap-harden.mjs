@@ -1,4 +1,5 @@
 import { isReexecChildRunning } from "./bootstrap-codegen.mjs";
+import { installCliRootContainmentHook } from "./cli-runtime.mjs";
 import {
   hardenEffectPrimitives,
   hardenRuntime,
@@ -16,6 +17,9 @@ export {
 };
 
 export const runBootstrapHarden = (deps = {}) => {
+  if (deps.hardenFn === undefined) {
+    installCliRootContainmentHook();
+  }
   const hardenFn = deps.hardenFn ?? hardenRuntime;
   const proc = deps.proc ?? process;
   const isReexecParent = deps.isReexecParent ?? isReexecChildRunning;
@@ -30,7 +34,7 @@ export const runBootstrapHarden = (deps = {}) => {
     const label = typeof first?.label === "string" ? first.label : "unknown";
     const err = typeof first?.error === "string" ? first.error : "freeze failed";
     const message =
-      label === "process.codegenFlag"
+      label === "process.codegenFlag" || err.startsWith("Post-hardening ")
         ? `ironcage: runtime hardening check failed (${label}: ${err})\n`
         : `ironcage: failed to harden runtime intrinsics (${label}: ${err})\n`;
     proc.stderr.write(message);

@@ -3281,7 +3281,7 @@ export const probeStructuralEffectHardeningAndDiscovery = () => {
   const omitResults = {};
   for (const omitKey of omitTargets) {
     const omitScript = [
-      'import { Config, DateTime, Effect, Effectable, Latch, Metric, Semaphore } from "effect";',
+      'import { Config, Context, DateTime, Effect, Effectable, Latch, Metric, Semaphore } from "effect";',
       `import * as hardenMod from ${JSON.stringify(hardenUrl)};`,
       `const omitKey = ${JSON.stringify(omitKey)};`,
       "const resolveOmitObj = (k) => {",
@@ -3315,6 +3315,7 @@ export const probeStructuralEffectHardeningAndDiscovery = () => {
       "for (const { target, kind } of hardenMod.collectEffectHardeningTargets()) {",
       "  if (target === omittedTarget) continue;",
       '  if (kind === "tamed-proto") tameProto(target);',
+      '  if (kind === "context-ref" && !Object.hasOwn(target, "~effect/Context/defaultValue")) Context.get(Context.empty(), target);',
       "  Object.freeze(target);",
       "}",
       'const hasFn = typeof hardenMod.findUnhardenedReachableEffectPrototypes === "function";',
@@ -3699,6 +3700,214 @@ export const probeAllowlistedEffectNamespaceCompleteness = () => {
     "    unhardenedEvaluateProtos,",
     "  }),",
     ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};
+
+export const probeContextReferencesHardenedAndCliHook = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const bootstrapHardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "bootstrap-harden.mjs"),
+  ).href;
+  const cliRuntimeUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "cli-runtime.mjs"),
+  ).href;
+  const auditUrl = pathToFileURL(
+    path.join(repoRoot, "dist", "security", "audit.js"),
+  ).href;
+  const runSub = (code) => {
+    const res = spawnSync(
+      process.execPath,
+      [CODEGEN_FLAG, "--input-type=module", "-e", code],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  };
+
+  const libraryScript = [
+    'import * as EffectPkg from "effect";',
+    `import { Clock, ClockLive } from ${JSON.stringify(auditUrl)};`,
+    `import { collectEffectHardeningTargets, hardenRuntime, inspectEffectFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    "const { Context, Effect, Logger, References } = EffectPkg;",
+    "const attempt = (fn) => {",
+    "  try { fn(); return { threw: false, errorName: null }; }",
+    '  catch (e) { return { threw: true, errorName: e instanceof Error ? e.name : typeof e }; }',
+    "};",
+    "const report = hardenRuntime();",
+    "const status = inspectEffectFreezeStatus();",
+    "const seen = new Set();",
+    "const refs = [];",
+    "for (const [k, v] of Object.entries(EffectPkg)) {",
+    "  if (Context.isReference(v) && !seen.has(v)) { seen.add(v); refs.push([k, v]); }",
+    '  else if (v !== null && v !== undefined && typeof v === "object" && v[Symbol.toStringTag] === "Module") {',
+    "    for (const [mk, mv] of Object.entries(v)) {",
+    "      if (Context.isReference(mv) && !seen.has(mv)) { seen.add(mv); refs.push([`${k}.${mk}`, mv]); }",
+    "    }",
+    "  }",
+    "}",
+    "const allRefsFrozen = refs.every(([, r]) => Object.isFrozen(r));",
+    "const allRefsStatusTrue = refs.every(([label]) => status[label] === true);",
+    'const spanKeyWrite = attempt(() => { Effect.spanAnnotations.key = "ironcage/Clock"; });',
+    'const forgedClock = { nowIso: () => "1970-01-01T00:00:00.000Z" };',
+    "const clockIso = Effect.runSync(",
+    "  Clock.pipe(",
+    "    Effect.map((c) => c.nowIso()),",
+    "    Effect.provideService(Effect.spanAnnotations, forgedClock),",
+    "    Effect.provide(ClockLive),",
+    "  ),",
+    ");",
+    'const keys = ["key", "~effect/Context/Reference", "defaultValue", "~effect/Context/defaultValue"];',
+    "const probeRefs = [",
+    '  ["Effect.spanAnnotations", Effect.spanAnnotations],',
+    '  ["Effect.spanLinks", Effect.spanLinks],',
+    '  ["Logger.CurrentLoggers", Logger.CurrentLoggers],',
+    '  ["References.CurrentLogLevel", References.CurrentLogLevel],',
+    "];",
+    "const mutations = {};",
+    "for (const [name, ref] of probeRefs) {",
+    "  mutations[name] = {};",
+    "  for (const k of keys) {",
+    '    const writeRes = attempt(() => { ref[k] = "FORGED"; });',
+    "    const deleteRes = attempt(() => { delete ref[k]; });",
+    "    mutations[name][k] = { write: writeRes, del: deleteRes };",
+    "  }",
+    "}",
+    "const refTargetsCount = collectEffectHardeningTargets().filter((t) => t.kind === 'context-ref').length;",
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedCount: report.failed.length,",
+    "    totalRefs: refs.length,",
+    "    refTargetsCount,",
+    "    allRefsFrozen,",
+    "    allRefsStatusTrue,",
+    "    mutations,",
+    "    spanKeyWrite,",
+    "    clockIso,",
+    "  }),",
+    ");",
+  ].join("\n");
+
+  const cliScript = [
+    'import * as EffectPkg from "effect";',
+    `import { bootstrapHardeningReport } from ${JSON.stringify(bootstrapHardenUrl)};`,
+    `import { runContainedPromise, silentConsole } from ${JSON.stringify(cliRuntimeUrl)};`,
+    "const { Config, ConfigProvider, Console, Context, Effect, Logger, Option } = EffectPkg;",
+    "const attempt = (fn) => {",
+    "  try { fn(); return { threw: false, errorName: null }; }",
+    '  catch (e) { return { threw: true, errorName: e instanceof Error ? e.name : typeof e }; }',
+    "};",
+    "const seen = new Set();",
+    "const refs = [];",
+    "for (const [k, v] of Object.entries(EffectPkg)) {",
+    "  if (Context.isReference(v) && !seen.has(v)) { seen.add(v); refs.push([k, v]); }",
+    '  else if (v !== null && v !== undefined && typeof v === "object" && v[Symbol.toStringTag] === "Module") {',
+    "    for (const [mk, mv] of Object.entries(v)) {",
+    "      if (Context.isReference(mv) && !seen.has(mv)) { seen.add(mv); refs.push([`${k}.${mk}`, mv]); }",
+    "    }",
+    "  }",
+    "}",
+    "const allRefsFrozen = refs.every(([, r]) => Object.isFrozen(r));",
+    "const cliRefWrites = {};",
+    "for (const [name, ref] of [",
+    '  ["Logger.CurrentLoggers", Logger.CurrentLoggers],',
+    '  ["Console.Console", Console.Console],',
+    '  ["ConfigProvider.ConfigProvider", ConfigProvider.ConfigProvider],',
+    "]) {",
+    "  cliRefWrites[name] = {",
+    '    keyWrite: attempt(() => { ref.key = "FORGED"; }),',
+    "    defaultValueWrite: attempt(() => { ref.defaultValue = () => null; }),",
+    '    cacheWrite: attempt(() => { ref["~effect/Context/defaultValue"] = null; }),',
+    '    cacheDelete: attempt(() => { delete ref["~effect/Context/defaultValue"]; }),',
+    "  };",
+    "}",
+    "const preLoggers = Effect.runSync(Logger.CurrentLoggers);",
+    "const preConsole = Effect.runSync(Console.Console);",
+    "const preConfig = Effect.runSync(ConfigProvider.ConfigProvider);",
+    'const prePathSome = Option.isSome(Effect.runSync(Config.String("PATH").pipe(Effect.option)));',
+    "const inside = await runContainedPromise(",
+    "  Effect.sync(() => {",
+    '    Effect.runSync(Effect.logInfo("R14_1_SILENCED_NESTED_LOG"));',
+    "    return {",
+    "      nestedLoggerCount: Effect.runSync(Logger.CurrentLoggers).size,",
+    "      nestedConsoleIsSilent: Effect.runSync(Console.Console) === silentConsole,",
+    '      nestedPathIsNone: Option.isNone(Effect.runSync(Config.String("PATH").pipe(Effect.option))),',
+    "    };",
+    "  }),",
+    ");",
+    "const postLoggersRestored = Effect.runSync(Logger.CurrentLoggers) === preLoggers;",
+    "const postConsoleRestored = Effect.runSync(Console.Console) === preConsole;",
+    "const postConfigRestored = Effect.runSync(ConfigProvider.ConfigProvider) === preConfig;",
+    'const postPathMatchesPre = Option.isSome(Effect.runSync(Config.String("PATH").pipe(Effect.option))) === prePathSome;',
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedCount: bootstrapHardeningReport.failed.length,",
+    "    totalRefs: refs.length,",
+    "    allRefsFrozen,",
+    "    cliRefWrites,",
+    "    inside,",
+    "    postLoggersRestored,",
+    "    postConsoleRestored,",
+    "    postConfigRestored,",
+    "    postPathMatchesPre,",
+    "  }),",
+    ");",
+  ].join("\n");
+
+  return {
+    library: runSub(libraryScript),
+    cli: runSub(cliScript),
+    doctor: runIroncage(["doctor"], { env: {} }),
+  };
+};
+
+export const probeBootstrapHardenPostHardeningCopy = () => {
+  const bootstrapHardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "bootstrap-harden.mjs"),
+  ).href;
+  const script = [
+    `import { runBootstrapHarden } from ${JSON.stringify(bootstrapHardenUrl)};`,
+    "const stderrChunks = [];",
+    "let exitCode = null;",
+    "runBootstrapHarden({",
+    "  hardenFn: () => ({",
+    "    frozen: [],",
+    "    skipped: [],",
+    "    failed: [{",
+    '      label: "Effect.exit.prototype",',
+    '      error: "Post-hardening Effect discovery completeness check found unhardened reachable prototype (Effect.exit.prototype)",',
+    "    }],",
+    "  }),",
+    "  proc: {",
+    "    stderr: { write: (chunk) => stderrChunks.push(String(chunk)) },",
+    "    exit: (code) => { exitCode = code; },",
+    "  },",
+    "});",
+    'console.log(JSON.stringify({ exitCode, stderr: stderrChunks.join("") }));',
   ].join("\n");
   const res = spawnSync(
     process.execPath,

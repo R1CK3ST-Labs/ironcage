@@ -199,6 +199,14 @@ export function probeDerivedDenylistAndUnknownUnlockedGlobals(): {
 
 export function probeAllowlistedEffectNamespaceCompleteness(): CliResult;
 
+export function probeContextReferencesHardenedAndCliHook(): {
+  readonly library: CliResult;
+  readonly cli: CliResult;
+  readonly doctor: CliResult;
+};
+
+export function probeBootstrapHardenPostHardeningCopy(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

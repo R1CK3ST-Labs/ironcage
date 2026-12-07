@@ -89,7 +89,7 @@ export interface SubHardenReport {
 export interface EffectHardeningTarget {
   readonly label: string;
   readonly target: object;
-  readonly kind: "tamed-proto" | "value";
+  readonly kind: "tamed-proto" | "value" | "context-ref";
 }
 
 export function collectEffectHardeningTargets(): readonly EffectHardeningTarget[];

@@ -51,8 +51,10 @@ import {
   probeAllGlobalThisBindingsLockedAndRedactPrimordials,
   probeAllowlistedEffectNamespaceCompleteness,
   probeBootstrapHardenFailClosed,
+  probeBootstrapHardenPostHardeningCopy,
   probeClassifiedEmailIndependentOfZodRegexes,
   probeConsumerGlobalStaysMutableAfterHardenRuntime,
+  probeContextReferencesHardenedAndCliHook,
   probeDerivedDenylistAndUnknownUnlockedGlobals,
   probeEffectAndZodFullHardeningBehavioral,
   probeEffectAndZodInstancePrototypesHardened,
@@ -3410,9 +3412,9 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.postRendered).toContain("UnknownError");
     expect(parsed.consumerTag).toBe("ConsumerTaggedErr");
     expect(parsed.consumerName).toBe("ConsumerTaggedErr");
-    expect(parsed.refTargetCount).toBe(0);
-    expect(parsed.consoleRefFrozen).toBe(false);
-    expect(parsed.loggersRefFrozen).toBe(false);
+    expect(parsed.refTargetCount).toBe(29);
+    expect(parsed.consoleRefFrozen).toBe(true);
+    expect(parsed.loggersRefFrozen).toBe(true);
     expect(parsed.failedCount).toBe(0);
   }, 60_000);
 
@@ -3525,5 +3527,157 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.evaluateCarrierCount).toBeGreaterThanOrEqual(15);
     expect(parsed.unhardenedEvaluateProtos).toEqual([]);
     expect(parsed.hardenError).toBeNull();
+  }, 60_000);
+
+  it("pre-warms, descriptor-locks, and freezes all 29 Effect Context.Reference instances with CLI containment hook (R14-1)", () => {
+    const res = probeContextReferencesHardenedAndCliHook();
+    const AttemptSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+    });
+
+    expect(res.library.status, res.library.stderr).toBe(0);
+    const lib = z
+      .object({
+        failedCount: z.number(),
+        totalRefs: z.number(),
+        refTargetsCount: z.number(),
+        allRefsFrozen: z.boolean(),
+        allRefsStatusTrue: z.boolean(),
+        mutations: z.record(
+          z.string(),
+          z.record(
+            z.string(),
+            z.object({
+              write: AttemptSchema,
+              del: AttemptSchema,
+            }),
+          ),
+        ),
+        spanKeyWrite: AttemptSchema,
+        clockIso: z.string(),
+      })
+      .parse(JSON.parse(res.library.stdout.trim()));
+
+    // FIRST behavioural assertions: Effect.spanAnnotations.key hijack cannot spoof ironcage/Clock
+    expect(lib.clockIso).not.toBe("1970-01-01T00:00:00.000Z");
+    expect(lib.spanKeyWrite).toEqual({ threw: true, errorName: "TypeError" });
+    expect(lib.totalRefs).toBe(29);
+    expect(lib.refTargetsCount).toBe(29);
+    expect(lib.allRefsFrozen).toBe(true);
+    expect(lib.allRefsStatusTrue).toBe(true);
+    expect(lib.failedCount).toBe(0);
+    for (const refName of [
+      "Effect.spanAnnotations",
+      "Effect.spanLinks",
+      "Logger.CurrentLoggers",
+      "References.CurrentLogLevel",
+    ]) {
+      for (const prop of [
+        "key",
+        "~effect/Context/Reference",
+        "defaultValue",
+        "~effect/Context/defaultValue",
+      ]) {
+        expect(lib.mutations[refName]?.[prop]?.write, `${refName}.${prop} write`).toEqual({
+          threw: true,
+          errorName: "TypeError",
+        });
+        expect(lib.mutations[refName]?.[prop]?.del, `${refName}.${prop} delete`).toEqual({
+          threw: true,
+          errorName: "TypeError",
+        });
+      }
+    }
+
+    expect(res.cli.status, res.cli.stderr).toBe(0);
+    const cli = z
+      .object({
+        failedCount: z.number(),
+        totalRefs: z.number(),
+        allRefsFrozen: z.boolean(),
+        cliRefWrites: z.record(
+          z.string(),
+          z.object({
+            keyWrite: AttemptSchema,
+            defaultValueWrite: AttemptSchema,
+            cacheWrite: AttemptSchema,
+            cacheDelete: AttemptSchema,
+          }),
+        ),
+        inside: z.object({
+          nestedLoggerCount: z.number(),
+          nestedConsoleIsSilent: z.boolean(),
+          nestedPathIsNone: z.boolean(),
+        }),
+        postLoggersRestored: z.boolean(),
+        postConsoleRestored: z.boolean(),
+        postConfigRestored: z.boolean(),
+        postPathMatchesPre: z.boolean(),
+      })
+      .parse(JSON.parse(res.cli.stdout.trim()));
+
+    expect(cli.failedCount).toBe(0);
+    expect(cli.totalRefs).toBe(29);
+    expect(cli.allRefsFrozen).toBe(true);
+    for (const refName of [
+      "Logger.CurrentLoggers",
+      "Console.Console",
+      "ConfigProvider.ConfigProvider",
+    ]) {
+      expect(cli.cliRefWrites[refName]?.keyWrite, `${refName} keyWrite`).toEqual({
+        threw: true,
+        errorName: "TypeError",
+      });
+      expect(cli.cliRefWrites[refName]?.defaultValueWrite, `${refName} defaultValueWrite`).toEqual({
+        threw: true,
+        errorName: "TypeError",
+      });
+      expect(cli.cliRefWrites[refName]?.cacheWrite, `${refName} cacheWrite`).toEqual({
+        threw: true,
+        errorName: "TypeError",
+      });
+      expect(cli.cliRefWrites[refName]?.cacheDelete, `${refName} cacheDelete`).toEqual({
+        threw: true,
+        errorName: "TypeError",
+      });
+    }
+    expect(cli.inside).toEqual({
+      nestedLoggerCount: 0,
+      nestedConsoleIsSilent: true,
+      nestedPathIsNone: true,
+    });
+    expect(cli.postLoggersRestored).toBe(true);
+    expect(cli.postConsoleRestored).toBe(true);
+    expect(cli.postConfigRestored).toBe(true);
+    expect(cli.postPathMatchesPre).toBe(true);
+
+    // End-to-end CLI doctor check under frozen Context.Reference + pre-hardening hook
+    expect([0, 2], res.doctor.stderr).toContain(res.doctor.status);
+    expect(res.doctor.stderr).toBe("");
+    const doctorJson = z
+      .object({
+        key: z.object({ presence: z.string() }),
+        provider: z.object({ kind: z.string() }),
+      })
+      .parse(JSON.parse(res.doctor.stdout.trim()));
+    expect(doctorJson.key.presence).toBe("missing");
+    expect(doctorJson.provider.kind.length).toBeGreaterThan(0);
+  }, 60_000);
+
+  it("formats Post-hardening failures in bootstrap-harden.mjs as runtime hardening check failed (I-5)", () => {
+    const res = probeBootstrapHardenPostHardeningCopy();
+    expect(res.status, res.stderr).toBe(0);
+    const parsed = z
+      .object({
+        exitCode: z.number().nullable(),
+        stderr: z.string(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.stderr).toBe(
+      "ironcage: runtime hardening check failed (Effect.exit.prototype: Post-hardening Effect discovery completeness check found unhardened reachable prototype (Effect.exit.prototype))\n",
+    );
+    expect(parsed.exitCode).toBe(1);
   }, 60_000);
 });

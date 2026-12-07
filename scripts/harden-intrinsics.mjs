@@ -1694,6 +1694,123 @@ const EPHEMERAL_PROBE_OBJECTS = new Set([
   taggedClassAnonBase?.prototype,
 ]);
 
+const CONTEXT_REF_REQUIRED_KEYS = [
+  "key",
+  "~effect/Context/Reference",
+  "defaultValue",
+  "~effect/Context/defaultValue",
+];
+
+const collectEffectContextReferences = () => {
+  const seen = new Set();
+  const refs = [];
+  for (const [key, value] of Object.entries(EffectPkg)) {
+    if (value === null || value === undefined) {
+      continue;
+    }
+    if (Context.isReference(value)) {
+      if (!seen.has(value)) {
+        seen.add(value);
+        refs.push([key, value]);
+      }
+      continue;
+    }
+    if (typeof value === "object" && value[Symbol.toStringTag] === "Module") {
+      for (const [memberKey, memberValue] of Object.entries(value)) {
+        if (memberValue === null || memberValue === undefined) {
+          continue;
+        }
+        if (Context.isReference(memberValue) && !seen.has(memberValue)) {
+          seen.add(memberValue);
+          refs.push([`${key}.${memberKey}`, memberValue]);
+        }
+      }
+    }
+  }
+  return refs;
+};
+
+const hardenContextReference = (label, ref, frozen, failed) => {
+  if (!Context.isReference(ref)) {
+    failed.push({
+      label,
+      error: "Target is not an Effect Context.Reference",
+    });
+    return;
+  }
+  try {
+    if (!Object.hasOwn(ref, "~effect/Context/defaultValue")) {
+      Context.get(Context.empty(), ref);
+    }
+    for (const k of CONTEXT_REF_REQUIRED_KEYS) {
+      const desc = Object.getOwnPropertyDescriptor(ref, k);
+      if (desc === undefined) {
+        failed.push({
+          label: `${label}.${k}`,
+          error: `Missing required Context.Reference property '${k}'`,
+        });
+        continue;
+      }
+      if ("value" in desc) {
+        if (desc.writable !== false || desc.configurable !== false) {
+          Object.defineProperty(ref, k, {
+            value: desc.value,
+            writable: false,
+            enumerable: desc.enumerable,
+            configurable: false,
+          });
+        }
+      } else if (typeof desc.get === "function" && desc.set === undefined) {
+        if (desc.configurable !== false) {
+          Object.defineProperty(ref, k, {
+            get: desc.get,
+            set: undefined,
+            enumerable: desc.enumerable,
+            configurable: false,
+          });
+        }
+      } else {
+        failed.push({
+          label: `${label}.${k}`,
+          error: `Unexpected writable accessor descriptor on Context.Reference property '${k}'`,
+        });
+      }
+    }
+    Object.freeze(ref);
+    frozen.push(label);
+  } catch (error) {
+    failed.push({
+      label,
+      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    });
+  }
+};
+
+const isContextReferenceHardened = (ref) => {
+  if (
+    !Context.isReference(ref) ||
+    !Object.isFrozen(ref) ||
+    Object.isExtensible(ref)
+  ) {
+    return false;
+  }
+  for (const k of CONTEXT_REF_REQUIRED_KEYS) {
+    if (!Object.hasOwn(ref, k)) {
+      return false;
+    }
+    const desc = Object.getOwnPropertyDescriptor(ref, k);
+    if (desc === undefined || desc.configurable !== false) {
+      return false;
+    }
+    const lockedData = "value" in desc && desc.writable === false;
+    const lockedGetter = typeof desc.get === "function" && desc.set === undefined;
+    if (!lockedData && !lockedGetter) {
+      return false;
+    }
+  }
+  return true;
+};
+
 let cachedEffectHardeningTargets = null;
 
 export const collectEffectHardeningTargets = () => {
@@ -2159,6 +2276,10 @@ export const collectEffectHardeningTargets = () => {
     }
   };
 
+  for (const [refLabel, ref] of collectEffectContextReferences()) {
+    addTarget(refLabel, ref, "context-ref");
+  }
+
   for (const [key, value] of Object.entries(EffectPkg)) {
     if (
       value === null ||
@@ -2234,8 +2355,12 @@ export const hardenEffectPrimitives = () => {
       });
     }
   }
-  for (const { label, target } of targets) {
-    freezeIfPresent(label, target, frozen, failed);
+  for (const { label, target, kind } of targets) {
+    if (kind === "context-ref") {
+      hardenContextReference(label, target, frozen, failed);
+    } else {
+      freezeIfPresent(label, target, frozen, failed);
+    }
   }
   return { frozen, failed };
 };
@@ -2630,6 +2755,15 @@ export const findUnhardenedReachableEffectPrototypes = () => {
   checkProtoObject("Pipeable.Prototype", Pipeable.Prototype);
   checkProtoObject("Request.RequestPrototype", Request.RequestPrototype);
 
+  for (const [refLabel, ref] of collectEffectContextReferences()) {
+    if (!isContextReferenceHardened(ref)) {
+      failures.push({
+        label: refLabel,
+        error: `Post-hardening Effect discovery completeness check found unhardened Context.Reference (${refLabel})`,
+      });
+    }
+  }
+
   return failures;
 };
 
@@ -2639,7 +2773,9 @@ export const inspectEffectFreezeStatus = (extraTargets = []) => {
     frozenStatus[label] =
       kind === "tamed-proto"
         ? isEffectPrototypeTamedAndFrozen(label, target)
-        : Object.isFrozen(target);
+        : kind === "context-ref"
+          ? isContextReferenceHardened(target)
+          : Object.isFrozen(target);
   }
   if (Array.isArray(extraTargets)) {
     for (const entry of extraTargets) {
