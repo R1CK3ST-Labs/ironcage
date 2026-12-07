@@ -74,6 +74,7 @@ import {
   probeRegExpCompileAndZodRegistryHardened,
   probeRegExpLegacyStaticsRemoved,
   probeSrcUsageEffectAndZodConformance,
+  probeUnlockedGlobalsAndSnapshotSemantics,
   probeZodRegexesHardened,
   readRepoText,
   readText,
@@ -2987,5 +2988,70 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.functionProtoFrozen).toBe(true);
     expect(parsed.fnLengthLocked).toBe(true);
     expect(parsed.fnNameLocked).toBe(true);
+  }, 60_000);
+
+  it("enforces call-time globalThis snapshot semantics and denylist-validated unlockedGlobals opt-in (R12-6)", () => {
+    const res = probeUnlockedGlobalsAndSnapshotSemantics();
+    expect(res.snapshot.status, res.snapshot.stderr).toBe(0);
+    const AttemptSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+    });
+    const AttemptMsgSchema = AttemptSchema.extend({
+      message: z.string().nullable(),
+    });
+    const snap = z
+      .object({
+        failedCount: z.number(),
+        unlockedGlobals: z.array(z.string()).optional(),
+        setTimeoutReassign: AttemptSchema,
+        statusBeforeLateGlobal: z.boolean(),
+        lateGlobalReassign: AttemptSchema,
+        lateGlobalOk: z.number(),
+        statusAfterLateGlobal: z.boolean(),
+      })
+      .parse(JSON.parse(res.snapshot.stdout.trim()));
+
+    expect(snap.setTimeoutReassign).toEqual({ threw: true, errorName: "TypeError" });
+    expect(snap.statusBeforeLateGlobal).toBe(true);
+    expect(snap.lateGlobalReassign).toEqual({ threw: false, errorName: null });
+    expect(snap.lateGlobalOk).toBe(2);
+    expect(snap.statusAfterLateGlobal).toBe(false);
+    expect(snap.failedCount).toBe(0);
+    expect(snap.unlockedGlobals).toEqual([]);
+
+    expect(res.unlocked.status, res.unlocked.stderr).toBe(0);
+    const unlocked = z
+      .object({
+        denylistFrozen: z.boolean(),
+        denylistSize: z.number(),
+        denyEncode: AttemptMsgSchema,
+        denyUrl: AttemptMsgSchema,
+        denyEmpty: AttemptMsgSchema,
+        objectProtoStillExtensibleAfterDeny: z.boolean(),
+        failedCount: z.number(),
+        unlockedGlobals: z.array(z.string()).optional(),
+        fetchReassign: AttemptMsgSchema,
+        fetchWasReplaced: z.boolean(),
+        defaultInspectLocked: z.boolean(),
+        matchingInspectLocked: z.boolean(),
+      })
+      .parse(JSON.parse(res.unlocked.stdout.trim()));
+
+    expect(unlocked.fetchReassign).toEqual({ threw: false, errorName: null, message: null });
+    expect(unlocked.fetchWasReplaced).toBe(true);
+    expect(unlocked.denyEncode.threw).toBe(true);
+    expect(unlocked.denyEncode.errorName).toBe("TypeError");
+    expect(unlocked.denyUrl.threw).toBe(true);
+    expect(unlocked.denyUrl.errorName).toBe("TypeError");
+    expect(unlocked.denyEmpty.threw).toBe(true);
+    expect(unlocked.denyEmpty.errorName).toBe("TypeError");
+    expect(unlocked.objectProtoStillExtensibleAfterDeny).toBe(true);
+    expect(unlocked.unlockedGlobals).toEqual(["fetch"]);
+    expect(unlocked.defaultInspectLocked).toBe(false);
+    expect(unlocked.matchingInspectLocked).toBe(true);
+    expect(unlocked.denylistFrozen).toBe(true);
+    expect(unlocked.denylistSize).toBe(31);
+    expect(unlocked.failedCount).toBe(0);
   }, 60_000);
 });

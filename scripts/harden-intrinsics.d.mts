@@ -4,6 +4,7 @@ export const REGEXP_LEGACY_STATICS: readonly string[];
 export const EXPLICIT_INTRINSIC_NAMES: readonly string[];
 export const KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS: readonly string[];
 export const UNLOCKED_GLOBAL_BINDING_ALLOWLIST: readonly string[];
+export const LOCKED_GLOBAL_DENYLIST: readonly string[];
 export const LOCKED_HOST_GLOBAL_NAMES: readonly string[];
 export const SKIPPED_PROTOTYPES: readonly string[];
 export const INTRINSIC_NAMES: readonly string[];
@@ -12,6 +13,7 @@ export interface HardenReport {
   readonly frozen: readonly string[];
   readonly skipped: readonly string[];
   readonly sealedRegexes: readonly string[];
+  readonly unlockedGlobals: readonly string[];
   readonly failed: readonly { readonly label: string; readonly error: string }[];
 }
 
@@ -29,6 +31,13 @@ export interface HardenOptions {
    * Defaults to `true` in {@link hardenRuntime} and `false` in {@link hardenIntrinsics}.
    */
   readonly requireCodegenFlag?: boolean;
+  /**
+   * Optional list of non-denylisted `globalThis` binding names to leave unlocked and unfrozen
+   * (for example `["fetch"]` when post-startup instrumentation wraps `globalThis.fetch`).
+   * Validated fail-fast before freezing: invalid names or any entry on
+   * {@link LOCKED_GLOBAL_DENYLIST} throw `TypeError`.
+   */
+  readonly unlockedGlobals?: readonly string[];
   readonly extraTargets?: ReadonlyArray<readonly [string, unknown]>;
   readonly extraEffectTargets?: ReadonlyArray<readonly [string, unknown]>;
   readonly extraZodTargets?: ReadonlyArray<readonly [string, unknown]>;
@@ -45,7 +54,9 @@ export type HardenIntrinsicsOptions = HardenOptions;
  */
 export function hardenIntrinsics(options?: HardenOptions): HardenReport;
 
-export function inspectIntrinsicFreezeStatus(): {
+export function inspectIntrinsicFreezeStatus(options?: {
+  readonly unlockedGlobals?: readonly string[];
+}): {
   readonly weakMapProtoFrozen: boolean;
   readonly prepareStackTraceWritable: boolean;
   readonly prepareStackTraceConfigurable: boolean;
@@ -87,7 +98,9 @@ export interface ZodHardenReport extends SubHardenReport {
   readonly sealedRegexes: readonly string[];
 }
 
-export function hardenZodGlobals(): ZodHardenReport;
+export function hardenZodGlobals(options?: {
+  readonly unlockedGlobals?: readonly string[];
+}): ZodHardenReport;
 
 export function inspectZodFreezeStatus(
   extraTargets?: ReadonlyArray<readonly [string, unknown]>,

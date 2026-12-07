@@ -2794,3 +2794,88 @@ export const probeObjectAndFunctionPrototypeOverrideTaming = () => {
     stderr: res.stderr ?? "",
   };
 };
+
+export const probeUnlockedGlobalsAndSnapshotSemantics = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const snapshotScript = [
+    `import { hardenRuntime, inspectIntrinsicFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    "const report = hardenRuntime();",
+    "const attempt = (fn) => {",
+    "  try { fn(); return { threw: false, errorName: null }; }",
+    '  catch (e) { return { threw: true, errorName: e instanceof Error ? e.name : typeof e }; }',
+    "};",
+    "const setTimeoutReassign = attempt(() => { globalThis.setTimeout = () => 0; });",
+    "const statusBeforeLateGlobal = inspectIntrinsicFreezeStatus().globalBindingsLocked;",
+    "globalThis.__r12_late_global = { ok: 1 };",
+    "const lateGlobalReassign = attempt(() => { globalThis.__r12_late_global = { ok: 2 }; });",
+    "const statusAfterLateGlobal = inspectIntrinsicFreezeStatus().globalBindingsLocked;",
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedCount: report.failed.length,",
+    "    unlockedGlobals: report.unlockedGlobals,",
+    "    setTimeoutReassign,",
+    "    statusBeforeLateGlobal,",
+    "    lateGlobalReassign,",
+    "    lateGlobalOk: globalThis.__r12_late_global.ok,",
+    "    statusAfterLateGlobal,",
+    "  }),",
+    ");",
+  ].join("\n");
+  const unlockedScript = [
+    `import { LOCKED_GLOBAL_DENYLIST, hardenRuntime, inspectIntrinsicFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    "const attempt = (fn) => {",
+    "  try { fn(); return { threw: false, errorName: null, message: null }; }",
+    '  catch (e) { return { threw: true, errorName: e instanceof Error ? e.name : typeof e, message: e instanceof Error ? e.message : String(e) }; }',
+    "};",
+    'const denyEncode = attempt(() => hardenRuntime({ unlockedGlobals: ["encodeURIComponent"] }));',
+    'const denyUrl = attempt(() => hardenRuntime({ unlockedGlobals: ["URL"] }));',
+    'const denyEmpty = attempt(() => hardenRuntime({ unlockedGlobals: [""] }));',
+    "const objectProtoStillExtensibleAfterDeny = Object.isExtensible(Object.prototype);",
+    'const report = hardenRuntime({ unlockedGlobals: ["fetch"] });',
+    "const originalFetch = globalThis.fetch;",
+    'const wrappedFetch = (...args) => originalFetch(...args);',
+    "const fetchReassign = attempt(() => { globalThis.fetch = wrappedFetch; });",
+    "const fetchWasReplaced = globalThis.fetch === wrappedFetch;",
+    "const defaultInspectLocked = inspectIntrinsicFreezeStatus().globalBindingsLocked;",
+    'const matchingInspectLocked = inspectIntrinsicFreezeStatus({ unlockedGlobals: ["fetch"] }).globalBindingsLocked;',
+    "console.log(",
+    "  JSON.stringify({",
+    "    denylistFrozen: Object.isFrozen(LOCKED_GLOBAL_DENYLIST),",
+    "    denylistSize: LOCKED_GLOBAL_DENYLIST.length,",
+    "    denyEncode,",
+    "    denyUrl,",
+    "    denyEmpty,",
+    "    objectProtoStillExtensibleAfterDeny,",
+    "    failedCount: report.failed.length,",
+    "    unlockedGlobals: report.unlockedGlobals,",
+    "    fetchReassign,",
+    "    fetchWasReplaced,",
+    "    defaultInspectLocked,",
+    "    matchingInspectLocked,",
+    "  }),",
+    ");",
+  ].join("\n");
+  const runSub = (code) => {
+    const res = spawnSync(
+      process.execPath,
+      [CODEGEN_FLAG, "--input-type=module", "-e", code],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  };
+  return {
+    snapshot: runSub(snapshotScript),
+    unlocked: runSub(unlockedScript),
+  };
+};

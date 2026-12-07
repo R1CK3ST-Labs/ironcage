@@ -207,6 +207,70 @@ export const EXPLICIT_INTRINSIC_NAMES = Object.freeze([
 
 export const UNLOCKED_GLOBAL_BINDING_ALLOWLIST = Object.freeze(["process"]);
 
+export const LOCKED_GLOBAL_DENYLIST = Object.freeze([
+  "eval",
+  "Function",
+  "globalThis",
+  "global",
+  "process",
+  "Object",
+  "Array",
+  "String",
+  "RegExp",
+  "Promise",
+  "Proxy",
+  "Reflect",
+  "Symbol",
+  "WeakMap",
+  "WeakSet",
+  "Map",
+  "Set",
+  "Error",
+  "TypeError",
+  "JSON",
+  "URL",
+  "URLSearchParams",
+  "Buffer",
+  "crypto",
+  "encodeURIComponent",
+  "decodeURIComponent",
+  "encodeURI",
+  "decodeURI",
+  "structuredClone",
+  "__zod_globalConfig",
+  "__zod_globalRegistry",
+]);
+
+const LOCKED_GLOBAL_DENYLIST_SET = new Set(LOCKED_GLOBAL_DENYLIST);
+
+const validateUnlockedGlobals = (unlockedGlobals) => {
+  if (unlockedGlobals === undefined) {
+    return [];
+  }
+  if (!Array.isArray(unlockedGlobals)) {
+    throw new TypeError("ironcage/harden: unlockedGlobals must be an array of non-empty strings");
+  }
+  const normalized = [];
+  const seen = new Set();
+  for (const entry of unlockedGlobals) {
+    if (typeof entry !== "string" || entry.trim().length === 0 || entry !== entry.trim()) {
+      throw new TypeError(
+        `ironcage/harden: unlockedGlobals entries must be non-empty global names (received ${JSON.stringify(entry)})`,
+      );
+    }
+    if (LOCKED_GLOBAL_DENYLIST_SET.has(entry)) {
+      throw new TypeError(
+        `ironcage/harden: global '${entry}' is on LOCKED_GLOBAL_DENYLIST and cannot be left unlocked`,
+      );
+    }
+    if (!seen.has(entry)) {
+      seen.add(entry);
+      normalized.push(entry);
+    }
+  }
+  return normalized;
+};
+
 export const LOCKED_HOST_GLOBAL_NAMES = Object.freeze([
   "crypto",
   "performance",
@@ -424,7 +488,7 @@ const INTL_CONSTRUCTOR_NAMES = [
   "Segmenter",
 ];
 
-const collectHiddenIntrinsics = () => {
+const collectHiddenIntrinsics = (unlockedSet = new Set()) => {
   function* sampleGenerator() {}
   async function sampleAsync() {}
   async function* sampleAsyncGenerator() {}
@@ -527,7 +591,11 @@ const collectHiddenIntrinsics = () => {
     }
   }
 
-  if (typeof globalThis.performance === "object" && globalThis.performance !== null) {
+  if (
+    !unlockedSet.has("performance") &&
+    typeof globalThis.performance === "object" &&
+    globalThis.performance !== null
+  ) {
     hidden.push(["performance", globalThis.performance]);
     const perfProto = Object.getPrototypeOf(globalThis.performance);
     if (perfProto !== null) {
@@ -535,7 +603,11 @@ const collectHiddenIntrinsics = () => {
     }
   }
 
-  if (typeof globalThis.navigator === "object" && globalThis.navigator !== null) {
+  if (
+    !unlockedSet.has("navigator") &&
+    typeof globalThis.navigator === "object" &&
+    globalThis.navigator !== null
+  ) {
     hidden.push(["navigator", globalThis.navigator]);
     const navProto = Object.getPrototypeOf(globalThis.navigator);
     if (navProto !== null) {
@@ -567,7 +639,7 @@ const collectHiddenIntrinsics = () => {
     "fetch",
     "eval",
   ]) {
-    if (typeof globalThis[fnName] === "function") {
+    if (!unlockedSet.has(fnName) && typeof globalThis[fnName] === "function") {
       hidden.push([fnName, globalThis[fnName]]);
     }
   }
@@ -575,10 +647,10 @@ const collectHiddenIntrinsics = () => {
   return hidden;
 };
 
-const lockGlobalThisBindings = (frozen, failed) => {
+const lockGlobalThisBindings = (frozen, failed, unlockedSet = new Set()) => {
   const alreadyRecorded = new Set(frozen);
   for (const name of Object.getOwnPropertyNames(globalThis)) {
-    if (UNLOCKED_GLOBAL_BINDING_ALLOWLIST.includes(name)) {
+    if (UNLOCKED_GLOBAL_BINDING_ALLOWLIST.includes(name) || unlockedSet.has(name)) {
       continue;
     }
     const desc = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -650,6 +722,8 @@ const formatHardenFailureError = (first) =>
     : new Error(`ironcage/harden failed to freeze ${first.label}: ${first.error}`);
 
 export const hardenIntrinsics = (options = {}) => {
+  const unlockedGlobals = validateUnlockedGlobals(options?.unlockedGlobals);
+  const unlockedSet = new Set(unlockedGlobals);
   const throwOnFailure = options?.throwOnFailure ?? true;
   const lockPrepareStackTrace = options?.lockPrepareStackTrace ?? true;
   const requireCodegenFlag = options?.requireCodegenFlag === true;
@@ -724,6 +798,9 @@ export const hardenIntrinsics = (options = {}) => {
   const provenanceNativeGlobals = collectProvenanceNativeGlobals();
   for (const entry of provenanceNativeGlobals) {
     if (entry.kind !== "native-fn") {
+      continue;
+    }
+    if (typeof entry.key === "string" && unlockedSet.has(entry.key)) {
       continue;
     }
     const val = entry.value;
@@ -803,7 +880,7 @@ export const hardenIntrinsics = (options = {}) => {
     });
   }
 
-  for (const [label, target] of collectHiddenIntrinsics()) {
+  for (const [label, target] of collectHiddenIntrinsics(unlockedSet)) {
     freezeIfPresent(label, target, frozen, failed);
   }
 
@@ -840,6 +917,9 @@ export const hardenIntrinsics = (options = {}) => {
   }
 
   for (const name of collectGlobalIntrinsicNames()) {
+    if (unlockedSet.has(name)) {
+      continue;
+    }
     const value = globalThis[name];
     if (
       value === null ||
@@ -855,6 +935,9 @@ export const hardenIntrinsics = (options = {}) => {
   }
 
   for (const entry of provenanceNativeGlobals) {
+    if (typeof entry.key === "string" && unlockedSet.has(entry.key)) {
+      continue;
+    }
     const { label, value, kind } = entry;
     freezeIfPresent(label, value, frozen, failed);
     if (kind === "native-fn") {
@@ -893,10 +976,10 @@ export const hardenIntrinsics = (options = {}) => {
     }
   }
 
-  lockGlobalThisBindings(frozen, failed);
+  lockGlobalThisBindings(frozen, failed, unlockedSet);
 
   for (const key of Reflect.ownKeys(globalThis)) {
-    if (typeof key === "string" && VALUE_FREEZE_EXEMPT_SET.has(key)) {
+    if (typeof key === "string" && (VALUE_FREEZE_EXEMPT_SET.has(key) || unlockedSet.has(key))) {
       continue;
     }
     let value;
@@ -939,10 +1022,17 @@ export const hardenIntrinsics = (options = {}) => {
     throw formatHardenFailureError(failed[0]);
   }
 
-  return { frozen, skipped: [...SKIPPED_PROTOTYPES], sealedRegexes: [], failed };
+  return {
+    frozen,
+    skipped: [...SKIPPED_PROTOTYPES],
+    sealedRegexes: [],
+    unlockedGlobals,
+    failed,
+  };
 };
 
-export const inspectIntrinsicFreezeStatus = () => {
+export const inspectIntrinsicFreezeStatus = (options = {}) => {
+  const unlockedSet = new Set(validateUnlockedGlobals(options?.unlockedGlobals));
   const frozenStatus = {};
   for (const [label, target] of collectHiddenIntrinsics()) {
     frozenStatus[label] = Object.isFrozen(target);
@@ -994,7 +1084,7 @@ export const inspectIntrinsicFreezeStatus = () => {
   let globalBindingsLocked = true;
   const inspectedGlobalNames = new Set();
   for (const name of Object.getOwnPropertyNames(globalThis)) {
-    if (UNLOCKED_GLOBAL_BINDING_ALLOWLIST.includes(name)) {
+    if (UNLOCKED_GLOBAL_BINDING_ALLOWLIST.includes(name) || unlockedSet.has(name)) {
       continue;
     }
     const desc = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -1025,7 +1115,11 @@ export const inspectIntrinsicFreezeStatus = () => {
     }
   }
   for (const name of new Set([...EXPLICIT_INTRINSIC_NAMES, ...LOCKED_HOST_GLOBAL_NAMES])) {
-    if (inspectedGlobalNames.has(name) || UNLOCKED_GLOBAL_BINDING_ALLOWLIST.includes(name)) {
+    if (
+      inspectedGlobalNames.has(name) ||
+      UNLOCKED_GLOBAL_BINDING_ALLOWLIST.includes(name) ||
+      unlockedSet.has(name)
+    ) {
       continue;
     }
     const desc = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -1237,7 +1331,8 @@ export const collectZodHardeningTargets = () => {
   return [...cachedZodHardeningTargets];
 };
 
-export const hardenZodGlobals = () => {
+export const hardenZodGlobals = (options = {}) => {
+  const unlockedSet = new Set(validateUnlockedGlobals(options?.unlockedGlobals));
   const frozen = [];
   const sealedRegexes = [];
   const failed = [];
@@ -1347,7 +1442,7 @@ export const hardenZodGlobals = () => {
       }
     }
   }
-  lockGlobalThisBindings(frozen, failed);
+  lockGlobalThisBindings(frozen, failed, unlockedSet);
   return { frozen, sealedRegexes, failed };
 };
 
@@ -1874,6 +1969,7 @@ export const inspectZodFreezeStatus = (extraTargets = []) => {
 };
 
 export const hardenRuntime = (options = {}) => {
+  const unlockedGlobals = validateUnlockedGlobals(options?.unlockedGlobals);
   const throwOnFailure = options?.throwOnFailure ?? true;
   const requireCodegenFlag = options?.requireCodegenFlag ?? true;
   if (throwOnFailure && requireCodegenFlag && !isEvalBlockedByBehavior()) {
@@ -1884,11 +1980,12 @@ export const hardenRuntime = (options = {}) => {
   }
   const intrinsicReport = hardenIntrinsics({
     ...options,
+    unlockedGlobals,
     throwOnFailure: false,
     requireCodegenFlag,
   });
   const effectReport = hardenEffectPrimitives();
-  const zodReport = hardenZodGlobals();
+  const zodReport = hardenZodGlobals({ unlockedGlobals });
   const frozen = [...intrinsicReport.frozen, ...effectReport.frozen, ...zodReport.frozen];
   const failed = [...intrinsicReport.failed, ...effectReport.failed, ...zodReport.failed];
   const hasReportedFailure = (label) =>
@@ -1918,6 +2015,7 @@ export const hardenRuntime = (options = {}) => {
     frozen,
     skipped: [...intrinsicReport.skipped],
     sealedRegexes: [...zodReport.sealedRegexes],
+    unlockedGlobals,
     failed,
   };
 };

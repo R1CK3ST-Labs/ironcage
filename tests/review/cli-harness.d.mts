@@ -162,6 +162,11 @@ export function probeNativeGlobalProvenanceHardening(): CliResult;
 
 export function probeObjectAndFunctionPrototypeOverrideTaming(): CliResult;
 
+export function probeUnlockedGlobalsAndSnapshotSemantics(): {
+  readonly snapshot: CliResult;
+  readonly unlocked: CliResult;
+};
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{
