@@ -146,11 +146,17 @@ const writePreloadOutText = (filePath, content) => {
 const isEvalBlockedInProcess = () => {
   const fnProto = Object.getPrototypeOf(() => 0);
   const ctorDesc = Object.getOwnPropertyDescriptor(fnProto, "const" + "ructor");
-  if (typeof ctorDesc?.value !== "function") {
+  const fnCtor =
+    typeof ctorDesc?.value === "function"
+      ? ctorDesc.value
+      : typeof ctorDesc?.get === "function"
+        ? ctorDesc.get.call(fnProto)
+        : undefined;
+  if (typeof fnCtor !== "function") {
     return false;
   }
   try {
-    ctorDesc.value("return 1");
+    fnCtor("return 1");
     return false;
   } catch (error) {
     return error instanceof EvalError;
