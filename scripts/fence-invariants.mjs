@@ -51,6 +51,8 @@ import {
 } from "./fence-policy.mjs";
 import {
   EXPLICIT_INTRINSIC_NAMES,
+  KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS,
+  LOCKED_GLOBAL_DENYLIST,
   LOCKED_HOST_GLOBAL_NAMES,
   UNLOCKED_GLOBAL_BINDING_ALLOWLIST,
   VALUE_FREEZE_EXEMPT_GLOBALS,
@@ -68,6 +70,7 @@ export const LOCK_FILES = [
   "package.json",
   "package-lock.json",
   "scripts/bootstrap-harden.mjs",
+  "scripts/harden-intrinsics.d.mts",
   "scripts/harden-intrinsics.mjs",
   "tests/fence/harden-preload.mjs",
   "scripts/bootstrap-codegen.mjs",
@@ -2782,6 +2785,7 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
     "scripts/cli-review.mjs",
     "scripts/cli-runtime.mjs",
     "scripts/eslint-worker.mjs",
+    "scripts/harden-intrinsics.d.mts",
     "scripts/harden-intrinsics.mjs",
     "scripts/ironcage-cli-main.mjs",
     "src/security/pii.ts",
@@ -2851,6 +2855,67 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
     problems.push(
       'VALUE_FREEZE_EXEMPT_GLOBALS in scripts/harden-intrinsics.mjs must be frozen and equal ["process", "console", "globalThis", "global"]',
     );
+  }
+  const denylistCrownJewels = [
+    "eval",
+    "globalThis",
+    "global",
+    "process",
+    "crypto",
+    "encodeURIComponent",
+    "decodeURIComponent",
+    "encodeURI",
+    "decodeURI",
+    "escape",
+    "unescape",
+    "parseInt",
+    "parseFloat",
+    "isNaN",
+    "isFinite",
+    "structuredClone",
+    "__zod_globalConfig",
+    "__zod_globalRegistry",
+  ];
+  const fnToStringCheck = Function.prototype.toString;
+  const nativeCodeCheckRe = /\{\s*\[native code\]\s*\}\s*$/;
+  const provenanceNativeFnNames = [];
+  for (const key of Reflect.ownKeys(globalThis)) {
+    if (typeof key !== "string" || expectedExemptGlobals.includes(key)) {
+      continue;
+    }
+    let val;
+    try {
+      val = globalThis[key];
+    } catch {
+      continue;
+    }
+    if (typeof val === "function") {
+      try {
+        if (nativeCodeCheckRe.test(fnToStringCheck.call(val))) {
+          provenanceNativeFnNames.push(key);
+        }
+      } catch {
+        // ignore exotic functions
+      }
+    }
+  }
+  if (!Array.isArray(LOCKED_GLOBAL_DENYLIST) || !Object.isFrozen(LOCKED_GLOBAL_DENYLIST)) {
+    problems.push("LOCKED_GLOBAL_DENYLIST in scripts/harden-intrinsics.mjs must be a frozen array");
+  } else {
+    const denylistSet = new Set(LOCKED_GLOBAL_DENYLIST);
+    const requiredDenylistMembers = new Set([
+      ...EXPLICIT_INTRINSIC_NAMES,
+      ...KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS,
+      ...denylistCrownJewels,
+      ...provenanceNativeFnNames,
+    ]);
+    for (const requiredName of requiredDenylistMembers) {
+      if (!denylistSet.has(requiredName)) {
+        problems.push(
+          `LOCKED_GLOBAL_DENYLIST in scripts/harden-intrinsics.mjs is missing required global '${requiredName}'`,
+        );
+      }
+    }
   }
   const lockedGlobalCoverage = new Set([
     ...EXPLICIT_INTRINSIC_NAMES,

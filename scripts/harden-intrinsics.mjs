@@ -300,39 +300,89 @@ export const EXPLICIT_INTRINSIC_NAMES = Object.freeze([
 
 export const UNLOCKED_GLOBAL_BINDING_ALLOWLIST = Object.freeze(["process"]);
 
-export const LOCKED_GLOBAL_DENYLIST = Object.freeze([
+export const KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS = Object.freeze([
+  "AbortController",
+  "AbortSignal",
+  "Blob",
+  "BroadcastChannel",
+  "ByteLengthQueuingStrategy",
+  "CompressionStream",
+  "CountQueuingStrategy",
+  "Crypto",
+  "CryptoKey",
+  "CustomEvent",
+  "DOMException",
+  "DecompressionStream",
+  "Event",
+  "EventTarget",
+  "File",
+  "FormData",
+  "Headers",
+  "MessageChannel",
+  "MessageEvent",
+  "MessagePort",
+  "Navigator",
+  "Performance",
+  "PerformanceEntry",
+  "PerformanceMark",
+  "PerformanceMeasure",
+  "PerformanceObserver",
+  "PerformanceObserverEntryList",
+  "PerformanceResourceTiming",
+  "ReadableByteStreamController",
+  "ReadableStream",
+  "ReadableStreamBYOBReader",
+  "ReadableStreamBYOBRequest",
+  "ReadableStreamDefaultController",
+  "ReadableStreamDefaultReader",
+  "Request",
+  "Response",
+  "SubtleCrypto",
+  "TextDecoder",
+  "TextDecoderStream",
+  "TextEncoder",
+  "TextEncoderStream",
+  "TransformStream",
+  "TransformStreamDefaultController",
+  "WebSocket",
+  "WritableStream",
+  "WritableStreamDefaultController",
+  "WritableStreamDefaultWriter",
+]);
+
+const LOCKED_GLOBAL_CROWN_JEWELS = Object.freeze([
   "eval",
-  "Function",
   "globalThis",
   "global",
   "process",
-  "Object",
-  "Array",
-  "String",
-  "RegExp",
-  "Promise",
-  "Proxy",
-  "Reflect",
-  "Symbol",
-  "WeakMap",
-  "WeakSet",
-  "Map",
-  "Set",
-  "Error",
-  "TypeError",
-  "JSON",
-  "URL",
-  "URLSearchParams",
-  "Buffer",
   "crypto",
   "encodeURIComponent",
   "decodeURIComponent",
   "encodeURI",
   "decodeURI",
+  "escape",
+  "unescape",
+  "parseInt",
+  "parseFloat",
+  "isNaN",
+  "isFinite",
   "structuredClone",
   "__zod_globalConfig",
   "__zod_globalRegistry",
 ]);
+
+export const LOCKED_GLOBAL_DENYLIST = Object.freeze(
+  [
+    ...new Set([
+      ...EXPLICIT_INTRINSIC_NAMES,
+      ...KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS,
+      ...LOCKED_GLOBAL_CROWN_JEWELS,
+      ...collectProvenanceNativeGlobals()
+        .filter((entry) => typeof entry.key === "string" && entry.kind === "native-fn")
+        .map((entry) => entry.key),
+    ]),
+  ].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)),
+);
 
 const LOCKED_GLOBAL_DENYLIST_SET = new Set(LOCKED_GLOBAL_DENYLIST);
 
@@ -354,6 +404,22 @@ const validateUnlockedGlobals = (unlockedGlobals) => {
     if (LOCKED_GLOBAL_DENYLIST_SET.has(entry)) {
       throw new TypeError(
         `ironcage/harden: global '${entry}' is on LOCKED_GLOBAL_DENYLIST and cannot be left unlocked`,
+      );
+    }
+    if (!Object.hasOwn(globalThis, entry)) {
+      throw new TypeError(
+        `ironcage/harden: unlockedGlobals entry '${entry}' is not an own property on globalThis`,
+      );
+    }
+    let currentValue;
+    try {
+      currentValue = globalThis[entry];
+    } catch {
+      currentValue = undefined;
+    }
+    if (isNativeFunction(currentValue)) {
+      throw new TypeError(
+        `ironcage/harden: global '${entry}' resolves to a native function and cannot be left unlocked`,
       );
     }
     if (!seen.has(entry)) {
@@ -482,56 +548,6 @@ const tameErrorPrototype = (
     });
   }
 };
-
-export const KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS = Object.freeze([
-  "AbortController",
-  "AbortSignal",
-  "Blob",
-  "BroadcastChannel",
-  "ByteLengthQueuingStrategy",
-  "CompressionStream",
-  "CountQueuingStrategy",
-  "Crypto",
-  "CryptoKey",
-  "CustomEvent",
-  "DOMException",
-  "DecompressionStream",
-  "Event",
-  "EventTarget",
-  "File",
-  "FormData",
-  "Headers",
-  "MessageChannel",
-  "MessageEvent",
-  "MessagePort",
-  "Navigator",
-  "Performance",
-  "PerformanceEntry",
-  "PerformanceMark",
-  "PerformanceMeasure",
-  "PerformanceObserver",
-  "PerformanceObserverEntryList",
-  "PerformanceResourceTiming",
-  "ReadableByteStreamController",
-  "ReadableStream",
-  "ReadableStreamBYOBReader",
-  "ReadableStreamBYOBRequest",
-  "ReadableStreamDefaultController",
-  "ReadableStreamDefaultReader",
-  "Request",
-  "Response",
-  "SubtleCrypto",
-  "TextDecoder",
-  "TextDecoderStream",
-  "TextEncoder",
-  "TextEncoderStream",
-  "TransformStream",
-  "TransformStreamDefaultController",
-  "WebSocket",
-  "WritableStream",
-  "WritableStreamDefaultController",
-  "WritableStreamDefaultWriter",
-]);
 
 const collectGlobalIntrinsicNames = () => {
   const discovered = new Set();

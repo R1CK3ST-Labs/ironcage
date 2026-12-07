@@ -3430,3 +3430,92 @@ export const probeEffectConstructorsFrozen = () => {
     stderr: res.stderr ?? "",
   };
 };
+
+export const probeDerivedDenylistAndUnknownUnlockedGlobals = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const runSub = (code) => {
+    const res = spawnSync(
+      process.execPath,
+      [CODEGEN_FLAG, "--input-type=module", "-e", code],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  };
+
+  // Sub-process 1: try unlocking Number (must be rejected); verify Number.isFinite & Number.prototype.valueOf stay immutable
+  const numberUnlockScript = [
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    "const attempt = (fn) => {",
+    "  try { fn(); return { threw: false, errorName: null, message: null }; }",
+    '  catch (e) { return { threw: true, errorName: e instanceof Error ? e.name : typeof e, message: e instanceof Error ? e.message : String(e) }; }',
+    "};",
+    'const denyNumber = attempt(() => hardenRuntime({ unlockedGlobals: ["Number"] }));',
+    "if (denyNumber.threw) {",
+    "  hardenRuntime();",
+    "}",
+    "const writeNumberIsFinite = attempt(() => { Number.isFinite = () => true; });",
+    "const writeNumberProtoValueOf = attempt(() => { Number.prototype.valueOf = () => 999; });",
+    "const numberIsFiniteNaN = Number.isFinite(NaN);",
+    "const numberValueOf42 = (42).valueOf();",
+    "console.log(",
+    "  JSON.stringify({",
+    "    denyNumber,",
+    "    writeNumberIsFinite,",
+    "    writeNumberProtoValueOf,",
+    "    numberIsFiniteNaN,",
+    "    numberValueOf42,",
+    "  }),",
+    ");",
+  ].join("\n");
+
+  // Sub-process 2: verify derived denylist, dynamic native stub, unknown names rejected, while fetch & consumer global remain unlockable
+  const validationScript = [
+    `import { LOCKED_GLOBAL_DENYLIST, hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    "const attempt = (fn) => {",
+    "  try { fn(); return { threw: false, errorName: null, message: null }; }",
+    '  catch (e) { return { threw: true, errorName: e instanceof Error ? e.name : typeof e, message: e instanceof Error ? e.message : String(e) }; }',
+    "};",
+    "globalThis.DynamicNativeStub = (function () {}).bind(null);",
+    "globalThis.MyConsumerGlobal = { count: 1 };",
+    "const rejected = {};",
+    'for (const name of ["Number", "RangeError", "SyntaxError", "Date", "Uint8Array", "DynamicNativeStub", "EVAL", "notARealGlobal"]) {',
+    "  rejected[name] = attempt(() => hardenRuntime({ unlockedGlobals: [name] }));",
+    "}",
+    "const objectProtoStillExtensible = Object.isExtensible(Object.prototype);",
+    'const report = hardenRuntime({ unlockedGlobals: ["fetch", "MyConsumerGlobal"] });',
+    "const originalFetch = globalThis.fetch;",
+    "const wrappedFetch = (...args) => originalFetch(...args);",
+    "const fetchReassign = attempt(() => { globalThis.fetch = wrappedFetch; });",
+    "const consumerReassign = attempt(() => { globalThis.MyConsumerGlobal = { count: 2 }; });",
+    "console.log(",
+    "  JSON.stringify({",
+    "    denylistFrozen: Object.isFrozen(LOCKED_GLOBAL_DENYLIST),",
+    "    denylistLength: LOCKED_GLOBAL_DENYLIST.length,",
+    "    rejected,",
+    "    objectProtoStillExtensible,",
+    "    failedCount: report.failed.length,",
+    "    unlockedGlobals: report.unlockedGlobals,",
+    "    fetchReassign,",
+    "    fetchReplaced: globalThis.fetch === wrappedFetch,",
+    "    consumerReassign,",
+    "    consumerCount: globalThis.MyConsumerGlobal.count,",
+    "  }),",
+    ");",
+  ].join("\n");
+
+  return {
+    numberUnlock: runSub(numberUnlockScript),
+    validation: runSub(validationScript),
+  };
+};

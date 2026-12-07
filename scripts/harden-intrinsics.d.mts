@@ -32,10 +32,16 @@ export interface HardenOptions {
    */
   readonly requireCodegenFlag?: boolean;
   /**
-   * Optional list of non-denylisted `globalThis` binding names to leave unlocked and unfrozen
-   * (for example `["fetch"]` when post-startup instrumentation wraps `globalThis.fetch`).
-   * Validated fail-fast before freezing: invalid names or any entry on
-   * {@link LOCKED_GLOBAL_DENYLIST} throw `TypeError`.
+   * Optional list of non-denylisted own `globalThis` binding names to leave unlocked and unfrozen
+   * (both the `globalThis` descriptor and the global's value and prototype remain unfrozen —
+   * for example `["fetch"]` when post-startup instrumentation wraps `globalThis.fetch`, or a
+   * consumer-defined own global).
+   * Validated fail-fast before freezing: non-array values, invalid/untrimmed names, names not
+   * present as own properties on `globalThis`, any entry on the derived
+   * {@link LOCKED_GLOBAL_DENYLIST} (union of `EXPLICIT_INTRINSIC_NAMES`,
+   * `KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS`, crown-jewel host globals, and provenance-native
+   * global functions), or any own `globalThis` binding resolving at call time to a native function
+   * throw `TypeError`.
    */
   readonly unlockedGlobals?: readonly string[];
   readonly extraTargets?: ReadonlyArray<readonly [string, unknown]>;

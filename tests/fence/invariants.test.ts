@@ -52,6 +52,7 @@ import {
   probeBootstrapHardenFailClosed,
   probeClassifiedEmailIndependentOfZodRegexes,
   probeConsumerGlobalStaysMutableAfterHardenRuntime,
+  probeDerivedDenylistAndUnknownUnlockedGlobals,
   probeEffectAndZodFullHardeningBehavioral,
   probeEffectAndZodInstancePrototypesHardened,
   probeEffectConstructorsFrozen,
@@ -3064,7 +3065,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(unlocked.defaultInspectLocked).toBe(false);
     expect(unlocked.matchingInspectLocked).toBe(true);
     expect(unlocked.denylistFrozen).toBe(true);
-    expect(unlocked.denylistSize).toBe(31);
+    expect(unlocked.denylistSize).toBeGreaterThanOrEqual(100);
     expect(unlocked.failedCount).toBe(0);
   }, 60_000);
 
@@ -3395,5 +3396,81 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.consoleRefFrozen).toBe(false);
     expect(parsed.loggersRefFrozen).toBe(false);
     expect(parsed.failedCount).toBe(0);
+  }, 60_000);
+
+  it("derives LOCKED_GLOBAL_DENYLIST from all intrinsics and rejects unknown or native-function unlockedGlobals while locking harden-intrinsics.d.mts (R13-2, I-4, I-5)", () => {
+    const res = probeDerivedDenylistAndUnknownUnlockedGlobals();
+    const AttemptMsgSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+
+    expect(res.numberUnlock.status, res.numberUnlock.stderr).toBe(0);
+    const numParsed = z
+      .object({
+        denyNumber: AttemptMsgSchema,
+        writeNumberIsFinite: AttemptMsgSchema,
+        writeNumberProtoValueOf: AttemptMsgSchema,
+        numberIsFiniteNaN: z.boolean(),
+        numberValueOf42: z.number(),
+      })
+      .parse(JSON.parse(res.numberUnlock.stdout.trim()));
+
+    // FIRST behavioural assertions: unlocking Number is rejected and Number.isFinite / Number.prototype.valueOf remain immutable
+    expect(numParsed.numberIsFiniteNaN).toBe(false);
+    expect(numParsed.numberValueOf42).toBe(42);
+    expect(numParsed.denyNumber.threw).toBe(true);
+    expect(numParsed.denyNumber.errorName).toBe("TypeError");
+    expect(numParsed.writeNumberIsFinite.threw).toBe(true);
+    expect(numParsed.writeNumberIsFinite.errorName).toBe("TypeError");
+    expect(numParsed.writeNumberProtoValueOf.threw).toBe(true);
+    expect(numParsed.writeNumberProtoValueOf.errorName).toBe("TypeError");
+
+    expect(res.validation.status, res.validation.stderr).toBe(0);
+    const valParsed = z
+      .object({
+        denylistFrozen: z.boolean(),
+        denylistLength: z.number(),
+        rejected: z.record(z.string(), AttemptMsgSchema),
+        objectProtoStillExtensible: z.boolean(),
+        failedCount: z.number(),
+        unlockedGlobals: z.array(z.string()),
+        fetchReassign: AttemptMsgSchema,
+        fetchReplaced: z.boolean(),
+        consumerReassign: AttemptMsgSchema,
+        consumerCount: z.number(),
+      })
+      .parse(JSON.parse(res.validation.stdout.trim()));
+
+    expect(valParsed.denylistFrozen).toBe(true);
+    expect(valParsed.denylistLength).toBeGreaterThanOrEqual(100);
+    for (const name of [
+      "Number",
+      "RangeError",
+      "SyntaxError",
+      "Date",
+      "Uint8Array",
+      "DynamicNativeStub",
+      "EVAL",
+      "notARealGlobal",
+    ]) {
+      expect(valParsed.rejected[name]?.threw, `rejected ${name}`).toBe(true);
+      expect(valParsed.rejected[name]?.errorName, `rejected ${name} errorName`).toBe("TypeError");
+    }
+    expect(valParsed.objectProtoStillExtensible).toBe(true);
+    expect(valParsed.failedCount).toBe(0);
+    expect(valParsed.unlockedGlobals).toEqual(["fetch", "MyConsumerGlobal"]);
+    expect(valParsed.fetchReassign.threw).toBe(false);
+    expect(valParsed.fetchReplaced).toBe(true);
+    expect(valParsed.consumerReassign.threw).toBe(false);
+    expect(valParsed.consumerCount).toBe(2);
+
+    // I-5 & I-4: scripts/harden-intrinsics.d.mts is locked in LOCK_FILES (32 entries) and docs/fence-lock.md clarifies policy lock
+    expect(LOCK_FILES).toContain("scripts/harden-intrinsics.d.mts");
+    expect(LOCK_FILES.length).toBe(32);
+    const fenceLockDoc = readRepoText("docs/fence-lock.md");
+    expect(fenceLockDoc).toContain("scripts/harden-intrinsics.d.mts");
+    expect(fenceLockDoc).toContain("edits to `scripts/fence-policy.mjs` itself are caught by the `fence.lock.json` SHA-256 checksum");
   }, 60_000);
 });

@@ -187,6 +187,11 @@ export function probeUniqueInventoryLabels(): {
 
 export function probeEffectConstructorsFrozen(): CliResult;
 
+export function probeDerivedDenylistAndUnknownUnlockedGlobals(): {
+  readonly numberUnlock: CliResult;
+  readonly validation: CliResult;
+};
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{
