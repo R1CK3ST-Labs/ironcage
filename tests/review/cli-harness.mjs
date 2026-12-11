@@ -4298,3 +4298,87 @@ export const probeDiscoveryFailClosedWiring = () => {
     nonThrow: runSub(nonThrowScript),
   };
 };
+
+export const probeDynamicContextReferenceCount = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const loaderSource = [
+    "export async function load(url, context, nextLoad) {",
+    "  const res = await nextLoad(url, context);",
+    '  if (url.toLowerCase().endsWith("/node_modules/effect/dist/references.js")) {',
+    '    const raw = typeof res.source === "string" ? res.source : Buffer.from(res.source).toString("utf8");',
+    "    const extra = [",
+    '      \'import * as __IroncageSyntheticCtx from "./Context.js";\',',
+    '      \'export const SyntheticExtraRef = __IroncageSyntheticCtx.Reference("ironcage/SyntheticExtraRef", { defaultValue: () => "ok" });\',',
+    '    ].join("\\n");',
+    '    return { ...res, source: `${raw}\\n${extra}\\n` };',
+    "  }",
+    "  return res;",
+    "}",
+  ].join("\n");
+  const loaderUrl = `data:text/javascript;base64,${Buffer.from(loaderSource, "utf8").toString("base64")}`;
+
+  const script = [
+    'import { register } from "node:module";',
+    `register(${JSON.stringify(loaderUrl)}, import.meta.url);`,
+    'const EffectPkg = await import("effect");',
+    `const { collectEffectHardeningTargets, findUnhardenedReachableEffectPrototypes, hardenRuntime, inspectEffectFreezeStatus } = await import(${JSON.stringify(hardenUrl)});`,
+    "const { Context, References } = EffectPkg;",
+    "const attempt = (fn) => {",
+    "  try { fn(); return { threw: false, errorName: null }; }",
+    '  catch (e) { return { threw: true, errorName: e instanceof Error ? e.name : typeof e }; }',
+    "};",
+    "const report = hardenRuntime();",
+    "const status = inspectEffectFreezeStatus();",
+    "const discoveryFailures = findUnhardenedReachableEffectPrototypes();",
+    "const seen = new Set();",
+    "const refs = [];",
+    "for (const [k, v] of Object.entries(EffectPkg)) {",
+    "  if (Context.isReference(v) && !seen.has(v)) { seen.add(v); refs.push([k, v]); }",
+    '  else if (v !== null && v !== undefined && typeof v === "object" && v[Symbol.toStringTag] === "Module") {',
+    "    for (const [mk, mv] of Object.entries(v)) {",
+    "      if (Context.isReference(mv) && !seen.has(mv)) { seen.add(mv); refs.push([`${k}.${mk}`, mv]); }",
+    "    }",
+    "  }",
+    "}",
+    "const extraRef = References.SyntheticExtraRef;",
+    'const extraKeyWrite = attempt(() => { extraRef.key = "FORGED"; });',
+    'const extraDefaultWrite = attempt(() => { extraRef.defaultValue = () => "bad"; });',
+    'const extraCacheWrite = attempt(() => { extraRef["~effect/Context/defaultValue"] = "bad"; });',
+    "const refTargetsCount = collectEffectHardeningTargets().filter((t) => t.kind === 'context-ref').length;",
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedCount: report.failed.length,",
+    "    discoveryFailureCount: discoveryFailures.length,",
+    "    totalRefs: refs.length,",
+    "    refTargetsCount,",
+    "    allRefsFrozen: refs.every(([, r]) => Object.isFrozen(r)),",
+    "    allRefsStatusTrue: refs.every(([label]) => status[label] === true),",
+    "    extraRefPresent: Context.isReference(extraRef),",
+    "    extraRefFrozen: Object.isFrozen(extraRef),",
+    '    extraRefStatus: status["References.SyntheticExtraRef"] === true,',
+    "    extraRefDefaultValue: Context.get(Context.empty(), extraRef),",
+    "    extraKeyWrite,",
+    "    extraDefaultWrite,",
+    "    extraCacheWrite,",
+    "  }),",
+    ");",
+  ].join("\n");
+
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};

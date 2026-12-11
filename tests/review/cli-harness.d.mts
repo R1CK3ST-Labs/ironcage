@@ -225,6 +225,8 @@ export function probeDiscoveryFailClosedWiring(): {
   readonly nonThrow: CliResult;
 };
 
+export function probeDynamicContextReferenceCount(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

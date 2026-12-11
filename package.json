@@ -80,7 +80,7 @@
     "ironcage": "./scripts/ironcage.mjs"
   },
   "dependencies": {
-    "effect": "^4.1.2",
+    "effect": "4.1.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {

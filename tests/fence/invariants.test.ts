@@ -1,4 +1,5 @@
 import path from "node:path";
+import * as EffectPkg from "effect";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { ClassifiedToken } from "../../src/security/pii.js";
@@ -62,6 +63,7 @@ import {
   probeDenylistHeadersRejected,
   probeDerivedDenylistAndUnknownUnlockedGlobals,
   probeDiscoveryFailClosedWiring,
+  probeDynamicContextReferenceCount,
   probeEffectAndZodFullHardeningBehavioral,
   probeEffectAndZodInstancePrototypesHardened,
   probeEffectConstructorsFrozen,
@@ -111,6 +113,37 @@ const copyLockedTree = (dir: string): void => {
     writeText(`${dir}/${relPath}`, readRepoText(relPath));
   }
   writeText(`${dir}/fence.lock.json`, readRepoText("fence.lock.json"));
+};
+
+const countEffectContextReferences = (): number => {
+  const seen = new Set<unknown>();
+  const topValues: readonly unknown[] = Object.values(EffectPkg);
+  for (const value of topValues) {
+    if (value === null || value === undefined) {
+      continue;
+    }
+    if (EffectPkg.Context.isKey(value) && EffectPkg.Context.isReference(value)) {
+      seen.add(value);
+      continue;
+    }
+    if (
+      typeof value === "object" &&
+      Object.prototype.toString.call(value) === "[object Module]"
+    ) {
+      const memberValues: readonly unknown[] = Object.values(value);
+      for (const memberValue of memberValues) {
+        if (
+          memberValue !== null &&
+          memberValue !== undefined &&
+          EffectPkg.Context.isKey(memberValue) &&
+          EffectPkg.Context.isReference(memberValue)
+        ) {
+          seen.add(memberValue);
+        }
+      }
+    }
+  }
+  return seen.size;
 };
 
 describe("fence lock and capability export invariants (RT-6, RT-11)", () => {
@@ -3531,7 +3564,9 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.postRendered).toContain("UnknownError");
     expect(parsed.consumerTag).toBe("ConsumerTaggedErr");
     expect(parsed.consumerName).toBe("ConsumerTaggedErr");
-    expect(parsed.refTargetCount).toBe(29);
+    const expectedRefCount = countEffectContextReferences();
+    expect(expectedRefCount).toBeGreaterThanOrEqual(29);
+    expect(parsed.refTargetCount).toBe(expectedRefCount);
     expect(parsed.consoleRefFrozen).toBe(true);
     expect(parsed.loggersRefFrozen).toBe(true);
     expect(parsed.failedCount).toBe(0);
@@ -3679,10 +3714,12 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       .parse(JSON.parse(res.library.stdout.trim()));
 
     // FIRST behavioural assertions: Effect.spanAnnotations.key hijack cannot spoof ironcage/Clock
+    const expectedRefCount = countEffectContextReferences();
+    expect(expectedRefCount).toBeGreaterThanOrEqual(29);
     expect(lib.clockIso).not.toBe("1970-01-01T00:00:00.000Z");
     expect(lib.spanKeyWrite).toEqual({ threw: true, errorName: "TypeError" });
-    expect(lib.totalRefs).toBe(29);
-    expect(lib.refTargetsCount).toBe(29);
+    expect(lib.totalRefs).toBe(expectedRefCount);
+    expect(lib.refTargetsCount).toBe(expectedRefCount);
     expect(lib.allRefsFrozen).toBe(true);
     expect(lib.allRefsStatusTrue).toBe(true);
     expect(lib.failedCount).toBe(0);
@@ -3737,7 +3774,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       .parse(JSON.parse(res.cli.stdout.trim()));
 
     expect(cli.failedCount).toBe(0);
-    expect(cli.totalRefs).toBe(29);
+    expect(cli.totalRefs).toBe(expectedRefCount);
     expect(cli.allRefsFrozen).toBe(true);
     for (const refName of [
       "Logger.CurrentLoggers",
@@ -4020,4 +4057,48 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(allocateUniqueInventoryLabel(seen, "other")).toBe("other");
     expect([...seen]).toEqual(["dup", "dup#1", "dup#2", "other"]);
   });
+
+  it("dynamically discovers, locks, and freezes an injected 30th Effect Context.Reference without hard-coded counts (R15-5)", () => {
+    const baseExpectedRefCount = countEffectContextReferences();
+    expect(baseExpectedRefCount).toBeGreaterThanOrEqual(29);
+    const expectedWithExtra = baseExpectedRefCount + 1;
+
+    const res = probeDynamicContextReferenceCount();
+    expect(res.status, res.stderr).toBe(0);
+    const AttemptSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+    });
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        discoveryFailureCount: z.number(),
+        totalRefs: z.number(),
+        refTargetsCount: z.number(),
+        allRefsFrozen: z.boolean(),
+        allRefsStatusTrue: z.boolean(),
+        extraRefPresent: z.boolean(),
+        extraRefFrozen: z.boolean(),
+        extraRefStatus: z.boolean(),
+        extraRefDefaultValue: z.string(),
+        extraKeyWrite: AttemptSchema,
+        extraDefaultWrite: AttemptSchema,
+        extraCacheWrite: AttemptSchema,
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.failedCount).toBe(0);
+    expect(parsed.discoveryFailureCount).toBe(0);
+    expect(parsed.extraRefPresent).toBe(true);
+    expect(parsed.extraRefFrozen).toBe(true);
+    expect(parsed.extraRefStatus).toBe(true);
+    expect(parsed.extraRefDefaultValue).toBe("ok");
+    expect(parsed.totalRefs).toBe(expectedWithExtra);
+    expect(parsed.refTargetsCount).toBe(expectedWithExtra);
+    expect(parsed.allRefsFrozen).toBe(true);
+    expect(parsed.allRefsStatusTrue).toBe(true);
+    expect(parsed.extraKeyWrite).toEqual({ threw: true, errorName: "TypeError" });
+    expect(parsed.extraDefaultWrite).toEqual({ threw: true, errorName: "TypeError" });
+    expect(parsed.extraCacheWrite).toEqual({ threw: true, errorName: "TypeError" });
+  }, 60_000);
 });
