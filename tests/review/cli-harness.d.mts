@@ -227,6 +227,13 @@ export function probeDiscoveryFailClosedWiring(): {
 
 export function probeDynamicContextReferenceCount(): CliResult;
 
+export function probeEffectSingletonValuesHardened(): {
+  readonly main: CliResult;
+  readonly omitOptionNone: CliResult;
+};
+
+export function probeHashMapNodePrototypesHardened(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

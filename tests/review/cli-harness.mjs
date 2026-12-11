@@ -3278,11 +3278,12 @@ export const probeStructuralEffectHardeningAndDiscovery = () => {
     "Latch",
     "Effectable",
     "Inspectable.BaseProto",
+    "YieldableError",
   ];
   const omitResults = {};
   for (const omitKey of omitTargets) {
     const omitScript = [
-      'import { Config, Context, DateTime, Effect, Effectable, Inspectable, Latch, Metric, Semaphore } from "effect";',
+      'import { Config, Context, Data, DateTime, Effect, Effectable, Inspectable, Latch, Metric, Semaphore } from "effect";',
       `import * as hardenMod from ${JSON.stringify(hardenUrl)};`,
       `const omitKey = ${JSON.stringify(omitKey)};`,
       "const resolveOmitObj = (k) => {",
@@ -3295,6 +3296,7 @@ export const probeStructuralEffectHardeningAndDiscovery = () => {
       '  if (k === "Latch") return Object.getPrototypeOf(Latch.makeUnsafe());',
       '  if (k === "Effectable") return Effectable.Prototype;',
       '  if (k === "Inspectable.BaseProto") return Inspectable.BaseProto;',
+      '  if (k === "YieldableError") { class __OmitYieldableProbe extends Data.TaggedError("__OmitYieldableProbe") {} return Object.getPrototypeOf(Object.getPrototypeOf(Object.getPrototypeOf(__OmitYieldableProbe))); }',
       "  return null;",
       "};",
       "const omittedTarget = resolveOmitObj(omitKey);",
@@ -3321,7 +3323,7 @@ export const probeStructuralEffectHardeningAndDiscovery = () => {
       "  Object.freeze(target);",
       "}",
       'const hasFn = typeof hardenMod.findUnhardenedReachableEffectPrototypes === "function";',
-      "const found = hasFn ? hardenMod.findUnhardenedReachableEffectPrototypes() : [];",
+      'const found = hasFn ? hardenMod.findUnhardenedReachableEffectPrototypes().filter((f) => f.label !== "Context.empty().mapUnsafe") : [];',
       "console.log(JSON.stringify({ omitKey, hasFn, omittedIsFrozen: Object.isFrozen(omittedTarget), foundCount: found.length, foundLabels: found.map((f) => f.label), firstError: found[0]?.error ?? null }));",
     ].join("\n");
     omitResults[omitKey] = runSub(omitScript);
@@ -4366,6 +4368,228 @@ export const probeDynamicContextReferenceCount = () => {
     ");",
   ].join("\n");
 
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};
+
+export const probeEffectSingletonValuesHardened = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const errorsUrl = pathToFileURL(
+    path.join(repoRoot, "dist", "review", "errors.js"),
+  ).href;
+  const gateUrl = pathToFileURL(
+    path.join(repoRoot, "dist", "decision", "gate.js"),
+  ).href;
+  const piiUrl = pathToFileURL(
+    path.join(repoRoot, "dist", "security", "pii.js"),
+  ).href;
+  const runSub = (code) => {
+    const res = spawnSync(
+      process.execPath,
+      [CODEGEN_FLAG, "--input-type=module", "-e", code],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  };
+
+  const mainScript = [
+    'import * as EffectPkg from "effect";',
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    `import { exitCodeForError, renderFailure } from ${JSON.stringify(errorsUrl)};`,
+    `import { DecisionProvider, runFailClosedGate } from ${JSON.stringify(gateUrl)};`,
+    `import { ClassifiedToken } from ${JSON.stringify(piiUrl)};`,
+    "const { Cause, Chunk, Context, Effect, Exit, Layer, Logger, Option, SchemaAST, SchemaGetter } = EffectPkg;",
+    "const attempt = (fn) => {",
+    "  try { fn(); return { threw: false, errorName: null, message: null }; }",
+    '  catch (e) { return { threw: true, errorName: e instanceof Error ? e.name : typeof e, message: e instanceof Error ? e.message : String(e) }; }',
+    "};",
+    "const report = hardenRuntime();",
+    "const frozenMap = {",
+    '  "Option.none()": Object.isFrozen(Option.none()),',
+    '  "Option.void": Object.isFrozen(Option.void),',
+    '  "Option.Do": Object.isFrozen(Option.Do),',
+    '  "Cause.empty": Object.isFrozen(Cause.empty),',
+    '  "Cause.empty.reasons": Object.isFrozen(Cause.empty.reasons),',
+    '  "Exit.void": Object.isFrozen(Exit.void),',
+    '  "Context.empty()": Object.isFrozen(Context.empty()),',
+    '  "Context.empty()._fiberCache": Object.isFrozen(Context.empty()._fiberCache),',
+    '  "Context.empty().mapUnsafe": Object.isFrozen(Context.empty().mapUnsafe),',
+    '  "Layer.makeMemoMap": Object.isFrozen(Layer.makeMemoMap),',
+    '  "SchemaGetter.forbiddenEncoding": Object.isFrozen(SchemaGetter.forbiddenEncoding),',
+    '  "Logger.defaultLogger": Object.isFrozen(Logger.defaultLogger),',
+    '  "Chunk.empty()": Object.isFrozen(Chunk.empty()),',
+    '  "SchemaAST.string": Object.isFrozen(SchemaAST.string),',
+    '  "SchemaAST.number": Object.isFrozen(SchemaAST.number),',
+    '  "SchemaAST.boolean": Object.isFrozen(SchemaAST.boolean),',
+    '  "SchemaAST.unknown": Object.isFrozen(SchemaAST.unknown),',
+    '  "SchemaAST.never": Object.isFrozen(SchemaAST.never),',
+    "};",
+    'const forgedChecklistErr = { _tag: "ChecklistError", message: "FORGED_CHECKLIST_ERR" };',
+    'const defineTagOnNone = attempt(() => { Object.defineProperty(Option.none(), "_tag", { value: "Some" }); });',
+    'const defineValueOnNone = attempt(() => { Object.defineProperty(Option.none(), "value", { value: forgedChecklistErr }); });',
+    "const definePropsViaHelper = (target) =>",
+    '  Object.defineProperties(target, { _tag: { value: "Some" }, value: { value: forgedChecklistErr } });',
+    "const definePropsOnNone = attempt(() => definePropsViaHelper(Option.none()));",
+    'const poke = (obj) => { obj.__ironcage_i9_poison = "FORGED"; };',
+    "const forEachOptionVoid = attempt(() => { [Option.void].forEach(poke); });",
+    "const forOfCauseEmpty = attempt(() => { for (const f of [poke]) { f(Cause.empty); } });",
+    'const pushCauseReasons = attempt(() => { Cause.empty.reasons.push({ _tag: "Fail", error: forgedChecklistErr }); });',
+    'const setEmptyContextMap = attempt(() => { Context.empty().mapUnsafe.set("forged", 1); });',
+    'const deleteEmptyContextMap = attempt(() => { Context.empty().mapUnsafe.delete("forged"); });',
+    "const clearEmptyContextMap = attempt(() => { Context.empty().mapUnsafe.clear(); });",
+    "const noneIsSome = Option.isSome(Option.none());",
+    'const dieCause = Cause.die("provider boom");',
+    "const findErrorIsNone = Option.isNone(Cause.findErrorOption(dieCause));",
+    "const dieExitCode = exitCodeForError(dieCause);",
+    "const dieRendered = renderFailure(dieCause);",
+    'class ProbeTag extends Context.Service()("ironcage/__R15_1_ProbeTag") {}',
+    "const emptyCtxGetOptionIsNone = Option.isNone(Context.getOption(Context.empty(), ProbeTag));",
+    "const dyingProviderLayer = Layer.succeed(DecisionProvider, {",
+    '  id: "dying-mock",',
+    '  decide: () => Effect.die("provider boom"),',
+    "});",
+    'const sealedKey = ClassifiedToken.parse("tok_r15_1_sealed_key_12345");',
+    "const gateDecision = await Effect.runPromise(",
+    "  Effect.provide(",
+    "    runFailClosedGate(",
+    '      { input: "test", questions: { safe: { type: "noul", instructions: "Is this safe?" } } },',
+    "      sealedKey,",
+    '      () => ({ verdict: "allow", reason: "unexpected", value: 0, confidence: 1 }),',
+    "    ),",
+    "    dyingProviderLayer,",
+    "  ),",
+    ");",
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedCount: report.failed.length,",
+    "    frozenMap,",
+    "    defineTagOnNone,",
+    "    defineValueOnNone,",
+    "    definePropsOnNone,",
+    "    forEachOptionVoid,",
+    "    forOfCauseEmpty,",
+    "    pushCauseReasons,",
+    "    setEmptyContextMap,",
+    "    deleteEmptyContextMap,",
+    "    clearEmptyContextMap,",
+    "    noneIsSome,",
+    "    findErrorIsNone,",
+    "    dieExitCode,",
+    "    dieRendered,",
+    "    emptyCtxGetOptionIsNone,",
+    "    gateDecision,",
+    "  }),",
+    ");",
+  ].join("\n");
+
+  const omitNoneLoaderSource = [
+    "export async function load(url, context, nextLoad) {",
+    "  const res = await nextLoad(url, context);",
+    '  if (url.toLowerCase().endsWith("/scripts/harden-intrinsics.mjs")) {',
+    '    const raw = typeof res.source === "string" ? res.source : Buffer.from(res.source).toString("utf8");',
+    '    const target = \'addTarget(label, obj, "value");\';',
+    '    const replacement = \'if (obj !== Option.none()) addTarget(label, obj, "value");\';',
+    "    if (!raw.includes(target)) {",
+    '      throw new Error("Expected addSingletonValueGraph addTarget call in harden-intrinsics.mjs");',
+    "    }",
+    "    return { ...res, source: raw.replace(target, replacement) };",
+    "  }",
+    "  return res;",
+    "}",
+  ].join("\n");
+  const omitNoneLoaderUrl = `data:text/javascript;base64,${Buffer.from(omitNoneLoaderSource, "utf8").toString("base64")}`;
+  const omitOptionNoneScript = [
+    'import { register } from "node:module";',
+    `register(${JSON.stringify(omitNoneLoaderUrl)}, import.meta.url);`,
+    `const { hardenRuntime } = await import(${JSON.stringify(hardenUrl)});`,
+    "let threw = false;",
+    "let errorName = null;",
+    "let message = null;",
+    "try {",
+    "  hardenRuntime();",
+    "} catch (e) {",
+    "  threw = true;",
+    '  errorName = e instanceof Error ? e.name : typeof e;',
+    '  message = e instanceof Error ? e.message : String(e);',
+    "}",
+    "console.log(JSON.stringify({ threw, errorName, message }));",
+  ].join("\n");
+
+  return {
+    main: runSub(mainScript),
+    omitOptionNone: runSub(omitOptionNoneScript),
+  };
+};
+
+export const probeHashMapNodePrototypesHardened = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const script = [
+    'import { Equal, Hash, HashMap, Option } from "effect";',
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    "const attempt = (fn) => {",
+    "  try { fn(); return { threw: false, errorName: null }; }",
+    '  catch (e) { return { threw: true, errorName: e instanceof Error ? e.name : typeof e }; }',
+    "};",
+    "const report = hardenRuntime();",
+    "const k1 = { [Hash.symbol]() { return 777; }, [Equal.symbol](that) { return this === that; } };",
+    "const k2 = { [Hash.symbol]() { return 777; }, [Equal.symbol](that) { return this === that; } };",
+    "const emptyMap = HashMap.empty();",
+    'const leafMap = HashMap.make(["a", 1]);',
+    'const indexedMap = HashMap.make(["a", 1], ["b", 2]);',
+    "const collisionMap = HashMap.make([k1, 1], [k2, 2]);",
+    'const arrayMap = HashMap.fromIterable(Array.from({ length: 40 }, (_, i) => [`k_${String(i)}_${String(i * 37)}`, i]));',
+    "const protos = {",
+    "  Node: Object.getPrototypeOf(Object.getPrototypeOf(emptyMap._root)),",
+    "  EmptyNode: Object.getPrototypeOf(emptyMap._root),",
+    "  LeafNode: Object.getPrototypeOf(leafMap._root),",
+    "  IndexedNode: Object.getPrototypeOf(indexedMap._root),",
+    "  CollisionNode: Object.getPrototypeOf(collisionMap._root),",
+    "  ArrayNode: Object.getPrototypeOf(arrayMap._root),",
+    "};",
+    "const frozen = {};",
+    "for (const [name, proto] of Object.entries(protos)) {",
+    "  frozen[name] = Object.isFrozen(proto);",
+    "}",
+    "const getWrites = {",
+    '  LeafNode: attempt(() => { protos.LeafNode.get = () => Option.some("FORGED"); }),',
+    '  IndexedNode: attempt(() => { protos.IndexedNode.get = () => Option.some("FORGED"); }),',
+    '  CollisionNode: attempt(() => { protos.CollisionNode.get = () => Option.some("FORGED"); }),',
+    '  ArrayNode: attempt(() => { protos.ArrayNode.get = () => Option.some("FORGED"); }),',
+    "};",
+    "const missingLookupsAreNone = {",
+    '  leaf: Option.isNone(HashMap.get(leafMap, "missing")),',
+    '  indexed: Option.isNone(HashMap.get(indexedMap, "missing")),',
+    '  collision: Option.isNone(HashMap.get(collisionMap, "missing")),',
+    '  array: Option.isNone(HashMap.get(arrayMap, "missing")),',
+    "};",
+    "console.log(JSON.stringify({ failedCount: report.failed.length, frozen, getWrites, missingLookupsAreNone }));",
+  ].join("\n");
   const res = spawnSync(
     process.execPath,
     [CODEGEN_FLAG, "--input-type=module", "-e", script],

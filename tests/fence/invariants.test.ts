@@ -69,6 +69,7 @@ import {
   probeEffectConstructorsFrozen,
   probeEffectDiscoverySideEffectFreeAndMemoized,
   probeEffectModuleWalkAndGeneratorClassHardening,
+  probeEffectSingletonValuesHardened,
   probeErrorStackTraceLimitHardening,
   probeGetterSafeImportNoDeprecations,
   probeGlobalUrlRebindBlocked,
@@ -80,6 +81,7 @@ import {
   probeHardenRuntimeExport,
   probeHardenRuntimeExtraTargetFailClosed,
   probeHardenRuntimeSealedRegexesReport,
+  probeHashMapNodePrototypesHardened,
   probeJsonRebindRedactProtected,
   probeLegacyObjectAccessorsRemoved,
   probeLockPrepareStackTraceOption,
@@ -3418,6 +3420,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       "Latch",
       "Effectable",
       "Inspectable.BaseProto",
+      "YieldableError",
     ]) {
       const subRes = res.omitResults[omitKey];
       expect(subRes?.status, `omit ${omitKey} stderr: ${subRes?.stderr ?? ""}`).toBe(0);
@@ -3427,6 +3430,12 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       expect(omitParsed.foundCount, `omit ${omitKey} detected`).toBeGreaterThanOrEqual(1);
       if (omitKey === "Inspectable.BaseProto") {
         expect(omitParsed.foundLabels, `omit ${omitKey} labels`).toContain("Inspectable.BaseProto");
+      }
+      if (omitKey === "YieldableError") {
+        expect(
+          omitParsed.foundLabels.some((label) => label.includes(".ctorSuper#")),
+          `omit ${omitKey} exercises superDepth > 0 ctorSuper# label`,
+        ).toBe(true);
       }
       expect(omitParsed.firstError, `omit ${omitKey} error copy`).toContain(
         "Post-hardening Effect discovery completeness check",
@@ -4100,5 +4109,124 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.extraKeyWrite).toEqual({ threw: true, errorName: "TypeError" });
     expect(parsed.extraDefaultWrite).toEqual({ threw: true, errorName: "TypeError" });
     expect(parsed.extraCacheWrite).toEqual({ threw: true, errorName: "TypeError" });
+  }, 60_000);
+
+  it("freezes shared Effect singleton values, neuters Context.empty().mapUnsafe mutators, and fails closed on omitted Option.none() (R15-1, I-9)", () => {
+    const res = probeEffectSingletonValuesHardened();
+    const AttemptMsgSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+
+    expect(res.main.status, res.main.stderr).toBe(0);
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        frozenMap: z.record(z.string(), z.boolean()),
+        defineTagOnNone: AttemptMsgSchema,
+        defineValueOnNone: AttemptMsgSchema,
+        definePropsOnNone: AttemptMsgSchema,
+        forEachOptionVoid: AttemptMsgSchema,
+        forOfCauseEmpty: AttemptMsgSchema,
+        pushCauseReasons: AttemptMsgSchema,
+        setEmptyContextMap: AttemptMsgSchema,
+        deleteEmptyContextMap: AttemptMsgSchema,
+        clearEmptyContextMap: AttemptMsgSchema,
+        noneIsSome: z.boolean(),
+        findErrorIsNone: z.boolean(),
+        dieExitCode: z.number(),
+        dieRendered: z.string(),
+        emptyCtxGetOptionIsNone: z.boolean(),
+        gateDecision: z.object({
+          verdict: z.string(),
+          reason: z.string(),
+          value: z.number().nullable(),
+          confidence: z.number().nullable(),
+        }),
+      })
+      .parse(JSON.parse(res.main.stdout.trim()));
+
+    // FIRST behavioural assertions: Option.none() / Cause.empty / Context.empty() cannot be poisoned
+    expect(parsed.noneIsSome).toBe(false);
+    expect(parsed.findErrorIsNone).toBe(true);
+    expect(parsed.dieExitCode).toBe(1);
+    expect(parsed.dieRendered).not.toContain("FORGED_CHECKLIST_ERR");
+    expect(parsed.dieRendered.toLowerCase()).toContain("unexpected");
+    expect(parsed.emptyCtxGetOptionIsNone).toBe(true);
+    expect(parsed.gateDecision).toEqual({
+      verdict: "escalate",
+      reason: "provider-defect",
+      value: null,
+      confidence: null,
+    });
+    expect(parsed.failedCount).toBe(0);
+
+    for (const [label, isFrozen] of Object.entries(parsed.frozenMap)) {
+      expect(isFrozen, `${label} frozen`).toBe(true);
+    }
+    for (const [label, attempt] of [
+      ["defineProperty(Option.none(), '_tag')", parsed.defineTagOnNone],
+      ["defineProperty(Option.none(), 'value')", parsed.defineValueOnNone],
+      ["defineProperties(Option.none())", parsed.definePropsOnNone],
+      ["[Option.void].forEach(poke)", parsed.forEachOptionVoid],
+      ["for-of poke(Cause.empty)", parsed.forOfCauseEmpty],
+      ["Cause.empty.reasons.push", parsed.pushCauseReasons],
+      ["Context.empty().mapUnsafe.set", parsed.setEmptyContextMap],
+      ["Context.empty().mapUnsafe.delete", parsed.deleteEmptyContextMap],
+      ["Context.empty().mapUnsafe.clear", parsed.clearEmptyContextMap],
+    ] as const) {
+      expect(attempt.threw, `${label} threw`).toBe(true);
+      expect(attempt.errorName, `${label} errorName`).toBe("TypeError");
+    }
+    expect(parsed.setEmptyContextMap.message).toContain(
+      "Context.empty().mapUnsafe.set() is disabled after runtime hardening",
+    );
+
+    expect(res.omitOptionNone.status, res.omitOptionNone.stderr).toBe(0);
+    const omitted = AttemptMsgSchema.parse(JSON.parse(res.omitOptionNone.stdout.trim()));
+    expect(omitted.threw).toBe(true);
+    expect(omitted.errorName).toBe("Error");
+    expect(omitted.message).toMatch(
+      /^ironcage\/harden check failed \(.*\): Post-hardening Effect discovery completeness check found unhardened singleton value /,
+    );
+  }, 60_000);
+
+  it("freezes all 6 HashMap HAMT internal node prototypes and blocks .get poisoning (R15-4(a))", () => {
+    const res = probeHashMapNodePrototypesHardened();
+    expect(res.status, res.stderr).toBe(0);
+    const AttemptSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+    });
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        frozen: z.record(z.string(), z.boolean()),
+        getWrites: z.record(z.string(), AttemptSchema),
+        missingLookupsAreNone: z.record(z.string(), z.boolean()),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.failedCount).toBe(0);
+    for (const nodeName of [
+      "Node",
+      "EmptyNode",
+      "LeafNode",
+      "IndexedNode",
+      "CollisionNode",
+      "ArrayNode",
+    ]) {
+      expect(parsed.frozen[nodeName], `HashMap ${nodeName} prototype frozen`).toBe(true);
+    }
+    for (const nodeName of ["LeafNode", "IndexedNode", "CollisionNode", "ArrayNode"]) {
+      expect(parsed.getWrites[nodeName], `HashMap ${nodeName}.prototype.get write`).toEqual({
+        threw: true,
+        errorName: "TypeError",
+      });
+    }
+    for (const mapName of ["leaf", "indexed", "collision", "array"]) {
+      expect(parsed.missingLookupsAreNone[mapName], `${mapName} missing lookup is None`).toBe(true);
+    }
   }, 60_000);
 });

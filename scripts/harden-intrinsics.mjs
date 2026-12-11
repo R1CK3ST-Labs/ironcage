@@ -20,17 +20,22 @@ const {
   Duration,
   Effect,
   Effectable,
+  Equal,
+  Equivalence,
   ExecutionPlan,
   Exit,
   Fiber,
   FiberHandle,
   FiberMap,
   FiberSet,
+  Filter,
   Glob,
   Graph,
+  Hash,
   HashMap,
   HashRing,
   HashSet,
+  Iterable,
   Latch,
   Layer,
   Logger,
@@ -55,6 +60,7 @@ const {
   Schedule,
   Schema,
   SchemaGetter,
+  SchemaTransformation,
   Scope,
   ScopedCache,
   ScopedRef,
@@ -1385,6 +1391,18 @@ const NEUTERED_REGISTRY_MUTATORS = Object.freeze({
   }),
 });
 
+const NEUTERED_EMPTY_CONTEXT_MAP_MUTATORS = Object.freeze({
+  set: Object.freeze(function disabledEmptyContextMapSet() {
+    throw new TypeError("Context.empty().mapUnsafe.set() is disabled after runtime hardening");
+  }),
+  delete: Object.freeze(function disabledEmptyContextMapDelete() {
+    throw new TypeError("Context.empty().mapUnsafe.delete() is disabled after runtime hardening");
+  }),
+  clear: Object.freeze(function disabledEmptyContextMapClear() {
+    throw new TypeError("Context.empty().mapUnsafe.clear() is disabled after runtime hardening");
+  }),
+});
+
 class __ZodHardeningProbe {}
 
 let cachedZodHardeningTargets = null;
@@ -1721,8 +1739,13 @@ const NATIVE_BUILTIN_STOP_PROTOTYPES = new Set([
   BigUint64Array.prototype,
   Object.getPrototypeOf([][Symbol.iterator]()),
   Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())),
+  Object.getPrototypeOf(""[Symbol.iterator]()),
+  Object.getPrototypeOf(new Map()[Symbol.iterator]()),
+  Object.getPrototypeOf(new Set()[Symbol.iterator]()),
+  Object.getPrototypeOf("a".matchAll(/a/g)),
   Object.getPrototypeOf(function* () {}).prototype,
   Object.getPrototypeOf(async function* () {}).prototype,
+  Object.getPrototypeOf(Object.getPrototypeOf(async function* () {}).prototype),
 ]);
 
 class __HardenTaggedErrorProbe extends Data.TaggedError("__HardenTaggedErrorProbe") {}
@@ -1783,6 +1806,23 @@ const serviceProbeAnonBase = Object.getPrototypeOf(__HardenServiceProbe);
 class __HardenTaggedClassProbe extends Data.TaggedClass("__HardenTaggedClassProbe") {}
 const taggedClassAnonBase = Object.getPrototypeOf(__HardenTaggedClassProbe);
 
+const __hardenHashMapColKey1 = {
+  [Hash.symbol]() {
+    return 777;
+  },
+  [Equal.symbol](that) {
+    return this === that;
+  },
+};
+const __hardenHashMapColKey2 = {
+  [Hash.symbol]() {
+    return 777;
+  },
+  [Equal.symbol](that) {
+    return this === that;
+  },
+};
+
 const EPHEMERAL_PROBE_OBJECTS = new Set([
   __HardenTaggedErrorProbe,
   __HardenTaggedErrorProbe.prototype,
@@ -1796,6 +1836,8 @@ const EPHEMERAL_PROBE_OBJECTS = new Set([
   __HardenTaggedClassProbe.prototype,
   taggedClassAnonBase,
   taggedClassAnonBase?.prototype,
+  __hardenHashMapColKey1,
+  __hardenHashMapColKey2,
 ]);
 
 const CONTEXT_REF_REQUIRED_KEYS = [
@@ -2028,6 +2070,65 @@ export const collectEffectHardeningTargets = () => {
     }
   };
 
+  // Pre-warm lazy singleton caches before freezing Context.empty() and HashMap.empty()._root
+  runContainedFork(Effect.void);
+  const emptyContext = Context.empty();
+  const emptyContextMap = emptyContext.mapUnsafe;
+  Hash.hash(HashMap.empty());
+
+  const visitedSingletonGraph = new Set();
+  const isPlainOrArrayOrEmptyCtxInternal = (val) => {
+    if (val === null || val === undefined || typeof val !== "object") {
+      return false;
+    }
+    if (val === emptyContextMap || val === emptyContext._fiberCache) {
+      return true;
+    }
+    if (Array.isArray(val)) {
+      return true;
+    }
+    const proto = Object.getPrototypeOf(val);
+    return proto === Object.prototype || proto === null;
+  };
+  const addSingletonValueGraph = (label, obj, maxDepth = 4) => {
+    if (
+      obj === null ||
+      obj === undefined ||
+      (typeof obj !== "object" && typeof obj !== "function")
+    ) {
+      return;
+    }
+    if (
+      NATIVE_BUILTIN_STOP_PROTOTYPES.has(obj) ||
+      EPHEMERAL_PROBE_OBJECTS.has(obj) ||
+      obj[Symbol.toStringTag] === "Module" ||
+      Context.isReference(obj)
+    ) {
+      return;
+    }
+    addTarget(label, obj, "value");
+    addProtoChain(label, obj);
+    if (maxDepth <= 0 || visitedSingletonGraph.has(obj)) {
+      return;
+    }
+    visitedSingletonGraph.add(obj);
+    if (typeof obj !== "object") {
+      return;
+    }
+    for (const key of Reflect.ownKeys(obj)) {
+      const desc = Object.getOwnPropertyDescriptor(obj, key);
+      if (desc === undefined || !("value" in desc)) {
+        continue;
+      }
+      const child = desc.value;
+      if (!isPlainOrArrayOrEmptyCtxInternal(child)) {
+        continue;
+      }
+      const childLabel = `${label}.${typeof key === "symbol" ? String(key) : key}`;
+      addSingletonValueGraph(childLabel, child, maxDepth - 1);
+    }
+  };
+
   // Canonical error/service base labels preserved for existing status consumers
   addTarget(
     "ServiceProto",
@@ -2177,11 +2278,22 @@ export const collectEffectHardeningTargets = () => {
     ["HashMap.empty", HashMap.empty()],
     ["HashMap.make", HashMap.make(["a", 1])],
     ["HashMap.make2", HashMap.make(["a", 1], ["b", 2])],
+    ["HashMap.collision", HashMap.make([__hardenHashMapColKey1, 1], [__hardenHashMapColKey2, 2])],
+    [
+      "HashMap.arrayNode",
+      HashMap.fromIterable(
+        Array.from({ length: 40 }, (_, i) => [`k_${String(i)}_${String(i * 37)}`, i]),
+      ),
+    ],
     ["HashMap.iterator", HashMap.make(["a", 1])[Symbol.iterator]()],
     ["HashSet.empty", HashSet.empty()],
-    ["HashSet.make", HashSet.make(1)],
-    ["Trie.make", Trie.make(["a", 1])],
-    ["Trie.iterator", Trie.make(["a", 1])[Symbol.iterator]()],
+    ["HashSet.make", HashSet.make(1, 2)],
+    ["HashSet.iterator", HashSet.make(1)[Symbol.iterator]()],
+    ["Trie.make", Trie.make(["", 0], ["b", 1], ["a", 2], ["c", 3], ["ba", 4])],
+    [
+      "Trie.iterator",
+      Trie.make(["", 0], ["b", 1], ["a", 2], ["c", 3], ["ba", 4])[Symbol.iterator](),
+    ],
     ["Ref.make", Ref.makeUnsafe(0)],
     ["SynchronizedRef.make", SynchronizedRef.makeUnsafe(0)],
     ["SubscriptionRef.make", runContainedSync(SubscriptionRef.make(0))],
@@ -2200,6 +2312,8 @@ export const collectEffectHardeningTargets = () => {
     ["Scope.make", Scope.makeUnsafe()],
     ["MutableRef.make", MutableRef.make(0)],
     ["MutableHashMap.empty", MutableHashMap.empty()],
+    ["MutableHashMap.make", MutableHashMap.make(["a", 1], ["b", 2])],
+    ["MutableHashMap.iterator", MutableHashMap.make(["a", 1], ["b", 2])[Symbol.iterator]()],
     ["MutableHashSet.empty", MutableHashSet.empty()],
     ["MutableList.make", MutableList.make()],
     ["Redacted", Redacted.make("x")],
@@ -2247,7 +2361,6 @@ export const collectEffectHardeningTargets = () => {
     ["Arbitrary.Constant", Arbitrary.Constant(1)],
     ["ExecutionPlan.make", ExecutionPlan.make({ provide: Effect.void })],
     ["Glob.make", Glob.make("*.ts")],
-    ["String.linesIterator", EffString.linesIterator("a\nb")],
     ["String.linesWithSeparators", EffString.linesWithSeparators("a\nb")],
     ["Cron.sequence", Cron.sequence(Cron.parseUnsafe("0 * * * *"), new Date(0))],
     ["Graph.bfs", Graph.bfs(Graph.directed())],
@@ -2323,6 +2436,15 @@ export const collectEffectHardeningTargets = () => {
     ) {
       addProtoChain(`${label}.strategy`, seed.strategy);
     }
+    if (
+      seed !== null &&
+      typeof seed === "object" &&
+      "_root" in seed &&
+      seed._root !== null &&
+      typeof seed._root === "object"
+    ) {
+      addProtoChain(`${label}._root`, seed._root);
+    }
   }
 
   for (const [label, singleton] of [
@@ -2346,7 +2468,35 @@ export const collectEffectHardeningTargets = () => {
     ["Effect.tracer", Effect.tracer],
     ["Effect.txRetry", Effect.txRetry],
   ]) {
-    addTarget(label, singleton, "value");
+    addSingletonValueGraph(label, singleton);
+  }
+
+  for (const [label, singleton] of [
+    ["Option.none()", Option.none()],
+    ["Context.empty()", emptyContext],
+    ["Context.empty()._fiberCache", emptyContext._fiberCache],
+    ["Context.empty().mapUnsafe", emptyContextMap],
+    ["Chunk.empty()", Chunk.empty()],
+    ["HashMap.empty()._root", HashMap.empty()._root],
+    ["DateTime.zoneMakeLocal()", DateTime.zoneMakeLocal()],
+    ["Effect.context()", Effect.context()],
+    ["Equal.asEquivalence()", Equal.asEquivalence()],
+    ["Equivalence.strictEqual()", Equivalence.strictEqual()],
+    ["Filter.reason()", Filter.reason()],
+    ["Filter.tagged()", Filter.tagged()],
+    ["Iterable.empty()", Iterable.empty()],
+    ["Optic.id()", Optic.id()],
+    ["Schedule.identity()", Schedule.identity()],
+    ["SchemaGetter.passthrough()", SchemaGetter.passthrough()],
+    ["SchemaGetter.passthroughSubtype()", SchemaGetter.passthroughSubtype()],
+    ["SchemaGetter.passthroughSupertype()", SchemaGetter.passthroughSupertype()],
+    ["SchemaTransformation.passthrough()", SchemaTransformation.passthrough()],
+    ["SchemaTransformation.passthroughSubtype()", SchemaTransformation.passthroughSubtype()],
+    ["SchemaTransformation.passthroughSupertype()", SchemaTransformation.passthroughSupertype()],
+    ["Sink.head()", Sink.head()],
+    ["Sink.last()", Sink.last()],
+  ]) {
+    addSingletonValueGraph(label, singleton);
   }
 
   const walkCtorProto = (label, fn) => {
@@ -2433,12 +2583,11 @@ export const collectEffectHardeningTargets = () => {
           ) {
             addTarget(`${key}.${memberKey}`, memberValue, "tamed-proto");
           }
-          addProtoChain(`${key}.${memberKey}`, memberValue);
+          addSingletonValueGraph(`${key}.${memberKey}`, memberValue);
         }
       }
     } else {
-      addProtoChain(key, value);
-      addTarget(key, value, "value");
+      addSingletonValueGraph(key, value);
     }
   }
 
@@ -2450,6 +2599,37 @@ export const hardenEffectPrimitives = () => {
   const frozen = [];
   const failed = [];
   const targets = collectEffectHardeningTargets();
+  const emptyContextMap = Context.empty().mapUnsafe;
+  if (
+    emptyContextMap !== null &&
+    emptyContextMap !== undefined &&
+    typeof emptyContextMap === "object"
+  ) {
+    for (const method of ["set", "delete", "clear"]) {
+      const existingDesc = Object.getOwnPropertyDescriptor(emptyContextMap, method);
+      if (
+        existingDesc !== undefined &&
+        existingDesc.value === NEUTERED_EMPTY_CONTEXT_MAP_MUTATORS[method] &&
+        existingDesc.writable === false &&
+        existingDesc.configurable === false
+      ) {
+        continue;
+      }
+      try {
+        Object.defineProperty(emptyContextMap, method, {
+          value: NEUTERED_EMPTY_CONTEXT_MAP_MUTATORS[method],
+          writable: false,
+          configurable: false,
+          enumerable: false,
+        });
+      } catch (error) {
+        failed.push({
+          label: `Context.empty().mapUnsafe.${method}`,
+          error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+        });
+      }
+    }
+  }
   for (const { label, target, kind } of targets) {
     if (kind !== "tamed-proto") {
       continue;
@@ -2522,9 +2702,34 @@ const isEffectPrototypeTamedAndFrozen = (label, target) => {
   return true;
 };
 
+const isEmptyContextMapNeutered = () => {
+  const emptyMap = Context.empty().mapUnsafe;
+  if (
+    emptyMap === null ||
+    emptyMap === undefined ||
+    typeof emptyMap !== "object" ||
+    !Object.isFrozen(emptyMap) ||
+    Object.isExtensible(emptyMap)
+  ) {
+    return false;
+  }
+  return ["set", "delete", "clear"].every((method) => {
+    const desc = Object.getOwnPropertyDescriptor(emptyMap, method);
+    return (
+      desc !== undefined &&
+      desc.value === NEUTERED_EMPTY_CONTEXT_MAP_MUTATORS[method] &&
+      desc.writable === false &&
+      desc.configurable === false
+    );
+  });
+};
+
 export const findUnhardenedReachableEffectPrototypes = () => {
   const failures = [];
   const checkedProtos = new Set();
+  const checkedSingletons = new Set();
+  const emptyCtx = Context.empty();
+  const emptyCtxMap = emptyCtx.mapUnsafe;
   const isProtoHardened = (proto) => {
     if (!Object.isFrozen(proto) || Object.isExtensible(proto)) {
       return false;
@@ -2539,6 +2744,57 @@ export const findUnhardenedReachableEffectPrototypes = () => {
       }
     }
     return true;
+  };
+  const checkSingletonValueGraph = (label, val, maxDepth = 3) => {
+    if (
+      val === null ||
+      val === undefined ||
+      (typeof val !== "object" && typeof val !== "function")
+    ) {
+      return;
+    }
+    if (
+      NATIVE_BUILTIN_STOP_PROTOTYPES.has(val) ||
+      EPHEMERAL_PROBE_OBJECTS.has(val) ||
+      val[Symbol.toStringTag] === "Module" ||
+      Context.isReference(val)
+    ) {
+      return;
+    }
+    if (checkedSingletons.has(val)) {
+      return;
+    }
+    checkedSingletons.add(val);
+    if (!isProtoHardened(val)) {
+      failures.push({
+        label,
+        error: `Post-hardening Effect discovery completeness check found unhardened singleton value (${label})`,
+      });
+    }
+    if (maxDepth <= 0 || typeof val !== "object") {
+      return;
+    }
+    for (const key of Reflect.ownKeys(val)) {
+      const desc = Object.getOwnPropertyDescriptor(val, key);
+      if (desc === undefined || !("value" in desc)) {
+        continue;
+      }
+      const child = desc.value;
+      if (child === null || child === undefined || typeof child !== "object") {
+        continue;
+      }
+      const childProto = Object.getPrototypeOf(child);
+      if (
+        Array.isArray(child) ||
+        childProto === Object.prototype ||
+        childProto === null ||
+        child === emptyCtxMap ||
+        child === emptyCtx._fiberCache
+      ) {
+        const childLabel = `${label}.${typeof key === "symbol" ? String(key) : key}`;
+        checkSingletonValueGraph(childLabel, child, maxDepth - 1);
+      }
+    }
   };
   const checkProtoObject = (label, proto) => {
     if (
@@ -2681,6 +2937,47 @@ export const findUnhardenedReachableEffectPrototypes = () => {
   }
 
   // (2) Independent walk of ALL EffectPkg module namespaces (superset of allowlisted src/ namespaces)
+  const checkZeroArgSingletonFactory = (label, memberKey, fn) => {
+    if (
+      typeof fn !== "function" ||
+      fn.length !== 0 ||
+      EFFECT_RUNNER_SKIP_RE.test(memberKey) ||
+      isEsClassConstructor(fn)
+    ) {
+      return;
+    }
+    let a;
+    let b;
+    try {
+      a = fn();
+      b = fn();
+    } catch {
+      return;
+    }
+    silenceThenable(a);
+    silenceThenable(b);
+    if (
+      a !== null &&
+      a !== undefined &&
+      (typeof a === "object" || typeof a === "function") &&
+      Object.is(a, b) &&
+      typeof a.then !== "function"
+    ) {
+      checkSingletonValueGraph(`${label}()`, a);
+    }
+  };
+
+  for (const [topKey, topValue] of Object.entries(EffectPkg)) {
+    if (topValue === null || topValue === undefined) {
+      continue;
+    }
+    if (typeof topValue === "function") {
+      checkZeroArgSingletonFactory(topKey, topKey, topValue);
+    } else if (typeof topValue === "object" && topValue[Symbol.toStringTag] !== "Module") {
+      checkSingletonValueGraph(topKey, topValue);
+    }
+  }
+
   const discoveryNamespaces = DISCOVERY_EFFECT_NAMESPACE_NAMES.map((name) => [
     name,
     EffectPkg[name],
@@ -2695,6 +2992,7 @@ export const findUnhardenedReachableEffectPrototypes = () => {
         continue;
       }
       if (typeof memberValue === "function") {
+        checkZeroArgSingletonFactory(`${nsName}.${memberKey}`, memberKey, memberValue);
         if (
           "prototype" in memberValue &&
           memberValue.prototype !== null &&
@@ -2745,6 +3043,7 @@ export const findUnhardenedReachableEffectPrototypes = () => {
           checkProtoObject(`${nsName}.${memberKey}`, memberValue);
         }
         walkProtoChain(`${nsName}.${memberKey}`, memberValue);
+        checkSingletonValueGraph(`${nsName}.${memberKey}`, memberValue);
       }
     }
   }
@@ -2806,6 +3105,30 @@ export const findUnhardenedReachableEffectPrototypes = () => {
     ["Channel.empty", () => Channel.empty],
     ["TxChunk.makeUnsafe", () => TxChunk.makeUnsafe([1])],
     ["TxRef.makeUnsafe", () => TxRef.makeUnsafe(0)],
+    ["HashMap.empty", () => HashMap.empty()],
+    ["HashMap.make", () => HashMap.make(["a", 1])],
+    ["HashMap.make2", () => HashMap.make(["a", 1], ["b", 2])],
+    [
+      "HashMap.collision",
+      () => HashMap.make([__hardenHashMapColKey1, 1], [__hardenHashMapColKey2, 2]),
+    ],
+    [
+      "HashMap.arrayNode",
+      () =>
+        HashMap.fromIterable(
+          Array.from({ length: 40 }, (_, i) => [`k_${String(i)}_${String(i * 37)}`, i]),
+        ),
+    ],
+    ["HashMap.iterator", () => HashMap.make(["a", 1])[Symbol.iterator]()],
+    ["HashSet.make", () => HashSet.make(1, 2)],
+    ["HashSet.iterator", () => HashSet.make(1)[Symbol.iterator]()],
+    ["Trie.make", () => Trie.make(["", 0], ["b", 1], ["a", 2], ["c", 3], ["ba", 4])],
+    [
+      "Trie.iterator",
+      () => Trie.make(["", 0], ["b", 1], ["a", 2], ["c", 3], ["ba", 4])[Symbol.iterator](),
+    ],
+    ["MutableHashMap.make", () => MutableHashMap.make(["a", 1], ["b", 2])],
+    ["MutableHashMap.iterator", () => MutableHashMap.make(["a", 1], ["b", 2])[Symbol.iterator]()],
   ];
 
   for (const [label, factory] of factorySamples) {
@@ -2849,6 +3172,24 @@ export const findUnhardenedReachableEffectPrototypes = () => {
     ) {
       walkProtoChain(`${label}.strategy`, instance.strategy);
     }
+    if (
+      instance !== null &&
+      typeof instance === "object" &&
+      "_root" in instance &&
+      instance._root !== null &&
+      typeof instance._root === "object"
+    ) {
+      walkProtoChain(`${label}._root`, instance._root);
+    }
+  }
+
+  checkSingletonValueGraph("HashMap.empty()._root", HashMap.empty()._root);
+  if (!isEmptyContextMapNeutered()) {
+    failures.push({
+      label: "Context.empty().mapUnsafe",
+      error:
+        "Post-hardening Effect discovery completeness check found unhardened singleton value (Context.empty().mapUnsafe mutators not neutered)",
+    });
   }
 
   checkProtoObject("Effectable.Class.prototype", Effectable.Class.prototype);
@@ -2878,13 +3219,16 @@ export const findUnhardenedReachableEffectPrototypes = () => {
 
 export const inspectEffectFreezeStatus = (extraTargets = []) => {
   const frozenStatus = {};
+  const emptyContextMap = Context.empty().mapUnsafe;
   for (const { label, target, kind } of collectEffectHardeningTargets()) {
     frozenStatus[label] =
-      kind === "tamed-proto"
-        ? isEffectPrototypeTamedAndFrozen(label, target)
-        : kind === "context-ref"
-          ? isContextReferenceHardened(target)
-          : Object.isFrozen(target);
+      target === emptyContextMap
+        ? isEmptyContextMapNeutered()
+        : kind === "tamed-proto"
+          ? isEffectPrototypeTamedAndFrozen(label, target)
+          : kind === "context-ref"
+            ? isContextReferenceHardened(target)
+            : Object.isFrozen(target);
   }
   if (Array.isArray(extraTargets)) {
     for (const entry of extraTargets) {
