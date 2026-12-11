@@ -35,7 +35,9 @@ export const runBootstrapHarden = (deps = {}) => {
     const err = typeof first?.error === "string" ? first.error : "freeze failed";
     const message =
       label === "process.codegenFlag" || err.startsWith("Post-hardening ")
-        ? `ironcage: runtime hardening check failed (${label}: ${err})\n`
+        ? err.includes(`(${label})`)
+          ? `ironcage: runtime hardening check failed (${err})\n`
+          : `ironcage: runtime hardening check failed (${label}: ${err})\n`
         : `ironcage: failed to harden runtime intrinsics (${label}: ${err})\n`;
     proc.stderr.write(message);
     proc.exit(1);

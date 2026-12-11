@@ -40,22 +40,41 @@ let containmentDepth = 0;
 let restoreRootDefaults = null;
 let cliHookInstalled = false;
 let activeCliOverrides = null;
+const cliHookGetterByRef = new WeakMap();
+
+const CLI_CONTAINMENT_REFS = [
+  ["loggers", Logger.CurrentLoggers],
+  ["console", Console.Console],
+  ["config", ConfigProvider.ConfigProvider],
+];
+
+const CLI_HOOK_ORDERING_ERROR =
+  "ironcage: CLI containment hook must be installed before hardenRuntime()";
+
+export const isRegisteredCliContainmentGetter = (ref, key, getter) =>
+  ref !== null &&
+  ref !== undefined &&
+  (typeof ref === "object" || typeof ref === "function") &&
+  key === DEFAULT_VALUE_CACHE_KEY &&
+  cliHookGetterByRef.get(ref) === getter;
 
 export const installCliRootContainmentHook = () => {
   if (cliHookInstalled) {
     return;
   }
-  const refs = [
-    ["loggers", Logger.CurrentLoggers],
-    ["console", Console.Console],
-    ["config", ConfigProvider.ConfigProvider],
-  ];
-  for (const [, ref] of refs) {
-    if (Object.isFrozen(ref)) {
-      return;
+  for (const [, ref] of CLI_CONTAINMENT_REFS) {
+    const defaultValueDesc = Object.getOwnPropertyDescriptor(ref, "defaultValue");
+    const cacheDesc = Object.getOwnPropertyDescriptor(ref, DEFAULT_VALUE_CACHE_KEY);
+    if (
+      Object.isFrozen(ref) ||
+      !Object.isExtensible(ref) ||
+      (defaultValueDesc !== undefined && defaultValueDesc.configurable === false) ||
+      (cacheDesc !== undefined && cacheDesc.configurable === false)
+    ) {
+      throw new Error(CLI_HOOK_ORDERING_ERROR);
     }
   }
-  for (const [slot, ref] of refs) {
+  for (const [slot, ref] of CLI_CONTAINMENT_REFS) {
     const origDefaultValueFn = ref.defaultValue;
     const origCachedValue = Context.get(Context.empty(), ref);
     Object.defineProperty(ref, "defaultValue", {
@@ -66,10 +85,12 @@ export const installCliRootContainmentHook = () => {
       enumerable: true,
       configurable: false,
     });
+    const cacheGetter = Object.freeze(() =>
+      activeCliOverrides !== null ? activeCliOverrides[slot] : origCachedValue,
+    );
+    cliHookGetterByRef.set(ref, cacheGetter);
     Object.defineProperty(ref, DEFAULT_VALUE_CACHE_KEY, {
-      get: Object.freeze(() =>
-        activeCliOverrides !== null ? activeCliOverrides[slot] : origCachedValue,
-      ),
+      get: cacheGetter,
       set: undefined,
       enumerable: true,
       configurable: false,
@@ -103,8 +124,24 @@ const saveAndOverrideRef = (ref, val, cacheKey = DEFAULT_VALUE_CACHE_KEY) => {
   };
 };
 
-const withContainedRootDefaults = (effect, deps = {}) =>
-  Effect.gen(function* () {
+const withContainedRootDefaults = (effect, deps = {}) => {
+  const useCliHook =
+    cliHookInstalled && deps.cacheKey === undefined && deps.cacheKeys === undefined;
+  if (!useCliHook && deps.cacheKey === undefined && deps.cacheKeys === undefined) {
+    for (const [, ref] of CLI_CONTAINMENT_REFS) {
+      const defaultValueDesc = Object.getOwnPropertyDescriptor(ref, "defaultValue");
+      if (
+        Object.isFrozen(ref) ||
+        (defaultValueDesc !== undefined &&
+          ("value" in defaultValueDesc
+            ? defaultValueDesc.writable === false
+            : defaultValueDesc.set === undefined))
+      ) {
+        throw new Error(CLI_HOOK_ORDERING_ERROR);
+      }
+    }
+  }
+  return Effect.gen(function* () {
     const loggers = yield* Logger.CurrentLoggers;
     const con = yield* Console.Console;
     const cfg = yield* ConfigProvider.ConfigProvider;
@@ -118,8 +155,6 @@ const withContainedRootDefaults = (effect, deps = {}) =>
     const configCacheKey =
       cacheKeys.config !== undefined ? cacheKeys.config : defaultCacheKey;
     const proc = deps.proc ?? process;
-    const useCliHook =
-      cliHookInstalled && deps.cacheKey === undefined && deps.cacheKeys === undefined;
     return yield* Effect.acquireUseRelease(
       Effect.sync(() => {
         if (containmentDepth === 0) {
@@ -176,6 +211,7 @@ const withContainedRootDefaults = (effect, deps = {}) =>
         }),
     );
   }).pipe(Effect.provide(CLI_CONTAINMENT_LAYER));
+};
 
 export const runContainedPromise = (effect, deps) =>
   Effect.runPromise(withContainedRootDefaults(effect, deps));

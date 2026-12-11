@@ -18,6 +18,22 @@ export interface ContainedRuntimeDeps {
 export const silentConsole: Console.Console;
 export const CLI_CONTAINMENT_LAYER: Layer.Layer<never>;
 
+/**
+ * Install the CLI root-default containment hook on `Logger.CurrentLoggers`, `Console.Console`,
+ * and `ConfigProvider.ConfigProvider`. Must be called before `hardenRuntime()`; throws an
+ * `Error` if any of those references is already frozen, non-extensible, or has a
+ * non-configurable `defaultValue` / `"~effect/Context/defaultValue"` descriptor. Idempotent
+ * once installed.
+ */
+export function installCliRootContainmentHook(): void;
+
+/** @internal */
+export function isRegisteredCliContainmentGetter(
+  ref: unknown,
+  key: string,
+  getter: unknown,
+): boolean;
+
 export function runContainedPromise<A, E>(
   effect: Effect.Effect<A, E, never>,
   deps?: ContainedRuntimeDeps,

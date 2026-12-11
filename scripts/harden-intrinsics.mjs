@@ -1,7 +1,11 @@
 import * as EffectPkg from "effect";
 import { z } from "zod";
 import { isEvalBlockedByBehavior } from "./bootstrap-codegen.mjs";
-import { runContainedFork, runContainedSync } from "./cli-runtime.mjs";
+import {
+  isRegisteredCliContainmentGetter,
+  runContainedFork,
+  runContainedSync,
+} from "./cli-runtime.mjs";
 
 const {
   Arbitrary,
@@ -545,9 +549,19 @@ const validateUnlockedGlobals = (unlockedGlobals) => {
         `ironcage/harden: unlockedGlobals entry '${entry}' is not an own property on globalThis`,
       );
     }
+    const desc = Object.getOwnPropertyDescriptor(globalThis, entry);
+    if (
+      desc !== undefined &&
+      desc.configurable === false &&
+      ("value" in desc ? desc.writable === false : desc.set === undefined)
+    ) {
+      throw new TypeError(
+        `ironcage/harden: global '${entry}' is already non-writable and non-configurable on globalThis and cannot be left unlocked`,
+      );
+    }
     let currentValue;
     try {
-      currentValue = globalThis[entry];
+      currentValue = desc !== undefined && "value" in desc ? desc.value : globalThis[entry];
     } catch {
       currentValue = undefined;
     }
@@ -842,6 +856,9 @@ const collectHiddenIntrinsics = (unlockedSet = new Set()) => {
   return hidden;
 };
 
+const EAGER_KNOWN_GLOBAL_ACCESSORS = new Set(["Buffer", "crypto", "performance", "navigator"]);
+const EFFECT_CURRENT_FIBER_GLOBAL_KEY = "~effect/Fiber/currentFiber";
+
 const formatGlobalBindingLabel = (key) =>
   typeof key === "symbol" ? `globalThis.[${String(key)}]` : `globalThis.${key}`;
 
@@ -850,7 +867,9 @@ const lockGlobalThisBindings = (frozen, failed, unlockedSet = new Set()) => {
   for (const key of Reflect.ownKeys(globalThis)) {
     if (
       typeof key === "string" &&
-      (UNLOCKED_GLOBAL_BINDING_ALLOWLIST.includes(key) || unlockedSet.has(key))
+      (UNLOCKED_GLOBAL_BINDING_ALLOWLIST.includes(key) ||
+        unlockedSet.has(key) ||
+        key === EFFECT_CURRENT_FIBER_GLOBAL_KEY)
     ) {
       continue;
     }
@@ -859,9 +878,51 @@ const lockGlobalThisBindings = (frozen, failed, unlockedSet = new Set()) => {
     if (desc === undefined) {
       continue;
     }
+    const isDataOrEagerKnown =
+      "value" in desc || (typeof key === "string" && EAGER_KNOWN_GLOBAL_ACCESSORS.has(key));
+    if (!isDataOrEagerKnown) {
+      if ("get" in desc && desc.set === undefined && desc.configurable === false) {
+        if (!alreadyRecorded.has(label)) {
+          frozen.push(label);
+          alreadyRecorded.add(label);
+        }
+        continue;
+      }
+      try {
+        Object.defineProperty(globalThis, key, {
+          get: desc.get,
+          set: undefined,
+          enumerable: desc.enumerable ?? false,
+          configurable: false,
+        });
+        const after = Object.getOwnPropertyDescriptor(globalThis, key);
+        if (
+          after !== undefined &&
+          "get" in after &&
+          after.set === undefined &&
+          after.configurable === false
+        ) {
+          if (!alreadyRecorded.has(label)) {
+            frozen.push(label);
+            alreadyRecorded.add(label);
+          }
+        } else {
+          failed.push({
+            label,
+            error: "Failed to lock globalThis accessor descriptor as non-configurable read-only",
+          });
+        }
+      } catch (error) {
+        failed.push({
+          label,
+          error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+        });
+      }
+      continue;
+    }
     let value;
     try {
-      value = globalThis[key];
+      value = "value" in desc ? desc.value : globalThis[key];
     } catch (error) {
       failed.push({
         label,
@@ -1299,7 +1360,9 @@ export const inspectIntrinsicFreezeStatus = (options = {}) => {
   for (const key of Reflect.ownKeys(globalThis)) {
     if (
       typeof key === "string" &&
-      (UNLOCKED_GLOBAL_BINDING_ALLOWLIST.includes(key) || unlockedSet.has(key))
+      (UNLOCKED_GLOBAL_BINDING_ALLOWLIST.includes(key) ||
+        unlockedSet.has(key) ||
+        key === EFFECT_CURRENT_FIBER_GLOBAL_KEY)
     ) {
       continue;
     }
@@ -1308,9 +1371,22 @@ export const inspectIntrinsicFreezeStatus = (options = {}) => {
     if (desc === undefined) {
       continue;
     }
+    const isDataOrEagerKnown =
+      "value" in desc || (typeof key === "string" && EAGER_KNOWN_GLOBAL_ACCESSORS.has(key));
+    if (!isDataOrEagerKnown) {
+      const locked = "get" in desc && desc.set === undefined && desc.configurable === false;
+      frozenStatus[label] = locked;
+      if (typeof key === "string") {
+        inspectedGlobalNames.add(key);
+      }
+      if (!locked) {
+        globalBindingsLocked = false;
+      }
+      continue;
+    }
     let value;
     try {
-      value = globalThis[key];
+      value = "value" in desc ? desc.value : globalThis[key];
     } catch {
       frozenStatus[label] = false;
       globalBindingsLocked = false;
@@ -1880,48 +1956,99 @@ const hardenContextReference = (label, ref, frozen, failed) => {
   if (!Context.isReference(ref)) {
     failed.push({
       label,
-      error: "Target is not an Effect Context.Reference",
+      error: "Post-hardening Context.Reference verification failed: Target is not an Effect Context.Reference",
     });
     return;
   }
+  const initialFailedCount = failed.length;
   try {
-    if (!Object.hasOwn(ref, "~effect/Context/defaultValue")) {
-      Context.get(Context.empty(), ref);
-    }
-    for (const k of CONTEXT_REF_REQUIRED_KEYS) {
+    const lockStrictDataProp = (k, validate, invalidMessage) => {
       const desc = Object.getOwnPropertyDescriptor(ref, k);
       if (desc === undefined) {
         failed.push({
           label: `${label}.${k}`,
-          error: `Missing required Context.Reference property '${k}'`,
+          error: `Post-hardening Context.Reference verification failed: Missing required Context.Reference property '${k}'`,
         });
-        continue;
+        return null;
       }
-      if ("value" in desc) {
-        if (desc.writable !== false || desc.configurable !== false) {
-          Object.defineProperty(ref, k, {
-            value: desc.value,
-            writable: false,
-            enumerable: desc.enumerable,
-            configurable: false,
-          });
-        }
-      } else if (typeof desc.get === "function" && desc.set === undefined) {
-        if (desc.configurable !== false) {
-          Object.defineProperty(ref, k, {
-            get: desc.get,
-            set: undefined,
-            enumerable: desc.enumerable,
-            configurable: false,
-          });
-        }
-      } else {
+      if (!("value" in desc) || !validate(desc.value)) {
         failed.push({
           label: `${label}.${k}`,
-          error: `Unexpected writable accessor descriptor on Context.Reference property '${k}'`,
+          error: `Post-hardening Context.Reference verification failed: ${invalidMessage}`,
+        });
+        return null;
+      }
+      if (desc.writable !== false || desc.configurable !== false) {
+        Object.defineProperty(ref, k, {
+          value: desc.value,
+          writable: false,
+          enumerable: desc.enumerable,
+          configurable: false,
         });
       }
+      return desc.value;
+    };
+
+    lockStrictDataProp(
+      "key",
+      (v) => typeof v === "string" && v.length > 0,
+      "Context.Reference property 'key' must be a non-empty string data descriptor",
+    );
+    lockStrictDataProp(
+      "~effect/Context/Reference",
+      (v) => v === "~effect/Context/Reference",
+      "Context.Reference property '~effect/Context/Reference' must be a data descriptor equal to '~effect/Context/Reference'",
+    );
+    const defaultValueFn = lockStrictDataProp(
+      "defaultValue",
+      (v) => typeof v === "function",
+      "Context.Reference property 'defaultValue' must be a function data descriptor",
+    );
+    if (typeof defaultValueFn === "function") {
+      Object.freeze(defaultValueFn);
     }
+
+    if (failed.length > initialFailedCount) {
+      return;
+    }
+
+    if (!Object.hasOwn(ref, "~effect/Context/defaultValue")) {
+      Context.get(Context.empty(), ref);
+    }
+
+    const cacheKey = "~effect/Context/defaultValue";
+    const cacheDesc = Object.getOwnPropertyDescriptor(ref, cacheKey);
+    if (cacheDesc === undefined) {
+      failed.push({
+        label: `${label}.${cacheKey}`,
+        error: `Post-hardening Context.Reference verification failed: Missing required Context.Reference property '${cacheKey}'`,
+      });
+      return;
+    }
+    if ("value" in cacheDesc) {
+      if (cacheDesc.writable !== false || cacheDesc.configurable !== false) {
+        Object.defineProperty(ref, cacheKey, {
+          value: cacheDesc.value,
+          writable: false,
+          enumerable: cacheDesc.enumerable,
+          configurable: false,
+        });
+      }
+    } else if (
+      typeof cacheDesc.get === "function" &&
+      cacheDesc.set === undefined &&
+      cacheDesc.configurable === false &&
+      isRegisteredCliContainmentGetter(ref, cacheKey, cacheDesc.get)
+    ) {
+      // Authenticated non-configurable CLI containment getter installed before hardenRuntime()
+    } else {
+      failed.push({
+        label: `${label}.${cacheKey}`,
+        error: `Post-hardening Context.Reference verification failed: Unauthenticated or writable accessor descriptor on Context.Reference property '${cacheKey}'`,
+      });
+      return;
+    }
+
     Object.freeze(ref);
     frozen.push(label);
   } catch (error) {
@@ -1948,10 +2075,32 @@ const isContextReferenceHardened = (ref) => {
     if (desc === undefined || desc.configurable !== false) {
       return false;
     }
-    const lockedData = "value" in desc && desc.writable === false;
-    const lockedGetter = typeof desc.get === "function" && desc.set === undefined;
-    if (!lockedData && !lockedGetter) {
-      return false;
+    if (k === "key") {
+      if (!("value" in desc) || desc.writable !== false || typeof desc.value !== "string" || desc.value.length === 0) {
+        return false;
+      }
+    } else if (k === "~effect/Context/Reference") {
+      if (!("value" in desc) || desc.writable !== false || desc.value !== "~effect/Context/Reference") {
+        return false;
+      }
+    } else if (k === "defaultValue") {
+      if (
+        !("value" in desc) ||
+        desc.writable !== false ||
+        typeof desc.value !== "function" ||
+        !Object.isFrozen(desc.value)
+      ) {
+        return false;
+      }
+    } else {
+      const lockedData = "value" in desc && desc.writable === false;
+      const registeredCliGetter =
+        typeof desc.get === "function" &&
+        desc.set === undefined &&
+        isRegisteredCliContainmentGetter(ref, k, desc.get);
+      if (!lockedData && !registeredCliGetter) {
+        return false;
+      }
     }
   }
   return true;
@@ -2665,6 +2814,33 @@ export const hardenEffectPrimitives = () => {
       freezeIfPresent(label, target, frozen, failed);
     }
   }
+  const currentFiberLabel = `globalThis["${EFFECT_CURRENT_FIBER_GLOBAL_KEY}"]`;
+  try {
+    const fiberSlotDesc = Object.getOwnPropertyDescriptor(
+      globalThis,
+      EFFECT_CURRENT_FIBER_GLOBAL_KEY,
+    );
+    if (
+      fiberSlotDesc === undefined ||
+      !("value" in fiberSlotDesc) ||
+      fiberSlotDesc.writable !== true ||
+      fiberSlotDesc.enumerable !== false ||
+      fiberSlotDesc.configurable !== false
+    ) {
+      Object.defineProperty(globalThis, EFFECT_CURRENT_FIBER_GLOBAL_KEY, {
+        value: globalThis[EFFECT_CURRENT_FIBER_GLOBAL_KEY],
+        writable: true,
+        enumerable: false,
+        configurable: false,
+      });
+    }
+    frozen.push(currentFiberLabel);
+  } catch (error) {
+    failed.push({
+      label: currentFiberLabel,
+      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    });
+  }
   return { frozen, failed };
 };
 
@@ -3230,6 +3406,16 @@ export const inspectEffectFreezeStatus = (extraTargets = []) => {
             ? isContextReferenceHardened(target)
             : Object.isFrozen(target);
   }
+  const fiberSlotDesc = Object.getOwnPropertyDescriptor(
+    globalThis,
+    EFFECT_CURRENT_FIBER_GLOBAL_KEY,
+  );
+  frozenStatus[`globalThis["${EFFECT_CURRENT_FIBER_GLOBAL_KEY}"]`] =
+    fiberSlotDesc !== undefined &&
+    "value" in fiberSlotDesc &&
+    fiberSlotDesc.writable === true &&
+    fiberSlotDesc.enumerable === false &&
+    fiberSlotDesc.configurable === false;
   if (Array.isArray(extraTargets)) {
     for (const entry of extraTargets) {
       if (Array.isArray(entry) && entry.length >= 2) {

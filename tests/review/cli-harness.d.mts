@@ -234,6 +234,28 @@ export function probeEffectSingletonValuesHardened(): {
 
 export function probeHashMapNodePrototypesHardened(): CliResult;
 
+export function probeContextRefStrictDescriptorsAndCliAuth(): {
+  readonly keyGetter: CliResult;
+  readonly defaultValueGetter: CliResult;
+  readonly unauthenticatedCacheGetter: CliResult;
+  readonly cliHookPath: CliResult;
+};
+
+export function probeRuntimeUnlockedGlobalsAliasesAndReadonlyGlobals(): {
+  readonly myHeaders: CliResult;
+  readonly myPerf: CliResult;
+  readonly readonlyGlobals: Readonly<Record<string, CliResult>>;
+};
+
+export function probeCliHookOrderingEnforced(): {
+  readonly misorderedHook: CliResult;
+  readonly misorderedPromise: CliResult;
+  readonly misorderedPromiseExit: CliResult;
+  readonly shippedOrder: CliResult;
+};
+
+export function probeHardenRuntimeUnderThrowDeprecation(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

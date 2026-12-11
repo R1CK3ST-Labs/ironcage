@@ -1694,9 +1694,19 @@ export const probeAllGlobalThisBindingsLockedAndRedactPrimordials = () => {
     "for (const name of Object.getOwnPropertyNames(globalThis)) {",
     "  if (UNLOCKED_GLOBAL_BINDING_ALLOWLIST.includes(name)) continue;",
     "  const desc = Object.getOwnPropertyDescriptor(globalThis, name);",
-    "  const val = globalThis[name];",
+    "  if (desc === undefined) {",
+    "    unlockedOwnNames.push(name);",
+    "    continue;",
+    "  }",
+    '  if (!("value" in desc)) {',
+    '    if (!("get" in desc && desc.set === undefined && desc.configurable === false)) {',
+    "      unlockedOwnNames.push(name);",
+    "    }",
+    "    continue;",
+    "  }",
+    "  const val = desc.value;",
     '  if (val === null || val === undefined || (typeof val !== "function" && typeof val !== "object")) continue;',
-    '  if (desc === undefined || !("value" in desc) || desc.writable !== false || desc.configurable !== false) {',
+    "  if (desc.writable !== false || desc.configurable !== false) {",
     "    unlockedOwnNames.push(name);",
     "  }",
     "}",
@@ -3319,7 +3329,10 @@ export const probeStructuralEffectHardeningAndDiscovery = () => {
       "for (const { target, kind } of hardenMod.collectEffectHardeningTargets()) {",
       "  if (target === omittedTarget) continue;",
       '  if (kind === "tamed-proto") tameProto(target);',
-      '  if (kind === "context-ref" && !Object.hasOwn(target, "~effect/Context/defaultValue")) Context.get(Context.empty(), target);',
+      '  if (kind === "context-ref") {',
+      '    if (!Object.hasOwn(target, "~effect/Context/defaultValue")) Context.get(Context.empty(), target);',
+      '    if (typeof target.defaultValue === "function") Object.freeze(target.defaultValue);',
+      "  }",
       "  Object.freeze(target);",
       "}",
       'const hasFn = typeof hardenMod.findUnhardenedReachableEffectPrototypes === "function";',
@@ -3408,6 +3421,8 @@ export const probeUniqueInventoryLabels = () => {
     "    effectTargetCount: effectTargets.length,",
     "    effectUniqueLabelCount: uniqueEffectLabels.size,",
     "    effectStatusKeyCount: Object.keys(effectStatus).length,",
+    "    effectTargetsAllInStatus: effectTargets.every((t) => Object.hasOwn(effectStatus, t.label)),",
+    '    hasCurrentFiberSlotStatus: Object.hasOwn(effectStatus, \'globalThis["~effect/Fiber/currentFiber"]\'),',
     "    allEffectStatusTrue: Object.values(effectStatus).every((v) => v === true),",
     "    zodTargetCount: zodTargets.length,",
     "    zodUniqueLabelCount: uniqueZodLabels.size,",
@@ -3925,7 +3940,23 @@ export const probeBootstrapHardenPostHardeningCopy = () => {
     "    exit: (code) => { exitCode = code; },",
     "  },",
     "});",
-    'console.log(JSON.stringify({ exitCode, stderr: stderrChunks.join("") }));',
+    "const nonDupStderrChunks = [];",
+    "let nonDupExitCode = null;",
+    "runBootstrapHarden({",
+    "  hardenFn: () => ({",
+    "    frozen: [],",
+    "    skipped: [],",
+    "    failed: [{",
+    '      label: "Effect.spanAnnotations.key",',
+    '      error: "Post-hardening Context.Reference verification failed: invalid key",',
+    "    }],",
+    "  }),",
+    "  proc: {",
+    "    stderr: { write: (chunk) => nonDupStderrChunks.push(String(chunk)) },",
+    "    exit: (code) => { nonDupExitCode = code; },",
+    "  },",
+    "});",
+    'console.log(JSON.stringify({ exitCode, stderr: stderrChunks.join(""), nonDupExitCode, nonDupStderr: nonDupStderrChunks.join("") }));',
   ].join("\n");
   const res = spawnSync(
     process.execPath,
@@ -4593,6 +4624,342 @@ export const probeHashMapNodePrototypesHardened = () => {
   const res = spawnSync(
     process.execPath,
     [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};
+
+export const probeContextRefStrictDescriptorsAndCliAuth = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const cliRuntimeUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "cli-runtime.mjs"),
+  ).href;
+  const runSub = (code) => {
+    const res = spawnSync(
+      process.execPath,
+      [CODEGEN_FLAG, "--input-type=module", "-e", code],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  };
+
+  const makeTamperScript = (tamperLines) =>
+    [
+      'import { Effect } from "effect";',
+      `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+      ...tamperLines,
+      "let threw = false;",
+      "let errorName = null;",
+      "let message = null;",
+      "try {",
+      "  hardenRuntime();",
+      "} catch (e) {",
+      "  threw = true;",
+      '  errorName = e instanceof Error ? e.name : typeof e;',
+      '  message = e instanceof Error ? e.message : String(e);',
+      "}",
+      "console.log(JSON.stringify({ threw, errorName, message }));",
+    ].join("\n");
+
+  const keyGetterScript = makeTamperScript([
+    'Object.defineProperty(Effect.spanAnnotations, "key", {',
+    '  get() { return "ironcage/Clock"; },',
+    "  set: undefined,",
+    "  enumerable: true,",
+    "  configurable: true,",
+    "});",
+  ]);
+
+  const defaultValueGetterScript = makeTamperScript([
+    'Object.defineProperty(Effect.spanAnnotations, "defaultValue", {',
+    "  get() { return () => ({}); },",
+    "  set: undefined,",
+    "  enumerable: true,",
+    "  configurable: true,",
+    "});",
+  ]);
+
+  const unauthenticatedCacheGetterScript = makeTamperScript([
+    'Object.defineProperty(Effect.spanAnnotations, "~effect/Context/defaultValue", {',
+    "  get() { return {}; },",
+    "  set: undefined,",
+    "  enumerable: true,",
+    "  configurable: false,",
+    "});",
+  ]);
+
+  const cliHookPathScript = [
+    'import { ConfigProvider, Console, Effect, Logger } from "effect";',
+    `import { installCliRootContainmentHook, isRegisteredCliContainmentGetter } from ${JSON.stringify(cliRuntimeUrl)};`,
+    `import { hardenRuntime, inspectEffectFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    "installCliRootContainmentHook();",
+    "const report = hardenRuntime();",
+    "const status = inspectEffectFreezeStatus();",
+    "const cliRefs = [",
+    '  ["Logger.CurrentLoggers", Logger.CurrentLoggers],',
+    '  ["Console.Console", Console.Console],',
+    '  ["ConfigProvider.ConfigProvider", ConfigProvider.ConfigProvider],',
+    "];",
+    "const authChecks = {};",
+    "for (const [name, ref] of cliRefs) {",
+    '  const desc = Object.getOwnPropertyDescriptor(ref, "~effect/Context/defaultValue");',
+    "  authChecks[name] = {",
+    '    registered: isRegisteredCliContainmentGetter(ref, "~effect/Context/defaultValue", desc?.get),',
+    '    wrongKey: isRegisteredCliContainmentGetter(ref, "key", desc?.get),',
+    '    forgedGetter: isRegisteredCliContainmentGetter(ref, "~effect/Context/defaultValue", () => null),',
+    "    defaultValueFrozen: Object.isFrozen(ref.defaultValue),",
+    "    statusTrue: status[name] === true,",
+    "  };",
+    "}",
+    "const nonCliAuth = isRegisteredCliContainmentGetter(",
+    "  Effect.spanAnnotations,",
+    '  "~effect/Context/defaultValue",',
+    "  () => null,",
+    ");",
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedCount: report.failed.length,",
+    "    allStatusTrue: Object.values(status).every((v) => v === true),",
+    "    spanDefaultValueFrozen: Object.isFrozen(Effect.spanAnnotations.defaultValue),",
+    "    authChecks,",
+    "    nonCliAuth,",
+    "  }),",
+    ");",
+  ].join("\n");
+
+  return {
+    keyGetter: runSub(keyGetterScript),
+    defaultValueGetter: runSub(defaultValueGetterScript),
+    unauthenticatedCacheGetter: runSub(unauthenticatedCacheGetterScript),
+    cliHookPath: runSub(cliHookPathScript),
+  };
+};
+
+export const probeRuntimeUnlockedGlobalsAliasesAndReadonlyGlobals = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const runSub = (code) => {
+    const res = spawnSync(
+      process.execPath,
+      [CODEGEN_FLAG, "--input-type=module", "-e", code],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  };
+
+  const makeAliasScript = (aliasName, sourceExpr) =>
+    [
+      `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+      `globalThis[${JSON.stringify(aliasName)}] = ${sourceExpr};`,
+      "let threw = false;",
+      "let errorName = null;",
+      "let message = null;",
+      "try {",
+      `  hardenRuntime({ unlockedGlobals: [${JSON.stringify(aliasName)}] });`,
+      "} catch (e) {",
+      "  threw = true;",
+      '  errorName = e instanceof Error ? e.name : typeof e;',
+      '  message = e instanceof Error ? e.message : String(e);',
+      "}",
+      "console.log(JSON.stringify({ threw, errorName, message, objectProtoExtensible: Object.isExtensible(Object.prototype) }));",
+    ].join("\n");
+
+  const makeReadonlyScript = (globalName) =>
+    [
+      `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+      "let threw = false;",
+      "let errorName = null;",
+      "let message = null;",
+      "try {",
+      `  hardenRuntime({ unlockedGlobals: [${JSON.stringify(globalName)}] });`,
+      "} catch (e) {",
+      "  threw = true;",
+      '  errorName = e instanceof Error ? e.name : typeof e;',
+      '  message = e instanceof Error ? e.message : String(e);',
+      "}",
+      "console.log(JSON.stringify({ threw, errorName, message, objectProtoExtensible: Object.isExtensible(Object.prototype) }));",
+    ].join("\n");
+
+  return {
+    myHeaders: runSub(makeAliasScript("MyHeaders", "Headers")),
+    myPerf: runSub(makeAliasScript("myPerf", "performance")),
+    readonlyGlobals: {
+      undefined: runSub(makeReadonlyScript("undefined")),
+      NaN: runSub(makeReadonlyScript("NaN")),
+      Infinity: runSub(makeReadonlyScript("Infinity")),
+    },
+  };
+};
+
+export const probeCliHookOrderingEnforced = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const cliRuntimeUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "cli-runtime.mjs"),
+  ).href;
+  const runSub = (code) => {
+    const res = spawnSync(
+      process.execPath,
+      [CODEGEN_FLAG, "--input-type=module", "-e", code],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  };
+
+  const misorderedHookScript = [
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    `import { installCliRootContainmentHook } from ${JSON.stringify(cliRuntimeUrl)};`,
+    "hardenRuntime();",
+    "let threw = false;",
+    "let errorName = null;",
+    "let message = null;",
+    "try {",
+    "  installCliRootContainmentHook();",
+    "} catch (e) {",
+    "  threw = true;",
+    '  errorName = e instanceof Error ? e.name : typeof e;',
+    '  message = e instanceof Error ? e.message : String(e);',
+    "}",
+    "console.log(JSON.stringify({ threw, errorName, message }));",
+  ].join("\n");
+
+  const misorderedPromiseScript = [
+    'import { Effect } from "effect";',
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    `import { runContainedPromise } from ${JSON.stringify(cliRuntimeUrl)};`,
+    "hardenRuntime();",
+    "let threw = false;",
+    "let errorName = null;",
+    "let message = null;",
+    "try {",
+    "  await runContainedPromise(Effect.void);",
+    "} catch (e) {",
+    "  threw = true;",
+    '  errorName = e instanceof Error ? e.name : typeof e;',
+    '  message = e instanceof Error ? e.message : String(e);',
+    "}",
+    "console.log(JSON.stringify({ threw, errorName, message }));",
+  ].join("\n");
+
+  const misorderedPromiseExitScript = [
+    'import { Effect } from "effect";',
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    `import { runContainedPromiseExit } from ${JSON.stringify(cliRuntimeUrl)};`,
+    "hardenRuntime();",
+    "let threw = false;",
+    "let errorName = null;",
+    "let message = null;",
+    "try {",
+    "  await runContainedPromiseExit(Effect.void);",
+    "} catch (e) {",
+    "  threw = true;",
+    '  errorName = e instanceof Error ? e.name : typeof e;',
+    '  message = e instanceof Error ? e.message : String(e);',
+    "}",
+    "console.log(JSON.stringify({ threw, errorName, message }));",
+  ].join("\n");
+
+  const shippedOrderScript = [
+    'import { Effect, Exit } from "effect";',
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    `import { installCliRootContainmentHook, runContainedPromise, runContainedPromiseExit } from ${JSON.stringify(cliRuntimeUrl)};`,
+    "installCliRootContainmentHook();",
+    "const report = hardenRuntime();",
+    "installCliRootContainmentHook();",
+    "const promiseVal = await runContainedPromise(Effect.succeed(7));",
+    "const exitVal = await runContainedPromiseExit(Effect.succeed(9));",
+    "console.log(JSON.stringify({ failedCount: report.failed.length, promiseVal, exitOk: Exit.isSuccess(exitVal) && exitVal.value === 9 }));",
+  ].join("\n");
+
+  return {
+    misorderedHook: runSub(misorderedHookScript),
+    misorderedPromise: runSub(misorderedPromiseScript),
+    misorderedPromiseExit: runSub(misorderedPromiseExitScript),
+    shippedOrder: runSub(shippedOrderScript),
+  };
+};
+
+export const probeHardenRuntimeUnderThrowDeprecation = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const script = [
+    'import { Effect } from "effect";',
+    `import { hardenRuntime, inspectEffectFreezeStatus, inspectIntrinsicFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    "const report = hardenRuntime({ requireCodegenFlag: false });",
+    "const effectStatus = inspectEffectFreezeStatus();",
+    "const intrinsicStatus = inspectIntrinsicFreezeStatus();",
+    'const fiberKey = "~effect/Fiber/currentFiber";',
+    "const desc = Object.getOwnPropertyDescriptor(globalThis, fiberKey);",
+    "let redefineThrew = false;",
+    "let redefineErrorName = null;",
+    "try {",
+    "  Object.defineProperty(globalThis, fiberKey, { get() { return null; }, configurable: true });",
+    "} catch (e) {",
+    "  redefineThrew = true;",
+    '  redefineErrorName = e instanceof Error ? e.name : typeof e;',
+    "}",
+    "const fiberId = Effect.runSync(Effect.fiber).id;",
+    "console.log(",
+    "  JSON.stringify({",
+    "    failedCount: report.failed.length,",
+    "    globalBindingsLocked: intrinsicStatus.globalBindingsLocked,",
+    '    currentFiberStatus: effectStatus[\'globalThis["~effect/Fiber/currentFiber"]\'] === true,',
+    "    currentFiberDesc: {",
+    '      hasValue: desc !== undefined && "value" in desc,',
+    "      writable: desc?.writable ?? null,",
+    "      enumerable: desc?.enumerable ?? null,",
+    "      configurable: desc?.configurable ?? null,",
+    "    },",
+    "    redefineThrew,",
+    "    redefineErrorName,",
+    "    fiberRan: typeof fiberId === 'number' && fiberId > 0,",
+    "  }),",
+    ");",
+  ].join("\n");
+  const res = spawnSync(
+    process.execPath,
+    ["--input-type=module", "--throw-deprecation", "-e", script],
     {
       cwd: repoRoot,
       env: cleanEnv({}),

@@ -58,7 +58,9 @@ import {
   probeBootstrapHardenFailClosed,
   probeBootstrapHardenPostHardeningCopy,
   probeClassifiedEmailIndependentOfZodRegexes,
+  probeCliHookOrderingEnforced,
   probeConsumerGlobalStaysMutableAfterHardenRuntime,
+  probeContextRefStrictDescriptorsAndCliAuth,
   probeContextReferencesHardenedAndCliHook,
   probeDenylistHeadersRejected,
   probeDerivedDenylistAndUnknownUnlockedGlobals,
@@ -81,6 +83,7 @@ import {
   probeHardenRuntimeExport,
   probeHardenRuntimeExtraTargetFailClosed,
   probeHardenRuntimeSealedRegexesReport,
+  probeHardenRuntimeUnderThrowDeprecation,
   probeHashMapNodePrototypesHardened,
   probeJsonRebindRedactProtected,
   probeLegacyObjectAccessorsRemoved,
@@ -93,6 +96,7 @@ import {
   probePreHardenEffectErrorProtoPoisoning,
   probeRegExpCompileAndZodRegistryHardened,
   probeRegExpLegacyStaticsRemoved,
+  probeRuntimeUnlockedGlobalsAliasesAndReadonlyGlobals,
   probeSrcUsageEffectAndZodConformance,
   probeStructuralEffectHardeningAndDiscovery,
   probeSymbolGlobalThisBindingsLocked,
@@ -3490,6 +3494,8 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
         effectTargetCount: z.number(),
         effectUniqueLabelCount: z.number(),
         effectStatusKeyCount: z.number(),
+        effectTargetsAllInStatus: z.boolean(),
+        hasCurrentFiberSlotStatus: z.boolean(),
         allEffectStatusTrue: z.boolean(),
         zodTargetCount: z.number(),
         zodUniqueLabelCount: z.number(),
@@ -3499,7 +3505,9 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       .parse(JSON.parse(res.hardened.stdout.trim()));
 
     expect(hardened.failedCount).toBe(0);
-    expect(hardened.effectStatusKeyCount).toBe(hardened.effectTargetCount);
+    expect(hardened.effectTargetsAllInStatus).toBe(true);
+    expect(hardened.hasCurrentFiberSlotStatus).toBe(true);
+    expect(hardened.effectStatusKeyCount).toBe(hardened.effectTargetCount + 1);
     expect(hardened.effectUniqueLabelCount).toBe(hardened.effectTargetCount);
     expect(hardened.allEffectStatusTrue).toBe(true);
     expect(hardened.zodUniqueLabelCount).toBe(hardened.zodTargetCount);
@@ -3830,20 +3838,26 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(doctorJson.provider.kind.length).toBeGreaterThan(0);
   }, 60_000);
 
-  it("formats Post-hardening failures in bootstrap-harden.mjs as runtime hardening check failed (I-5)", () => {
+  it("formats Post-hardening failures in bootstrap-harden.mjs as runtime hardening check failed without duplicating label (I-5, I-10)", () => {
     const res = probeBootstrapHardenPostHardeningCopy();
     expect(res.status, res.stderr).toBe(0);
     const parsed = z
       .object({
         exitCode: z.number().nullable(),
         stderr: z.string(),
+        nonDupExitCode: z.number().nullable(),
+        nonDupStderr: z.string(),
       })
       .parse(JSON.parse(res.stdout.trim()));
 
     expect(parsed.stderr).toBe(
-      "ironcage: runtime hardening check failed (Effect.exit.prototype: Post-hardening Effect discovery completeness check found unhardened reachable prototype (Effect.exit.prototype))\n",
+      "ironcage: runtime hardening check failed (Post-hardening Effect discovery completeness check found unhardened reachable prototype (Effect.exit.prototype))\n",
     );
     expect(parsed.exitCode).toBe(1);
+    expect(parsed.nonDupStderr).toBe(
+      "ironcage: runtime hardening check failed (Effect.spanAnnotations.key: Post-hardening Context.Reference verification failed: invalid key)\n",
+    );
+    expect(parsed.nonDupExitCode).toBe(1);
   }, 60_000);
 
   it("hardens generator, empty ES class, and extended EffectPkg module prototypes with canonical ALLOWED_SRC_EFFECT_IMPORTS (R14-3)", () => {
@@ -4228,5 +4242,177 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     for (const mapName of ["leaf", "indexed", "collision", "array"]) {
       expect(parsed.missingLookupsAreNone[mapName], `${mapName} missing lookup is None`).toBe(true);
     }
+  }, 60_000);
+
+  it("enforces strict Context.Reference data descriptors and authenticated CLI containment getters with check-failed copy (R15-2, I-10)", () => {
+    const res = probeContextRefStrictDescriptorsAndCliAuth();
+    const AttemptMsgSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+
+    for (const [caseName, sub, expectedPattern] of [
+      [
+        "keyGetter",
+        res.keyGetter,
+        /^ironcage\/harden check failed \(Effect\.spanAnnotations\.key\): Post-hardening Context\.Reference verification failed:/,
+      ],
+      [
+        "defaultValueGetter",
+        res.defaultValueGetter,
+        /^ironcage\/harden check failed \(Effect\.spanAnnotations\.defaultValue\): Post-hardening Context\.Reference verification failed:/,
+      ],
+      [
+        "unauthenticatedCacheGetter",
+        res.unauthenticatedCacheGetter,
+        /^ironcage\/harden check failed \(Effect\.spanAnnotations\.~effect\/Context\/defaultValue\): Post-hardening Context\.Reference verification failed:/,
+      ],
+    ] as const) {
+      expect(sub.status, `${caseName} stderr: ${sub.stderr}`).toBe(0);
+      const parsed = AttemptMsgSchema.parse(JSON.parse(sub.stdout.trim()));
+      expect(parsed.threw, `${caseName} threw`).toBe(true);
+      expect(parsed.errorName, `${caseName} errorName`).toBe("Error");
+      expect(parsed.message, `${caseName} message`).toMatch(expectedPattern);
+    }
+
+    expect(res.cliHookPath.status, res.cliHookPath.stderr).toBe(0);
+    const cli = z
+      .object({
+        failedCount: z.number(),
+        allStatusTrue: z.boolean(),
+        spanDefaultValueFrozen: z.boolean(),
+        authChecks: z.record(
+          z.string(),
+          z.object({
+            registered: z.boolean(),
+            wrongKey: z.boolean(),
+            forgedGetter: z.boolean(),
+            defaultValueFrozen: z.boolean(),
+            statusTrue: z.boolean(),
+          }),
+        ),
+        nonCliAuth: z.boolean(),
+      })
+      .parse(JSON.parse(res.cliHookPath.stdout.trim()));
+
+    expect(cli.failedCount).toBe(0);
+    expect(cli.allStatusTrue).toBe(true);
+    expect(cli.spanDefaultValueFrozen).toBe(true);
+    expect(cli.nonCliAuth).toBe(false);
+    for (const refName of [
+      "Logger.CurrentLoggers",
+      "Console.Console",
+      "ConfigProvider.ConfigProvider",
+    ]) {
+      expect(cli.authChecks[refName], `${refName} authChecks`).toEqual({
+        registered: true,
+        wrongKey: false,
+        forgedGetter: false,
+        defaultValueFrozen: true,
+        statusTrue: true,
+      });
+    }
+  }, 60_000);
+
+  it("rejects runtime-installed native/WebIDL global aliases and non-writable/non-configurable globals in unlockedGlobals (R15-3, I-2)", () => {
+    const res = probeRuntimeUnlockedGlobalsAliasesAndReadonlyGlobals();
+    const RejectSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+      objectProtoExtensible: z.boolean(),
+    });
+
+    for (const [aliasName, sub] of [
+      ["MyHeaders", res.myHeaders],
+      ["myPerf", res.myPerf],
+    ] as const) {
+      expect(sub.status, `${aliasName} stderr: ${sub.stderr}`).toBe(0);
+      const parsed = RejectSchema.parse(JSON.parse(sub.stdout.trim()));
+      expect(parsed.threw, `${aliasName} rejected`).toBe(true);
+      expect(parsed.errorName, `${aliasName} errorName`).toBe("TypeError");
+      expect(parsed.message, `${aliasName} message`).toContain(aliasName);
+      expect(parsed.objectProtoExtensible, `${aliasName} fail-fast`).toBe(true);
+    }
+
+    for (const globalName of ["undefined", "NaN", "Infinity"]) {
+      const sub = res.readonlyGlobals[globalName];
+      expect(sub?.status, `${globalName} stderr: ${sub?.stderr ?? ""}`).toBe(0);
+      const parsed = RejectSchema.parse(JSON.parse((sub?.stdout ?? "").trim()));
+      expect(parsed.threw, `${globalName} rejected`).toBe(true);
+      expect(parsed.errorName, `${globalName} errorName`).toBe("TypeError");
+      expect(parsed.message, `${globalName} message`).toContain(
+        "is already non-writable and non-configurable on globalThis and cannot be left unlocked",
+      );
+      expect(parsed.objectProtoExtensible, `${globalName} fail-fast`).toBe(true);
+    }
+  }, 60_000);
+
+  it("fails loud when CLI containment hook or contained runners are called after hardenRuntime() without pre-installed hook (R15-6)", () => {
+    const res = probeCliHookOrderingEnforced();
+    const AttemptMsgSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+    const expectedMsg = "ironcage: CLI containment hook must be installed before hardenRuntime()";
+
+    for (const [caseName, sub] of [
+      ["misorderedHook", res.misorderedHook],
+      ["misorderedPromise", res.misorderedPromise],
+      ["misorderedPromiseExit", res.misorderedPromiseExit],
+    ] as const) {
+      expect(sub.status, `${caseName} stderr: ${sub.stderr}`).toBe(0);
+      const parsed = AttemptMsgSchema.parse(JSON.parse(sub.stdout.trim()));
+      expect(parsed.threw, `${caseName} threw`).toBe(true);
+      expect(parsed.errorName, `${caseName} errorName`).toBe("Error");
+      expect(parsed.message, `${caseName} message`).toBe(expectedMsg);
+    }
+
+    expect(res.shippedOrder.status, res.shippedOrder.stderr).toBe(0);
+    const shipped = z
+      .object({
+        failedCount: z.number(),
+        promiseVal: z.number(),
+        exitOk: z.boolean(),
+      })
+      .parse(JSON.parse(res.shippedOrder.stdout.trim()));
+    expect(shipped).toEqual({ failedCount: 0, promiseVal: 7, exitOk: true });
+  }, 60_000);
+
+  it("runs hardenRuntime() under --throw-deprecation with zero stderr and locks globalThis[~effect/Fiber/currentFiber] non-configurable writable (I-1, I-7)", () => {
+    const res = probeHardenRuntimeUnderThrowDeprecation();
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stderr).toBe("");
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        globalBindingsLocked: z.boolean(),
+        currentFiberStatus: z.boolean(),
+        currentFiberDesc: z.object({
+          hasValue: z.boolean(),
+          writable: z.boolean().nullable(),
+          enumerable: z.boolean().nullable(),
+          configurable: z.boolean().nullable(),
+        }),
+        redefineThrew: z.boolean(),
+        redefineErrorName: z.string().nullable(),
+        fiberRan: z.boolean(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    expect(parsed.failedCount).toBe(0);
+    expect(parsed.globalBindingsLocked).toBe(true);
+    expect(parsed.currentFiberStatus).toBe(true);
+    expect(parsed.currentFiberDesc).toEqual({
+      hasValue: true,
+      writable: true,
+      enumerable: false,
+      configurable: false,
+    });
+    expect(parsed.redefineThrew).toBe(true);
+    expect(parsed.redefineErrorName).toBe("TypeError");
+    expect(parsed.fiberRan).toBe(true);
   }, 60_000);
 });
