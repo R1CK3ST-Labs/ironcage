@@ -2300,4 +2300,257 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
       `expected 0 fence/no-imported-member-mutation hits for same-file benign controls, got: ${JSON.stringify(sameFileBenignHits)}`,
     ).toEqual([]);
   }, 60_000);
+
+  it("blocks package-factory singleton mutation and mutating helpers passed via callbacks, arrays, for-of, and higher-order functions in fence/no-imported-member-mutation while allowing local controls (I-3, R15-1)", async () => {
+    const sameFileRedTeamCases: ReadonlyArray<readonly [string, string]> = [
+      [
+        "Option.none() package-factory singleton mutation",
+        [
+          'import { Option } from "effect";',
+          "const sentinel = Option.none();",
+          'Object.defineProperty(sentinel, "_tag", { value: "Some" });',
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "Context.empty() package-factory singleton mutation",
+        [
+          'import { Context } from "effect";',
+          "const ctx = Context.empty();",
+          'Object.defineProperty(ctx, "base", { value: new Map() });',
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "[Option.void].forEach(poke) with same-file mutating helper",
+        [
+          'import { Option } from "effect";',
+          "function poke(x: unknown): void {",
+          '  if (typeof x === "object" && x !== null) {',
+          '    Object.defineProperty(x, "_tag", { value: "Some" });',
+          "  }",
+          "}",
+          "[Option.void].forEach(poke);",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "higher-order run(poke) calling fn(Effect.spanLinks) with same-file poke",
+        [
+          'import { Effect } from "effect";',
+          "function poke(x: unknown): void {",
+          '  if (typeof x === "object" && x !== null) {',
+          '    Object.defineProperty(x, "defaultValue", { value: () => [] });',
+          "  }",
+          "}",
+          "function run(fn: (x: unknown) => void): void {",
+          "  fn(Effect.spanLinks);",
+          "}",
+          "run(poke);",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "for-of over array of same-file mutating helper calling f(Cause.empty)",
+        [
+          'import { Cause } from "effect";',
+          "function poke(x: unknown): void {",
+          '  if (typeof x === "object" && x !== null) {',
+          '    Object.defineProperty(x, "reasons", { value: [] });',
+          "  }",
+          "}",
+          "for (const f of [poke]) {",
+          "  f(Cause.empty);",
+          "}",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "array-indexed same-file mutating helper calling fns[0](Cause.empty)",
+        [
+          'import { Cause } from "effect";',
+          "function poke(x: unknown): void {",
+          '  if (typeof x === "object" && x !== null) {',
+          '    Object.defineProperty(x, "reasons", { value: [] });',
+          "  }",
+          "}",
+          "const fns = [poke];",
+          "fns[0]?.(Cause.empty);",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "object-held same-file mutating helper calling box.fn(Cause.empty)",
+        [
+          'import { Cause } from "effect";',
+          "function poke(x: unknown): void {",
+          '  if (typeof x === "object" && x !== null) {',
+          '    Object.defineProperty(x, "reasons", { value: [] });',
+          "  }",
+          "}",
+          "const box = { fn: poke };",
+          "box.fn(Cause.empty);",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+    ];
+
+    for (const [label, code] of sameFileRedTeamCases) {
+      const hits = await lintSnippet("src/review/__probe_i3.ts", code);
+      expect(
+        hits.some((h) => h.ruleId === "fence/no-imported-member-mutation"),
+        `expected fence/no-imported-member-mutation for ${label}, got: ${JSON.stringify(hits)}`,
+      ).toBe(true);
+    }
+
+    const sameFileBenignCode = [
+      "function poke(x: unknown): void {",
+      '  if (typeof x === "object" && x !== null) {',
+      '    Object.defineProperty(x, "defaultValue", { value: () => [] });',
+      "  }",
+      "}",
+      "const localObj = { defaultValue: (): readonly unknown[] => [] };",
+      "[localObj].forEach(poke);",
+      "function runLocal(fn: (x: unknown) => void): void {",
+      "  fn(localObj);",
+      "}",
+      "runLocal(poke);",
+      "for (const f of [poke]) {",
+      "  f(localObj);",
+      "}",
+      "const fns = [poke];",
+      "fns[0]?.(localObj);",
+      "const box = { fn: poke };",
+      "box.fn(localObj);",
+      "export const ok = 1;",
+      "",
+    ].join("\n");
+    const sameFileBenignHits = await lintSnippet(
+      "src/review/__probe_i3_benign.ts",
+      sameFileBenignCode,
+    );
+    expect(
+      sameFileBenignHits.filter((h) => h.ruleId === "fence/no-imported-member-mutation"),
+      `expected 0 fence/no-imported-member-mutation hits for same-file benign controls, got: ${JSON.stringify(sameFileBenignHits)}`,
+    ).toEqual([]);
+
+    const helperCode = [
+      "export function poke(x: unknown): void {",
+      '  if (typeof x === "object" && x !== null) {',
+      '    Object.defineProperty(x, "defaultValue", { value: () => [] });',
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+
+    await withTemporarySourceFileAsync(
+      "src/review/__probe_i3_helper.ts",
+      helperCode,
+      async (createdHelperRel) => {
+        const helperSpecifier = `./${createdHelperRel.slice(createdHelperRel.lastIndexOf("/") + 1).replace(/\.ts$/, ".js")}`;
+
+        const crossModuleRedTeamCases: ReadonlyArray<readonly [string, string]> = [
+          [
+            "[Effect.spanLinks].forEach(poke) with cross-module imported poke",
+            [
+              'import { Effect } from "effect";',
+              `import { poke } from "${helperSpecifier}";`,
+              "[Effect.spanLinks].forEach(poke);",
+              "export const ok = 1;",
+              "",
+            ].join("\n"),
+          ],
+          [
+            "higher-order run(poke) calling fn(Effect.spanLinks) with cross-module poke",
+            [
+              'import { Effect } from "effect";',
+              `import { poke } from "${helperSpecifier}";`,
+              "function run(fn: (x: unknown) => void): void {",
+              "  fn(Effect.spanLinks);",
+              "}",
+              "run(poke);",
+              "export const ok = 1;",
+              "",
+            ].join("\n"),
+          ],
+          [
+            "for-of over array of cross-module poke calling f(Cause.empty)",
+            [
+              'import { Cause } from "effect";',
+              `import { poke } from "${helperSpecifier}";`,
+              "for (const f of [poke]) {",
+              "  f(Cause.empty);",
+              "}",
+              "export const ok = 1;",
+              "",
+            ].join("\n"),
+          ],
+          [
+            "array-indexed cross-module poke calling fns[0](Cause.empty)",
+            [
+              'import { Cause } from "effect";',
+              `import { poke } from "${helperSpecifier}";`,
+              "const fns = [poke];",
+              "fns[0]?.(Cause.empty);",
+              "export const ok = 1;",
+              "",
+            ].join("\n"),
+          ],
+          [
+            "object-held cross-module poke calling box.fn(Cause.empty)",
+            [
+              'import { Cause } from "effect";',
+              `import { poke } from "${helperSpecifier}";`,
+              "const box = { fn: poke };",
+              "box.fn(Cause.empty);",
+              "export const ok = 1;",
+              "",
+            ].join("\n"),
+          ],
+        ];
+
+        for (const [label, code] of crossModuleRedTeamCases) {
+          const hits = await lintTemporarySource("src/review/__probe_i3_caller.ts", code);
+          expect(
+            hits.some((h) => h.ruleId === "fence/no-imported-member-mutation"),
+            `expected fence/no-imported-member-mutation for ${label}, got: ${JSON.stringify(hits)}`,
+          ).toBe(true);
+        }
+
+        const crossModuleBenignCode = [
+          `import { poke } from "${helperSpecifier}";`,
+          "const localObj = { defaultValue: (): readonly unknown[] => [] };",
+          "[localObj].forEach(poke);",
+          "function runLocal(fn: (x: unknown) => void): void {",
+          "  fn(localObj);",
+          "}",
+          "runLocal(poke);",
+          "for (const f of [poke]) {",
+          "  f(localObj);",
+          "}",
+          "const fns = [poke];",
+          "fns[0]?.(localObj);",
+          "const box = { fn: poke };",
+          "box.fn(localObj);",
+          "export const ok = 1;",
+          "",
+        ].join("\n");
+        const crossModuleBenignHits = await lintTemporarySource(
+          "src/review/__probe_i3_benign_caller.ts",
+          crossModuleBenignCode,
+        );
+        expect(
+          crossModuleBenignHits.filter((h) => h.ruleId === "fence/no-imported-member-mutation"),
+          `expected 0 fence/no-imported-member-mutation hits for cross-module benign controls, got: ${JSON.stringify(crossModuleBenignHits)}`,
+        ).toEqual([]);
+      },
+    );
+  }, 60_000);
 });

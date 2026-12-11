@@ -20,7 +20,7 @@
     "scripts/cli-runtime.mjs": "2a3cc3296d2af1b8c1d865b4b8dd5f7e2d3fb08bf36c5bb6a1490e2beb89a619",
     "scripts/eslint-worker.mjs": "3f05ad2ff03236c3d5e5acff80fc6ed7a60566ee2cdac289de2bd2ebf5ddc77d",
     "scripts/fence-invariants.mjs": "f11555ba1f7d4068b64f7fe6bd84e2d618691de1fa8a86eb3c877c439cd00e27",
-    "scripts/fence-policy.mjs": "e5bdc581345ca65fc655209f2430178b46f4ee3f5252b4cef1d9a38fdcb918e4",
+    "scripts/fence-policy.mjs": "de67301bd93e23464d50b814c66ea6e74df281780d4d7dc56c0562f280564c83",
     "scripts/ironcage-cli-main.mjs": "b2f8683475ede3bf79197560cdc355b802c94d2a1b3beb2624d576fd021933dc",
     "scripts/ironcage.mjs": "5402a76cdc5c6d7bdfdbb755cc7ecac983d17cbc6d932d021eb65be64082ab7b",
     "scripts/load-checklist.mjs": "83eac99ac11f43d5673074c81557758352da611bdee8e807fbf055ba65616a86",
