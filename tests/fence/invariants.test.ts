@@ -1762,7 +1762,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.failedLabel).toBe("unfreezable.proxy");
   }, 60_000);
 
-  it("keeps README.md, docs/threat-model.md, CHANGELOG.md, docs/fence-lock.md, docs/walkthrough.md, and docs/reviewer.md truthful on H1-H10 and Round 12 boundaries and known residuals (H10, R14-3, R14-6)", () => {
+  it("keeps README.md, docs/threat-model.md, CHANGELOG.md, docs/fence-lock.md, docs/walkthrough.md, and docs/reviewer.md truthful on H1-H10 and Round 13 boundaries and known residuals (H10, R15-4, R15-5, R15-6, I-3, I-4, I-7)", () => {
     const readme = readRepoText("README.md");
     const threatModel = readRepoText("docs/threat-model.md");
     const changelog = readRepoText("CHANGELOG.md");
@@ -1797,16 +1797,28 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
         "extensible on their own function instance",
         "Context.js:617",
         "if any reachable prototype or",
+        "29/29",
+        "all 29",
+        '"effect": "^4.1.2"',
+        "leaf module",
       ]) {
         expect(docText, `${docName} must not contain stale claim: ${bannedClaim}`).not.toContain(
           bannedClaim,
         );
       }
+      expect(
+        docText.toLowerCase(),
+        `${docName} must not describe harden-intrinsics as a leaf module (I-4)`,
+      ).not.toContain("leaf module");
+      expect(
+        docText.toLowerCase(),
+        `${docName} must not hard-code 'all 29' Context.Reference claims (R15-5)`,
+      ).not.toContain("all 29");
     }
 
-    // R14-3: exact synchronized discovery-walk scope wording across all 4 security docs
+    // R15-4 + R15-1 + R15-5: exact synchronized discovery-walk scope wording across all 4 security docs
     const synchronizedDiscoveryWalkWording =
-      "`findUnhardenedReachableEffectPrototypes()` walks all `EffectPkg` module exports (`DISCOVERY_EFFECT_NAMESPACE_NAMES`, derived from canonical `ALLOWED_SRC_EFFECT_IMPORTS` plus every remaining `EffectPkg` `Module` namespace, skipping native built-in stop prototypes and ephemeral probe objects) and the public `Effect.*` combinator surface (with non-Exit probes, excluding `run*`/`fork*` runners and unexported private factories) plus representative pure synchronous factories and all 29 `Context.Reference` instances, failing closed (`ironcage/harden check failed (...)`) if any prototype, `Context.Reference` descriptor lock, or `~effect/Effect/evaluate` carrier reachable across that walked surface remains extensible, writable, or configurable.";
+      "`findUnhardenedReachableEffectPrototypes()` walks all `EffectPkg` module exports (`DISCOVERY_EFFECT_NAMESPACE_NAMES`, derived from canonical `ALLOWED_SRC_EFFECT_IMPORTS` plus every remaining `EffectPkg` `Module` namespace, skipping native built-in stop prototypes and ephemeral probe objects) — including every exported non-Module singleton value and shared zero-argument singleton factory result — and the public `Effect.*` combinator surface (with non-Exit probes, excluding `run*`/`fork*` runners and unexported private factories) plus the seeded synchronous collection/factory samples (including `HashMap` HAMT internal node prototypes `Node`/`EmptyNode`/`LeafNode`/`IndexedNode`/`CollisionNode`/`ArrayNode`, `HashSet`, `Trie`, and `MutableHashMap`; unseeded data-dependent private classes outside that sampled surface are not dynamically synthesized) and every `Context.Reference` export (29 in `effect@4.1.4`), failing closed (`ironcage/harden check failed (...)`) if any prototype, exported or zero-argument factory singleton value, `Context.Reference` descriptor lock, or `~effect/Effect/evaluate` carrier across that walked and sampled surface remains extensible, writable, or configurable.";
 
     for (const [docName, docText] of [
       ["README.md", readme],
@@ -1814,19 +1826,24 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       ["docs/threat-model.md", threatModel],
       ["docs/fence-lock.md", fenceLockDoc],
     ] as const) {
-      expect(docText, `${docName} must include exact R14-3 discovery-walk wording`).toContain(
+      expect(docText, `${docName} must include exact R15-4 discovery-walk wording`).toContain(
         synchronizedDiscoveryWalkWording,
       );
-      // R14-1: all 29/29 Context.Reference instances locked & frozen, 0 writable for cli-runtime
-      expect(docText, `${docName} must document 29/29 Context.Reference hardening`).toContain(
-        "29/29",
-      );
+      // R15-5 + R15-2: every Context.Reference export (29 in effect@4.1.4) locked & frozen, 0 writable for cli-runtime
+      expect(
+        docText,
+        `${docName} must document dynamic Context.Reference export count (29 in effect@4.1.4)`,
+      ).toContain("every `Context.Reference` export (29 in `effect@4.1.4`)");
       expect(docText, `${docName} must document installCliRootContainmentHook()`).toContain(
         "installCliRootContainmentHook()",
       );
       expect(docText, `${docName} must document 0 writable Context.Reference instances`).toContain(
         "**0** `Context.Reference` instances stay writable for `cli-runtime`",
       );
+      expect(
+        docText,
+        `${docName} must document isRegisteredCliContainmentGetter authentication (R15-2)`,
+      ).toContain("isRegisteredCliContainmentGetter");
       // I-1: exact 5 unlock-eligible host globals in UNLOCK_ELIGIBLE_HOST_GLOBALS
       expect(docText, `${docName} must reference UNLOCK_ELIGIBLE_HOST_GLOBALS`).toContain(
         "UNLOCK_ELIGIBLE_HOST_GLOBALS",
@@ -1848,21 +1865,21 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       );
     }
 
-    // R14-6: effect@4.1.4 tested version & fail-closed caret upgrade guidance across README, CHANGELOG, threat-model
+    // R15-5: exact pinned effect@4.1.4 fail-closed upgrade guidance across README, CHANGELOG, threat-model
     const upgradeGuidanceWording =
-      'This release is tested against `effect@4.1.4`. Because `hardenRuntime()` fails closed on any unhardened prototype, `Context.Reference` descriptor lock, or `~effect/Effect/evaluate` carrier discovered across the walked `EffectPkg` module exports and public `Effect.*` combinator surface at startup, upgrading to a newer `effect` `4.x` version under the caret dependency `"effect": "^4.1.2"` may cause `hardenRuntime()` to throw fatally at startup (`ironcage/harden check failed (...)`). Pin `effect` to `4.1.4` or run a staging smoke test of `hardenRuntime()` before rollout when upgrading `effect`.';
+      '`package.json` pins `effect` to the exact tested version `"4.1.4"`. Because `hardenRuntime()` fails closed on any unhardened prototype, exported or zero-argument factory singleton value, `Context.Reference` descriptor lock, or `~effect/Effect/evaluate` carrier discovered across the walked and sampled Effect surface at startup, bumping or overriding that pin to a newer `effect` `4.x` version may cause `hardenRuntime()` to throw fatally at startup (`ironcage/harden check failed (...)`). Keep `effect` pinned to `4.1.4` or run a staging smoke test of `hardenRuntime()` before rollout when upgrading `effect`.';
 
     for (const [docName, docText] of [
       ["README.md", readme],
       ["CHANGELOG.md", changelog],
       ["docs/threat-model.md", threatModel],
     ] as const) {
-      expect(docText, `${docName} must include R14-6 effect@4.1.4 upgrade guidance`).toContain(
+      expect(docText, `${docName} must include R15-5 effect@4.1.4 pin guidance`).toContain(
         upgradeGuidanceWording,
       );
     }
 
-    // R14-2: non-type-driven AST taint tracking in docs/threat-model.md and CHANGELOG.md
+    // R14-2 + R15-2 + R15-6 + I-3 + I-7 + I-10 in docs/threat-model.md and CHANGELOG.md
     for (const [docName, docText] of [
       ["docs/threat-model.md", threatModel],
       ["CHANGELOG.md", changelog],
@@ -1875,8 +1892,31 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       );
       expect(
         docText,
-        `${docName} must document runtime hardening check failed stderr copy (I-5)`,
+        `${docName} must document runtime hardening check failed stderr copy (I-5, I-10)`,
       ).toContain("ironcage: runtime hardening check failed");
+      expect(
+        docText,
+        `${docName} must document R15-6 installCliRootContainmentHook ordering contract error`,
+      ).toContain("ironcage: CLI containment hook must be installed before hardenRuntime()");
+      expect(
+        docText,
+        `${docName} must document scripts/cli-runtime.d.mts declaration (R15-6)`,
+      ).toContain("scripts/cli-runtime.d.mts");
+      expect(
+        docText,
+        `${docName} must document R15-2 isRegisteredCliContainmentGetter authentication`,
+      ).toContain("isRegisteredCliContainmentGetter");
+      expect(
+        docText,
+        `${docName} must document I-7 Effect active-fiber register slot`,
+      ).toContain("~effect/Fiber/currentFiber");
+      expect(
+        docText,
+        `${docName} must document I-3 package-factory return tainting and runtime singleton/prototype freezing backstop`,
+      ).toContain("runtime singleton/prototype freezing in `hardenRuntime()`");
+      expect(docText, `${docName} must document I-3 Option.none()/Context.empty() tainting`).toContain(
+        "package-factory returns",
+      );
     }
 
     expect(threatModel).toContain("KNOWN RESIDUAL");
