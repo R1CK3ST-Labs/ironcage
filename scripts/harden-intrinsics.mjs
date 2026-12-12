@@ -28,7 +28,6 @@ const {
   Effect,
   Effectable,
   Equal,
-  Equivalence,
   ErrorReporter,
   ExecutionPlan,
   Exit,
@@ -36,14 +35,12 @@ const {
   FiberHandle,
   FiberMap,
   FiberSet,
-  Filter,
   Glob,
   Graph,
   Hash,
   HashMap,
   HashRing,
   HashSet,
-  Iterable,
   Latch,
   Layer,
   Logger,
@@ -68,7 +65,6 @@ const {
   Schedule,
   Schema,
   SchemaGetter,
-  SchemaTransformation,
   Scope,
   ScopedCache,
   ScopedRef,
@@ -1537,23 +1533,19 @@ const makeReadOnlyMapFacade = (srcMap, label) => {
       configurable: false,
     },
     get: {
-      value: Object.freeze(function get(key) {
-        return backing.get(key);
-      }),
+      value: Object.freeze((key) => backing.get(key)),
       writable: false,
       enumerable: false,
       configurable: false,
     },
     has: {
-      value: Object.freeze(function has(key) {
-        return backing.has(key);
-      }),
+      value: Object.freeze((key) => backing.has(key)),
       writable: false,
       enumerable: false,
       configurable: false,
     },
     forEach: {
-      value: Object.freeze(function forEach(callback, thisArg) {
+      value: Object.freeze((callback, thisArg) => {
         backing.forEach((value, key) => {
           callback.call(thisArg, value, key, facade);
         });
@@ -1563,39 +1555,31 @@ const makeReadOnlyMapFacade = (srcMap, label) => {
       configurable: false,
     },
     keys: {
-      value: Object.freeze(function keys() {
-        return backing.keys();
-      }),
+      value: Object.freeze(() => backing.keys()),
       writable: false,
       enumerable: false,
       configurable: false,
     },
     values: {
-      value: Object.freeze(function values() {
-        return backing.values();
-      }),
+      value: Object.freeze(() => backing.values()),
       writable: false,
       enumerable: false,
       configurable: false,
     },
     entries: {
-      value: Object.freeze(function entries() {
-        return backing.entries();
-      }),
+      value: Object.freeze(() => backing.entries()),
       writable: false,
       enumerable: false,
       configurable: false,
     },
     [Symbol.iterator]: {
-      value: Object.freeze(function iterator() {
-        return backing[Symbol.iterator]();
-      }),
+      value: Object.freeze(() => backing[Symbol.iterator]()),
       writable: false,
       enumerable: false,
       configurable: false,
     },
     set: {
-      value: Object.freeze(function disabledMapSet() {
+      value: Object.freeze(() => {
         throw new TypeError(`${label}.set() is disabled after runtime hardening`);
       }),
       writable: false,
@@ -1603,7 +1587,7 @@ const makeReadOnlyMapFacade = (srcMap, label) => {
       configurable: false,
     },
     delete: {
-      value: Object.freeze(function disabledMapDelete() {
+      value: Object.freeze(() => {
         throw new TypeError(`${label}.delete() is disabled after runtime hardening`);
       }),
       writable: false,
@@ -1611,7 +1595,7 @@ const makeReadOnlyMapFacade = (srcMap, label) => {
       configurable: false,
     },
     clear: {
-      value: Object.freeze(function disabledMapClear() {
+      value: Object.freeze(() => {
         throw new TypeError(`${label}.clear() is disabled after runtime hardening`);
       }),
       writable: false,
@@ -1628,23 +1612,19 @@ const makeReadOnlyWeakMapFacade = (origWeakMap, label) => {
   const facade = {};
   Object.defineProperties(facade, {
     get: {
-      value: Object.freeze(function get(key) {
-        return origWeakMap.get(key);
-      }),
+      value: Object.freeze((key) => origWeakMap.get(key)),
       writable: false,
       enumerable: false,
       configurable: false,
     },
     has: {
-      value: Object.freeze(function has(key) {
-        return origWeakMap.has(key);
-      }),
+      value: Object.freeze((key) => origWeakMap.has(key)),
       writable: false,
       enumerable: false,
       configurable: false,
     },
     set: {
-      value: Object.freeze(function disabledWeakMapSet() {
+      value: Object.freeze(() => {
         throw new TypeError(`${label}.set() is disabled after runtime hardening`);
       }),
       writable: false,
@@ -1652,7 +1632,7 @@ const makeReadOnlyWeakMapFacade = (origWeakMap, label) => {
       configurable: false,
     },
     delete: {
-      value: Object.freeze(function disabledWeakMapDelete() {
+      value: Object.freeze(() => {
         throw new TypeError(`${label}.delete() is disabled after runtime hardening`);
       }),
       writable: false,
@@ -1677,15 +1657,13 @@ const makeReadOnlySetFacade = (srcSet, label) => {
       configurable: false,
     },
     has: {
-      value: Object.freeze(function has(value) {
-        return backing.has(value);
-      }),
+      value: Object.freeze((value) => backing.has(value)),
       writable: false,
       enumerable: false,
       configurable: false,
     },
     forEach: {
-      value: Object.freeze(function forEach(callback, thisArg) {
+      value: Object.freeze((callback, thisArg) => {
         backing.forEach((value) => {
           callback.call(thisArg, value, value, facade);
         });
@@ -1695,39 +1673,31 @@ const makeReadOnlySetFacade = (srcSet, label) => {
       configurable: false,
     },
     keys: {
-      value: Object.freeze(function keys() {
-        return backing.keys();
-      }),
+      value: Object.freeze(() => backing.keys()),
       writable: false,
       enumerable: false,
       configurable: false,
     },
     values: {
-      value: Object.freeze(function values() {
-        return backing.values();
-      }),
+      value: Object.freeze(() => backing.values()),
       writable: false,
       enumerable: false,
       configurable: false,
     },
     entries: {
-      value: Object.freeze(function entries() {
-        return backing.entries();
-      }),
+      value: Object.freeze(() => backing.entries()),
       writable: false,
       enumerable: false,
       configurable: false,
     },
     [Symbol.iterator]: {
-      value: Object.freeze(function iterator() {
-        return backing[Symbol.iterator]();
-      }),
+      value: Object.freeze(() => backing[Symbol.iterator]()),
       writable: false,
       enumerable: false,
       configurable: false,
     },
     add: {
-      value: Object.freeze(function disabledSetAdd() {
+      value: Object.freeze(() => {
         throw new TypeError(`${label}.add() is disabled after runtime hardening`);
       }),
       writable: false,
@@ -1735,7 +1705,7 @@ const makeReadOnlySetFacade = (srcSet, label) => {
       configurable: false,
     },
     delete: {
-      value: Object.freeze(function disabledSetDelete() {
+      value: Object.freeze(() => {
         throw new TypeError(`${label}.delete() is disabled after runtime hardening`);
       }),
       writable: false,
@@ -1743,7 +1713,7 @@ const makeReadOnlySetFacade = (srcSet, label) => {
       configurable: false,
     },
     clear: {
-      value: Object.freeze(function disabledSetClear() {
+      value: Object.freeze(() => {
         throw new TypeError(`${label}.clear() is disabled after runtime hardening`);
       }),
       writable: false,
@@ -1757,15 +1727,15 @@ const makeReadOnlySetFacade = (srcSet, label) => {
 };
 
 const NEUTERED_REGISTRY_MUTATORS = Object.freeze({
-  add: Object.freeze(function disabledGlobalRegistryAdd() {
+  add: Object.freeze(() => {
     throw new TypeError(
       "z.globalRegistry.add() (used by .describe() and .meta()) is disabled after ironcage runtime hardening; register schema metadata before calling hardenRuntime()",
     );
   }),
-  remove: Object.freeze(function disabledGlobalRegistryRemove() {
+  remove: Object.freeze(() => {
     throw new TypeError("z.globalRegistry.remove() is disabled after runtime hardening");
   }),
-  clear: Object.freeze(function disabledGlobalRegistryClear() {
+  clear: Object.freeze(() => {
     throw new TypeError("z.globalRegistry.clear() is disabled after runtime hardening");
   }),
 });
@@ -2167,9 +2137,20 @@ const NATIVE_BUILTIN_STOP_PROTOTYPES = new Set([
   Object.getPrototypeOf(new Map()[Symbol.iterator]()),
   Object.getPrototypeOf(new Set()[Symbol.iterator]()),
   Object.getPrototypeOf("a".matchAll(/a/g)),
+  Object.getPrototypeOf(function* () {}),
   Object.getPrototypeOf(function* () {}).prototype,
+  Object.getPrototypeOf(async function () {}),
+  Object.getPrototypeOf(async function* () {}),
   Object.getPrototypeOf(async function* () {}).prototype,
   Object.getPrototypeOf(Object.getPrototypeOf(async function* () {}).prototype),
+  ...(typeof URL === "function" ? [URL.prototype] : []),
+  ...(typeof URLSearchParams === "function" ? [URLSearchParams.prototype] : []),
+  ...(typeof Intl === "object" && Intl !== null
+    ? INTL_CONSTRUCTOR_NAMES.flatMap((name) => {
+        const ctor = Intl[name];
+        return typeof ctor === "function" && ctor.prototype !== undefined ? [ctor.prototype] : [];
+      })
+    : []),
 ]);
 
 class __HardenTaggedErrorProbe extends Data.TaggedError("__HardenTaggedErrorProbe") {}
@@ -2822,6 +2803,88 @@ const getSampleFiberAndStackFrames = () => {
   return cachedSampleFiberAndStackFrames;
 };
 
+const EFFECT_RUNNER_SKIP_RE = /^(?:run|fork)/i;
+
+const silenceThenable = (val) => {
+  if (
+    val !== null &&
+    val !== undefined &&
+    (typeof val === "object" || typeof val === "function") &&
+    typeof val.then === "function" &&
+    typeof val.catch === "function"
+  ) {
+    try {
+      val.catch(() => {});
+    } catch {
+      // ignore non-standard catch
+    }
+  }
+};
+
+export const enumerateEffectZeroAritySingletons = () => {
+  const results = [];
+  const seen = new Set();
+  const probeZeroArity = (label, memberKey, fn) => {
+    if (
+      typeof fn !== "function" ||
+      fn.length !== 0 ||
+      EFFECT_RUNNER_SKIP_RE.test(memberKey) ||
+      isEsClassConstructor(fn)
+    ) {
+      return;
+    }
+    let a;
+    let b;
+    try {
+      a = fn();
+      b = fn();
+    } catch {
+      return;
+    }
+    silenceThenable(a);
+    silenceThenable(b);
+    if (
+      a !== null &&
+      a !== undefined &&
+      (typeof a === "object" || typeof a === "function") &&
+      Object.is(a, b) &&
+      typeof a.then !== "function" &&
+      !seen.has(a)
+    ) {
+      seen.add(a);
+      results.push(Object.freeze([`${label}()`, a]));
+    }
+  };
+
+  for (const [topKey, topValue] of Object.entries(EffectPkg)) {
+    if (topValue === null || topValue === undefined) {
+      continue;
+    }
+    if (typeof topValue === "function") {
+      probeZeroArity(topKey, topKey, topValue);
+    } else if (typeof topValue === "object" && topValue[Symbol.toStringTag] === "Module") {
+      for (const [memberKey, memberValue] of Object.entries(topValue)) {
+        if (typeof memberValue === "function") {
+          probeZeroArity(`${topKey}.${memberKey}`, memberKey, memberValue);
+        }
+      }
+    }
+  }
+
+  const emptyHashMapRoot = HashMap.empty()._root;
+  if (
+    emptyHashMapRoot !== null &&
+    emptyHashMapRoot !== undefined &&
+    typeof emptyHashMapRoot === "object" &&
+    !seen.has(emptyHashMapRoot)
+  ) {
+    seen.add(emptyHashMapRoot);
+    results.push(Object.freeze(["HashMap.empty()._root", emptyHashMapRoot]));
+  }
+
+  return results;
+};
+
 let cachedEffectHardeningTargets = null;
 
 export const collectEffectHardeningTargets = () => {
@@ -2840,7 +2903,11 @@ export const collectEffectHardeningTargets = () => {
     ) {
       return;
     }
-    if (NATIVE_BUILTIN_STOP_PROTOTYPES.has(target) || EPHEMERAL_PROBE_OBJECTS.has(target)) {
+    if (
+      target === Error ||
+      NATIVE_BUILTIN_STOP_PROTOTYPES.has(target) ||
+      EPHEMERAL_PROBE_OBJECTS.has(target)
+    ) {
       return;
     }
     if (target[Symbol.toStringTag] === "Module") {
@@ -2890,7 +2957,13 @@ export const collectEffectHardeningTargets = () => {
     let depth = 0;
     while (cur !== null && !NATIVE_BUILTIN_STOP_PROTOTYPES.has(cur)) {
       if (typeof cur === "function") {
-        addTarget(depth === 0 ? `${prefix}.super` : `${prefix}.super#${String(depth)}`, cur, "value");
+        if (!isNativeFunction(cur) && !Context.isReference(cur)) {
+          addTarget(
+            depth === 0 ? `${prefix}.super` : `${prefix}.super#${String(depth)}`,
+            cur,
+            "value",
+          );
+        }
       } else if (typeof cur === "object") {
         addTarget(
           depth === 0 ? `${prefix}.prototype` : `${prefix}.proto#${String(depth)}`,
@@ -2910,20 +2983,7 @@ export const collectEffectHardeningTargets = () => {
   Hash.hash(HashMap.empty());
 
   const visitedSingletonGraph = new Set();
-  const isPlainOrArrayOrEmptyCtxInternal = (val) => {
-    if (val === null || val === undefined || typeof val !== "object") {
-      return false;
-    }
-    if (val === emptyContext._fiberCache) {
-      return true;
-    }
-    if (Array.isArray(val)) {
-      return true;
-    }
-    const proto = Object.getPrototypeOf(val);
-    return proto === Object.prototype || proto === null;
-  };
-  const addSingletonValueGraph = (label, obj, maxDepth = 4) => {
+  const addSingletonValueGraph = (label, obj, maxDepth = 12) => {
     if (
       obj === null ||
       obj === undefined ||
@@ -2932,29 +2992,42 @@ export const collectEffectHardeningTargets = () => {
       return;
     }
     if (
+      obj === globalThis ||
+      obj === globalThis.console ||
+      obj === globalThis.process ||
+      obj === Error ||
+      obj === METRIC_REGISTRY_DEFAULT_MAP ||
       NATIVE_BUILTIN_STOP_PROTOTYPES.has(obj) ||
       EPHEMERAL_PROBE_OBJECTS.has(obj) ||
       obj[Symbol.toStringTag] === "Module" ||
-      Context.isReference(obj)
+      Context.isReference(obj) ||
+      hasRawCollectionInternalSlot(obj)
     ) {
       return;
     }
     addTarget(label, obj, "value");
     addProtoChain(label, obj);
-    if (maxDepth <= 0 || visitedSingletonGraph.has(obj)) {
+    if (maxDepth <= 0 || visitedSingletonGraph.has(obj) || isNativeFunction(obj)) {
       return;
     }
     visitedSingletonGraph.add(obj);
-    if (typeof obj !== "object") {
-      return;
-    }
     for (const key of Reflect.ownKeys(obj)) {
+      if (
+        typeof obj === "function" &&
+        (key === "length" || key === "name" || key === "arguments" || key === "caller")
+      ) {
+        continue;
+      }
       const desc = Object.getOwnPropertyDescriptor(obj, key);
       if (desc === undefined || !("value" in desc)) {
         continue;
       }
       const child = desc.value;
-      if (!isPlainOrArrayOrEmptyCtxInternal(child)) {
+      if (
+        child === null ||
+        child === undefined ||
+        (typeof child !== "object" && typeof child !== "function")
+      ) {
         continue;
       }
       const childLabel = `${label}.${typeof key === "symbol" ? String(key) : key}`;
@@ -3280,57 +3353,6 @@ export const collectEffectHardeningTargets = () => {
     }
   }
 
-  for (const [label, singleton] of [
-    ["Data.TaggedClass", Data.TaggedClass],
-    ["Data.TaggedError", Data.TaggedError],
-    ["Effectable.Prototype", Effectable.Prototype],
-    ["Effectable.Mixin", Effectable.Mixin],
-    ["Layer.empty", Layer.empty],
-    ["Effect.void", Effect.void],
-    ["Effect.undefined", Effect.undefined],
-    ["Effect.succeedNone", Effect.succeedNone],
-    ["Effect.yieldNow", Effect.yieldNow],
-    ["Effect.never", Effect.never],
-    ["Effect.interrupt", Effect.interrupt],
-    ["Effect.Do", Effect.Do],
-    ["Effect.abortSignal", Effect.abortSignal],
-    ["Effect.currentParentSpan", Effect.currentParentSpan],
-    ["Effect.currentSpan", Effect.currentSpan],
-    ["Effect.fiber", Effect.fiber],
-    ["Effect.fiberId", Effect.fiberId],
-    ["Effect.tracer", Effect.tracer],
-    ["Effect.txRetry", Effect.txRetry],
-  ]) {
-    addSingletonValueGraph(label, singleton);
-  }
-
-  for (const [label, singleton] of [
-    ["Option.none()", Option.none()],
-    ["Context.empty()", emptyContext],
-    ["Context.empty()._fiberCache", emptyContext._fiberCache],
-    ["Chunk.empty()", Chunk.empty()],
-    ["HashMap.empty()._root", HashMap.empty()._root],
-    ["DateTime.zoneMakeLocal()", DateTime.zoneMakeLocal()],
-    ["Effect.context()", Effect.context()],
-    ["Equal.asEquivalence()", Equal.asEquivalence()],
-    ["Equivalence.strictEqual()", Equivalence.strictEqual()],
-    ["Filter.reason()", Filter.reason()],
-    ["Filter.tagged()", Filter.tagged()],
-    ["Iterable.empty()", Iterable.empty()],
-    ["Optic.id()", Optic.id()],
-    ["Schedule.identity()", Schedule.identity()],
-    ["SchemaGetter.passthrough()", SchemaGetter.passthrough()],
-    ["SchemaGetter.passthroughSubtype()", SchemaGetter.passthroughSubtype()],
-    ["SchemaGetter.passthroughSupertype()", SchemaGetter.passthroughSupertype()],
-    ["SchemaTransformation.passthrough()", SchemaTransformation.passthrough()],
-    ["SchemaTransformation.passthroughSubtype()", SchemaTransformation.passthroughSubtype()],
-    ["SchemaTransformation.passthroughSupertype()", SchemaTransformation.passthroughSupertype()],
-    ["Sink.head()", Sink.head()],
-    ["Sink.last()", Sink.last()],
-  ]) {
-    addSingletonValueGraph(label, singleton);
-  }
-
   const walkCtorProto = (label, fn) => {
     if (
       typeof fn !== "function" ||
@@ -3371,6 +3393,69 @@ export const collectEffectHardeningTargets = () => {
       }
     }
   };
+
+  // Pass 1: Register all constructor/class prototypes and explicit *Prototype objects as "tamed-proto"
+  // BEFORE addSingletonValueGraph runs so prototype taming always runs first.
+  for (const [key, value] of Object.entries(EffectPkg)) {
+    if (
+      value === null ||
+      value === undefined ||
+      (typeof value !== "object" && typeof value !== "function")
+    ) {
+      continue;
+    }
+    if (typeof value === "function") {
+      walkCtorProto(key, value);
+    } else if (value[Symbol.toStringTag] === "Module") {
+      for (const [memberKey, memberValue] of Object.entries(value)) {
+        if (
+          memberValue === null ||
+          memberValue === undefined ||
+          (typeof memberValue !== "object" && typeof memberValue !== "function")
+        ) {
+          continue;
+        }
+        if (typeof memberValue === "function") {
+          walkCtorProto(`${key}.${memberKey}`, memberValue);
+        } else if (
+          memberValue[Symbol.toStringTag] !== "Module" &&
+          (memberKey === "Prototype" ||
+            memberKey.endsWith("Proto") ||
+            memberKey.endsWith("Prototype"))
+        ) {
+          addTarget(`${key}.${memberKey}`, memberValue, "tamed-proto");
+        }
+      }
+    }
+  }
+
+  for (const [label, singleton] of [
+    ["Data.TaggedClass", Data.TaggedClass],
+    ["Data.TaggedError", Data.TaggedError],
+    ["Effectable.Prototype", Effectable.Prototype],
+    ["Effectable.Mixin", Effectable.Mixin],
+    ["Layer.empty", Layer.empty],
+    ["Effect.void", Effect.void],
+    ["Effect.undefined", Effect.undefined],
+    ["Effect.succeedNone", Effect.succeedNone],
+    ["Effect.yieldNow", Effect.yieldNow],
+    ["Effect.never", Effect.never],
+    ["Effect.interrupt", Effect.interrupt],
+    ["Effect.Do", Effect.Do],
+    ["Effect.abortSignal", Effect.abortSignal],
+    ["Effect.currentParentSpan", Effect.currentParentSpan],
+    ["Effect.currentSpan", Effect.currentSpan],
+    ["Effect.fiber", Effect.fiber],
+    ["Effect.fiberId", Effect.fiberId],
+    ["Effect.tracer", Effect.tracer],
+    ["Effect.txRetry", Effect.txRetry],
+  ]) {
+    addSingletonValueGraph(label, singleton);
+  }
+
+  for (const [label, singleton] of enumerateEffectZeroAritySingletons()) {
+    addSingletonValueGraph(label, singleton);
+  }
 
   for (const [refLabel, ref] of collectEffectContextReferences()) {
     addTarget(refLabel, ref, "context-ref");
@@ -3413,6 +3498,7 @@ export const collectEffectHardeningTargets = () => {
     addSingletonValueGraph(`${refLabel}.defaultValue`, defaultVal);
   }
 
+  // Pass 2: Freeze EVERY exported function and non-Module object + its nested graph across all EffectPkg namespaces.
   for (const [key, value] of Object.entries(EffectPkg)) {
     if (
       value === null ||
@@ -3422,8 +3508,9 @@ export const collectEffectHardeningTargets = () => {
       continue;
     }
     if (typeof value === "function") {
-      walkCtorProto(key, value);
-      addTarget(key, value, "value");
+      if (!Context.isReference(value)) {
+        addSingletonValueGraph(key, value);
+      }
     } else if (value[Symbol.toStringTag] === "Module") {
       for (const [memberKey, memberValue] of Object.entries(value)) {
         if (
@@ -3433,20 +3520,16 @@ export const collectEffectHardeningTargets = () => {
         ) {
           continue;
         }
+        if (Context.isReference(memberValue)) {
+          continue;
+        }
         if (typeof memberValue === "function") {
-          walkCtorProto(`${key}.${memberKey}`, memberValue);
+          addSingletonValueGraph(`${key}.${memberKey}`, memberValue);
         } else if (memberValue[Symbol.toStringTag] !== "Module") {
-          if (
-            memberKey === "Prototype" ||
-            memberKey.endsWith("Proto") ||
-            memberKey.endsWith("Prototype")
-          ) {
-            addTarget(`${key}.${memberKey}`, memberValue, "tamed-proto");
-          }
           addSingletonValueGraph(`${key}.${memberKey}`, memberValue);
         }
       }
-    } else {
+    } else if (!Context.isReference(value)) {
       addSingletonValueGraph(key, value);
     }
   }
@@ -3748,7 +3831,7 @@ export const findUnhardenedReachableEffectPrototypes = () => {
       checkNoMutableRawCollections(childLabel, child, maxDepth - 1);
     }
   };
-  const checkSingletonValueGraph = (label, val, maxDepth = 3) => {
+  const checkSingletonValueGraph = (label, val, maxDepth = 8) => {
     if (
       val === null ||
       val === undefined ||
@@ -3757,6 +3840,11 @@ export const findUnhardenedReachableEffectPrototypes = () => {
       return;
     }
     if (
+      val === globalThis ||
+      val === globalThis.console ||
+      val === globalThis.process ||
+      val === Error ||
+      val === METRIC_REGISTRY_DEFAULT_MAP ||
       NATIVE_BUILTIN_STOP_PROTOTYPES.has(val) ||
       EPHEMERAL_PROBE_OBJECTS.has(val) ||
       val[Symbol.toStringTag] === "Module" ||
@@ -3775,28 +3863,30 @@ export const findUnhardenedReachableEffectPrototypes = () => {
         error: `Post-hardening Effect discovery completeness check found unhardened singleton value (${label})`,
       });
     }
-    if (maxDepth <= 0 || typeof val !== "object") {
+    if (maxDepth <= 0 || isNativeFunction(val)) {
       return;
     }
     for (const key of Reflect.ownKeys(val)) {
+      if (
+        typeof val === "function" &&
+        (key === "length" || key === "name" || key === "arguments" || key === "caller")
+      ) {
+        continue;
+      }
       const desc = Object.getOwnPropertyDescriptor(val, key);
       if (desc === undefined || !("value" in desc)) {
         continue;
       }
       const child = desc.value;
-      if (child === null || child === undefined || typeof child !== "object") {
+      if (
+        child === null ||
+        child === undefined ||
+        (typeof child !== "object" && typeof child !== "function")
+      ) {
         continue;
       }
-      const childProto = Object.getPrototypeOf(child);
-      if (
-        Array.isArray(child) ||
-        childProto === Object.prototype ||
-        childProto === null ||
-        child === emptyCtx._fiberCache
-      ) {
-        const childLabel = `${label}.${typeof key === "symbol" ? String(key) : key}`;
-        checkSingletonValueGraph(childLabel, child, maxDepth - 1);
-      }
+      const childLabel = `${label}.${typeof key === "symbol" ? String(key) : key}`;
+      checkSingletonValueGraph(childLabel, child, maxDepth - 1);
     }
   };
   const checkProtoObject = (label, proto) => {
@@ -3848,24 +3938,7 @@ export const findUnhardenedReachableEffectPrototypes = () => {
       depth += 1;
     }
   };
-  const silenceThenable = (val) => {
-    if (
-      val !== null &&
-      val !== undefined &&
-      (typeof val === "object" || typeof val === "function") &&
-      typeof val.then === "function" &&
-      typeof val.catch === "function"
-    ) {
-      try {
-        val.catch(() => {});
-      } catch {
-        // ignore non-standard catch
-      }
-    }
-  };
-
   // (1) Independent walk of every own function/object on Effect with non-Exit probes
-  const EFFECT_RUNNER_SKIP_RE = /^(?:run|fork)/i;
   const probeSync = Effect.sync(() => 1);
   const probeFail = Effect.map(Effect.fail("e"), (x) => x);
   const probeArgsMatrix = [
@@ -3940,6 +4013,7 @@ export const findUnhardenedReachableEffectPrototypes = () => {
   }
 
   // (2) Independent walk of ALL EffectPkg module namespaces (superset of allowlisted src/ namespaces)
+  const collectedTargetSet = new Set(collectEffectHardeningTargets().map((t) => t.target));
   const checkZeroArgSingletonFactory = (label, memberKey, fn) => {
     if (
       typeof fn !== "function" ||
@@ -3967,6 +4041,24 @@ export const findUnhardenedReachableEffectPrototypes = () => {
       typeof a.then !== "function"
     ) {
       checkSingletonValueGraph(`${label}()`, a);
+      if (
+        a !== globalThis &&
+        a !== globalThis.console &&
+        a !== globalThis.process &&
+        a !== Error &&
+        a !== METRIC_REGISTRY_DEFAULT_MAP &&
+        !NATIVE_BUILTIN_STOP_PROTOTYPES.has(a) &&
+        !EPHEMERAL_PROBE_OBJECTS.has(a) &&
+        a[Symbol.toStringTag] !== "Module" &&
+        !Context.isReference(a) &&
+        !hasRawCollectionInternalSlot(a) &&
+        !collectedTargetSet.has(a)
+      ) {
+        failures.push({
+          label: `${label}()`,
+          error: `Post-hardening Effect discovery completeness check found zero-arity singleton missing from collectEffectHardeningTargets (${label}())`,
+        });
+      }
     }
   };
 
@@ -3976,6 +4068,9 @@ export const findUnhardenedReachableEffectPrototypes = () => {
     }
     if (typeof topValue === "function") {
       checkZeroArgSingletonFactory(topKey, topKey, topValue);
+      if (!Context.isReference(topValue)) {
+        checkSingletonValueGraph(topKey, topValue);
+      }
     } else if (typeof topValue === "object" && topValue[Symbol.toStringTag] !== "Module") {
       checkSingletonValueGraph(topKey, topValue);
     }
@@ -4036,6 +4131,9 @@ export const findUnhardenedReachableEffectPrototypes = () => {
               }
             }
           }
+        }
+        if (!Context.isReference(memberValue)) {
+          checkSingletonValueGraph(`${nsName}.${memberKey}`, memberValue);
         }
       } else if (typeof memberValue === "object" && memberValue[Symbol.toStringTag] !== "Module") {
         if (

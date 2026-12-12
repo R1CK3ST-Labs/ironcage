@@ -267,6 +267,8 @@ export function probeContextReferenceImportSnapshotTamper(): {
   readonly defaultValueSwapped: CliResult;
 };
 
+export function probeEffectModuleFunctionSingletonsHardened(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

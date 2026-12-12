@@ -72,6 +72,7 @@ import {
   probeEffectAndZodInstancePrototypesHardened,
   probeEffectConstructorsFrozen,
   probeEffectDiscoverySideEffectFreeAndMemoized,
+  probeEffectModuleFunctionSingletonsHardened,
   probeEffectModuleWalkAndGeneratorClassHardening,
   probeEffectSingletonValuesHardened,
   probeErrorStackTraceLimitHardening,
@@ -4594,5 +4595,62 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       expect(parsed.errorName, `${name} errorName`).toBe("Error");
       expect(parsed.message, `${name} message`).toContain(expectedSubstr);
     }
+  }, 60_000);
+
+  it("freezes all EffectPkg module function singletons including Schema.* and .ast graphs and unifies zero-arity singleton enumeration (R16-2, I-4)", () => {
+    const res = probeEffectModuleFunctionSingletonsHardened();
+    expect(res.status, res.stderr).toBe(0);
+    const AttemptMsgSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        discoveryFailureCount: z.number(),
+        zeroArityCount: z.number(),
+        missingZeroArityCount: z.number(),
+        assignSchemaStringAst: AttemptMsgSchema,
+        defineSchemaAstTag: AttemptMsgSchema,
+        closurePokeSchemaString: AttemptMsgSchema,
+        decodeForgedObjAttempt: AttemptMsgSchema,
+        postPoisonStructRejectAttempt: AttemptMsgSchema,
+        frozenFlags: z.record(z.string(), z.boolean()),
+        legitimateOpsOk: z.boolean(),
+      })
+      .parse(JSON.parse(res.stdout.trim()));
+
+    // FIRST behavioural assertions: Schema.String and its .ast graph resist mutation and still reject non-strings
+    expect(parsed.assignSchemaStringAst.threw, "Object.assign(Schema.String, { ast }) threw").toBe(
+      true,
+    );
+    expect(parsed.assignSchemaStringAst.errorName).toBe("TypeError");
+    expect(parsed.defineSchemaAstTag.threw, "Object.defineProperty(Schema.String.ast) threw").toBe(
+      true,
+    );
+    expect(parsed.defineSchemaAstTag.errorName).toBe("TypeError");
+    expect(
+      parsed.closurePokeSchemaString.threw,
+      "factory-returned closure poke(Schema.String) threw",
+    ).toBe(true);
+    expect(parsed.closurePokeSchemaString.errorName).toBe("TypeError");
+    expect(
+      parsed.decodeForgedObjAttempt.threw,
+      "Schema.decodeUnknownSync(Schema.String)({ forged: true }) still throws after attempted poison",
+    ).toBe(true);
+    expect(
+      parsed.postPoisonStructRejectAttempt.threw,
+      "post-poison Schema.Struct still rejects non-string",
+    ).toBe(true);
+
+    expect(parsed.failedCount).toBe(0);
+    expect(parsed.discoveryFailureCount).toBe(0);
+    expect(parsed.zeroArityCount).toBeGreaterThanOrEqual(18);
+    expect(parsed.missingZeroArityCount).toBe(0);
+    for (const [label, isFrozen] of Object.entries(parsed.frozenFlags)) {
+      expect(isFrozen, `${label} frozen`).toBe(true);
+    }
+    expect(parsed.legitimateOpsOk).toBe(true);
   }, 60_000);
 });
