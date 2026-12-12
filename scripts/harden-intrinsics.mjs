@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, registerHooks } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as EffectPkg from "effect";
@@ -148,19 +148,20 @@ const isPathInsideDir = (candidate, dir) => {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 };
 
-const IRONCAGE_PACKAGE_ROOT = (() => {
-  const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const OWN_REQUIRE = createRequire(import.meta.url);
+
+const INSPECTOR_MODULE = (() => {
   try {
-    return realpathSync(dir);
+    return OWN_REQUIRE("node:inspector");
   } catch {
-    return dir;
+    return null;
   }
 })();
 
 const readEffectPkgMeta = (requireFromPath) => {
   let pkgPath;
   try {
-    const req = createRequire(requireFromPath);
+    const req = requireFromPath === import.meta.url ? OWN_REQUIRE : createRequire(requireFromPath);
     pkgPath = req.resolve("effect/package.json");
   } catch (error) {
     if (
@@ -206,47 +207,254 @@ const checkEffectVersionSupport = () => {
   return null;
 };
 
-const checkEffectDuplicateInstances = () => {
-  const failures = [];
-  if (OWN_EFFECT_PKG_META !== null) {
-    const probeRoots = [];
+const fileUrlToFsPath = (urlOrPath) => {
+  if (typeof urlOrPath !== "string" || urlOrPath.length === 0) {
+    return null;
+  }
+  if (urlOrPath.startsWith("file://")) {
     try {
-      probeRoots.push(path.join(process.cwd(), "__ironcage_peer_probe__.cjs"));
+      return fileURLToPath(new URL(urlOrPath));
     } catch {
-      // ignore cwd errors
-    }
-    const argv1 = typeof process.argv?.[1] === "string" ? process.argv[1] : null;
-    if (argv1 !== null && argv1.length > 0 && existsSync(argv1)) {
-      try {
-        const argv1Real = realpathSync(path.resolve(argv1));
-        if (!isPathInsideDir(argv1Real, IRONCAGE_PACKAGE_ROOT)) {
-          probeRoots.push(argv1Real);
-        }
-      } catch {
-        // ignore unresolvable argv[1]
-      }
-    }
-    for (const probeFrom of probeRoots) {
-      let otherMeta = null;
-      try {
-        otherMeta = readEffectPkgMeta(probeFrom);
-      } catch {
-        otherMeta = null;
-      }
-      if (otherMeta !== null && !sameRealPath(otherMeta.realPath, OWN_EFFECT_REALPATH)) {
-        failures.push({
-          label: "effect.duplicateInstance",
-          error: `Post-hardening duplicate Effect instance detected: ironcage resolved effect@${OWN_EFFECT_VERSION} at ${OWN_EFFECT_REALPATH}, consumer resolved effect@${otherMeta.version} at ${otherMeta.realPath}; dedupe with 'npm ls effect', 'npm dedupe', or package.json overrides`,
-        });
-        break;
-      }
+      return null;
     }
   }
-  return failures;
+  return path.isAbsolute(urlOrPath) ? urlOrPath : null;
+};
+
+const dirToEffectPkgMetaCache = new Map();
+
+const findEnclosingEffectPkgMeta = (filePath) => {
+  let cur = path.dirname(path.resolve(filePath));
+  const visitedKeys = [];
+  let result = null;
+  while (true) {
+    const key = normalizeComparablePath(cur);
+    if (dirToEffectPkgMetaCache.has(key)) {
+      result = dirToEffectPkgMetaCache.get(key) ?? null;
+      break;
+    }
+    visitedKeys.push(key);
+    const pkgJsonPath = path.join(cur, "package.json");
+    if (existsSync(pkgJsonPath)) {
+      try {
+        const parsed = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
+        if (
+          parsed !== null &&
+          typeof parsed === "object" &&
+          typeof parsed.name === "string" &&
+          parsed.name.length > 0
+        ) {
+          if (parsed.name === "effect") {
+            const realPath = realpathSync(pkgJsonPath);
+            const version = typeof parsed.version === "string" ? parsed.version : "unknown";
+            result = Object.freeze({ version, realPath });
+          } else {
+            result = null;
+          }
+          break;
+        }
+      } catch {
+        // Ignore unreadable or non-JSON package.json and continue walking upward
+      }
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) {
+      result = null;
+      break;
+    }
+    cur = parent;
+  }
+  for (const key of visitedKeys) {
+    dirToEffectPkgMetaCache.set(key, result);
+  }
+  return result;
+};
+
+const getOutermostNodeModulesParent = (filePath) => {
+  const resolved = path.resolve(filePath);
+  const parsed = path.parse(resolved);
+  const rest = resolved.slice(parsed.root.length);
+  const segments = rest.split(path.sep).filter((segment) => segment.length > 0);
+  const idx = segments.findIndex((segment) =>
+    process.platform === "win32"
+      ? segment.toLowerCase() === "node_modules"
+      : segment === "node_modules",
+  );
+  if (idx === -1) {
+    return null;
+  }
+  return path.join(parsed.root, ...segments.slice(0, idx));
+};
+
+const getLowestCommonAncestorDir = (leftDir, rightDir) => {
+  const leftResolved = path.resolve(leftDir);
+  const rightResolved = path.resolve(rightDir);
+  const leftParsed = path.parse(leftResolved);
+  const rightParsed = path.parse(rightResolved);
+  if (normalizeComparablePath(leftParsed.root) !== normalizeComparablePath(rightParsed.root)) {
+    return null;
+  }
+  const leftSegs = leftResolved
+    .slice(leftParsed.root.length)
+    .split(path.sep)
+    .filter((segment) => segment.length > 0);
+  const rightSegs = rightResolved
+    .slice(rightParsed.root.length)
+    .split(path.sep)
+    .filter((segment) => segment.length > 0);
+  const common = [];
+  const minLen = Math.min(leftSegs.length, rightSegs.length);
+  for (let i = 0; i < minLen; i += 1) {
+    if (normalizeComparablePath(leftSegs[i]) !== normalizeComparablePath(rightSegs[i])) {
+      break;
+    }
+    common.push(leftSegs[i]);
+  }
+  if (common.length === 0) {
+    return null;
+  }
+  return path.join(leftParsed.root, ...common);
+};
+
+const shareCommonAncestorAboveNodeModules = (leftRealPath, rightRealPath) => {
+  const leftRoot = getOutermostNodeModulesParent(leftRealPath);
+  const rightRoot = getOutermostNodeModulesParent(rightRealPath);
+  if (leftRoot === null || rightRoot === null) {
+    return false;
+  }
+  if (
+    sameRealPath(leftRoot, rightRoot) ||
+    isPathInsideDir(leftRoot, rightRoot) ||
+    isPathInsideDir(rightRoot, leftRoot)
+  ) {
+    return true;
+  }
+  let cur = getLowestCommonAncestorDir(leftRoot, rightRoot);
+  while (cur !== null) {
+    if (existsSync(path.join(cur, "package.json"))) {
+      return true;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) {
+      break;
+    }
+    cur = parent;
+  }
+  return false;
+};
+
+const formatDuplicateEffectFailure = (otherMeta) => {
+  const dedupeHint = shareCommonAncestorAboveNodeModules(
+    OWN_EFFECT_REALPATH,
+    otherMeta.realPath,
+  )
+    ? "; dedupe with 'npm ls effect', 'npm dedupe', or package.json overrides"
+    : "";
+  return {
+    label: "effect.duplicateInstance",
+    error: `Post-hardening duplicate Effect instance detected: ironcage resolved effect@${OWN_EFFECT_VERSION} at ${OWN_EFFECT_REALPATH}, loaded effect@${otherMeta.version} at ${otherMeta.realPath}${dedupeHint}`,
+  };
 };
 
 let registeredCliContainmentHook = null;
 let hardeningStarted = false;
+let hardeningCompleted = false;
+const loadedModuleFileUrls = new Set();
+
+const checkLoadedPathForDuplicateEffect = (urlOrPath) => {
+  if (OWN_EFFECT_PKG_META === null) {
+    return null;
+  }
+  const fsPath = fileUrlToFsPath(urlOrPath);
+  if (fsPath === null) {
+    return null;
+  }
+  const enclosingMeta = findEnclosingEffectPkgMeta(fsPath);
+  if (enclosingMeta === null || sameRealPath(enclosingMeta.realPath, OWN_EFFECT_REALPATH)) {
+    return null;
+  }
+  return formatDuplicateEffectFailure(enclosingMeta);
+};
+
+if (typeof registerHooks === "function") {
+  registerHooks({
+    load(url, context, nextLoad) {
+      if (typeof url === "string" && url.startsWith("file://")) {
+        if (hardeningCompleted) {
+          const duplicateFailure = checkLoadedPathForDuplicateEffect(url);
+          if (duplicateFailure !== null) {
+            throw formatHardenFailureError(duplicateFailure);
+          }
+        }
+        const loaded = nextLoad(url, context);
+        loadedModuleFileUrls.add(url);
+        return loaded;
+      }
+      return nextLoad(url, context);
+    },
+  });
+}
+
+const collectInspectorLoadedScriptUrls = () => {
+  const urls = [];
+  if (INSPECTOR_MODULE === null || typeof INSPECTOR_MODULE?.Session !== "function") {
+    return urls;
+  }
+  let session = null;
+  try {
+    session = new INSPECTOR_MODULE.Session();
+    session.connect();
+    session.on("Debugger.scriptParsed", (message) => {
+      const scriptUrl = message?.params?.url;
+      if (typeof scriptUrl === "string" && scriptUrl.startsWith("file://")) {
+        urls.push(scriptUrl);
+      }
+    });
+    session.post("Debugger.enable", { maxScriptsCacheSize: 0 });
+    session.post("Debugger.disable");
+  } catch {
+    // Gracefully skip V8 script enumeration when inspector is unavailable
+  } finally {
+    if (session !== null) {
+      try {
+        session.disconnect();
+      } catch {
+        // ignore disconnect errors
+      }
+    }
+  }
+  return urls;
+};
+
+const checkEffectDuplicateInstances = () => {
+  const failures = [];
+  if (OWN_EFFECT_PKG_META === null) {
+    return failures;
+  }
+  const candidates = [
+    ...collectInspectorLoadedScriptUrls(),
+    ...Object.keys(OWN_REQUIRE.cache ?? {}),
+    ...loadedModuleFileUrls,
+  ];
+  const seenRealPaths = new Set();
+  for (const candidate of candidates) {
+    const fsPath = fileUrlToFsPath(candidate);
+    if (fsPath === null) {
+      continue;
+    }
+    const enclosingMeta = findEnclosingEffectPkgMeta(fsPath);
+    if (enclosingMeta === null || sameRealPath(enclosingMeta.realPath, OWN_EFFECT_REALPATH)) {
+      continue;
+    }
+    const normalizedKey = normalizeComparablePath(enclosingMeta.realPath);
+    if (seenRealPaths.has(normalizedKey)) {
+      continue;
+    }
+    seenRealPaths.add(normalizedKey);
+    failures.push(formatDuplicateEffectFailure(enclosingMeta));
+  }
+  return failures;
+};
 
 export const registerCliContainmentHook = (hooks) => {
   if (hardeningStarted) {
@@ -4566,6 +4774,7 @@ export const hardenRuntime = (options = {}) => {
       }
     }
   }
+  hardeningCompleted = true;
   if (throwOnFailure && failed.length > 0) {
     throw formatHardenFailureError(failed[0]);
   }

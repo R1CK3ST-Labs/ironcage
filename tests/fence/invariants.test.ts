@@ -76,6 +76,8 @@ import {
   probeEffectAndZodInstancePrototypesHardened,
   probeEffectConstructorsFrozen,
   probeEffectDiscoverySideEffectFreeAndMemoized,
+  probeEffectDuplicateLoadedCopies,
+  probeEffectDuplicateNoFalsePositives,
   probeEffectModuleFunctionSingletonsHardened,
   probeEffectModuleWalkAndGeneratorClassHardening,
   probeEffectPeerVersionAndDuplicateInstance,
@@ -5021,4 +5023,114 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(v416.zodConfigFrozen).toBe(true);
     expect(v416.failed).toEqual([]);
   }, 60_000);
+
+  it("avoids cwd/argv[1] false positives on unloaded disk Effect copies and passes single-copy (R17-2)", () => {
+    const res = probeEffectDuplicateNoFalsePositives();
+    const CheckSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+      failed: z.array(z.object({ label: z.string(), error: z.string() })),
+    });
+
+    // (1) cwd false positive: app + effect@4.1.4 in cA run from cB with unloaded node_modules/effect@4.1.4 on disk
+    expect(res.cwdFalsePositiveHarden.status, res.cwdFalsePositiveHarden.stderr).toBe(0);
+    const cwdHarden = CheckSchema.parse(JSON.parse(res.cwdFalsePositiveHarden.stdout.trim()));
+    expect(cwdHarden.threw, "unloaded effect in cwd must not trigger duplicateInstance").toBe(
+      false,
+    );
+    expect(cwdHarden.failed).toEqual([]);
+
+    expect(res.cwdFalsePositiveCliHelp.status, res.cwdFalsePositiveCliHelp.stderr).toBe(0);
+    expect(res.cwdFalsePositiveCliHelp.stderr).not.toContain("effect.duplicateInstance");
+
+    // (4a) argv[1] external leg (green): entry script outside IRONCAGE_PACKAGE_ROOT with unloaded disk effect
+    expect(res.argv1ExternalGreen.status, res.argv1ExternalGreen.stderr).toBe(0);
+    const extGreen = CheckSchema.parse(JSON.parse(res.argv1ExternalGreen.stdout.trim()));
+    expect(extGreen.threw, "external argv[1] with unloaded disk effect must pass").toBe(false);
+    expect(extGreen.failed).toEqual([]);
+
+    // (5) Single-copy case -> failed: []
+    expect(res.singleCopyHarden.status, res.singleCopyHarden.stderr).toBe(0);
+    const single = CheckSchema.parse(JSON.parse(res.singleCopyHarden.stdout.trim()));
+    expect(single.threw).toBe(false);
+    expect(single.failed).toEqual([]);
+  }, 60_000);
+
+  it("fails closed on loaded third-party nested, nested ironcage, and external argv[1] duplicate Effect copies via scriptParsed, require.cache, and load hooks (R17-2)", () => {
+    const res = probeEffectDuplicateLoadedCopies();
+    const CheckSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+      failed: z.array(z.object({ label: z.string(), error: z.string() })),
+    });
+
+    // (2) Third-party nested copy: node_modules/pkg-x/node_modules/effect@4.1.4 loaded alongside root effect@4.1.4
+    expect(res.thirdPartyNestedPreHarden.status, res.thirdPartyNestedPreHarden.stderr).toBe(0);
+    const pkgXPreLines = res.thirdPartyNestedPreHarden.stdout.trim().split(/\r?\n/);
+    const pkgXPre = CheckSchema.parse(JSON.parse(pkgXPreLines[pkgXPreLines.length - 1] ?? ""));
+    expect(pkgXPre.threw, "third-party nested effect copy must fail closed").toBe(true);
+    expect(pkgXPre.errorName).toBe("Error");
+    expect(pkgXPre.message).toContain("ironcage/harden check failed (effect.duplicateInstance)");
+    expect(pkgXPre.message).toContain(res.realPaths.pkgXRootEffectRealPath);
+    expect(pkgXPre.message).toContain(res.realPaths.pkgXNestedEffectRealPath);
+    expect(pkgXPre.message).toContain("effect@4.1.4");
+    expect(pkgXPre.message).toContain(
+      "dedupe with 'npm ls effect', 'npm dedupe', or package.json overrides",
+    );
+
+    // (2b) Post-hardening lazy import blocked fail-closed by registerHooks.load before second copy executes
+    expect(res.thirdPartyNestedPostHardenHook.status, res.thirdPartyNestedPostHardenHook.stderr).toBe(
+      0,
+    );
+    expect(
+      res.thirdPartyNestedPostHardenHook.stdout,
+      "second Effect copy must not execute after hardeningCompleted",
+    ).not.toContain("SECOND_EFFECT_EXECUTED");
+    const pkgXPost = z
+      .object({
+        initialFailedCount: z.number(),
+        threw: z.boolean(),
+        errorName: z.string().nullable(),
+        message: z.string().nullable(),
+      })
+      .parse(JSON.parse(res.thirdPartyNestedPostHardenHook.stdout.trim()));
+    expect(pkgXPost.initialFailedCount).toBe(0);
+    expect(pkgXPost.threw).toBe(true);
+    expect(pkgXPost.errorName).toBe("Error");
+    expect(pkgXPost.message).toContain("ironcage/harden check failed (effect.duplicateInstance)");
+    expect(pkgXPost.message).toContain(res.realPaths.pkgXRootEffectRealPath);
+    expect(pkgXPost.message).toContain(res.realPaths.pkgXNestedEffectRealPath);
+
+    // (2c) CJS require.cache observer catches nested copy loaded via createRequire
+    expect(res.thirdPartyNestedCjsPreHarden.status, res.thirdPartyNestedCjsPreHarden.stderr).toBe(0);
+    const pkgXCjs = CheckSchema.parse(JSON.parse(res.thirdPartyNestedCjsPreHarden.stdout.trim()));
+    expect(pkgXCjs.threw, "CJS-required nested effect copy must fail closed").toBe(true);
+    expect(pkgXCjs.message).toContain("ironcage/harden check failed (effect.duplicateInstance)");
+    expect(pkgXCjs.message).toContain(res.realPaths.pkgXNestedEffectRealPath);
+
+    // (3) Nested ironcage copy: consumer root effect@4.1.4 + node_modules/ironcage/node_modules/effect@4.1.4
+    expect(res.nestedIroncageCopy.status, res.nestedIroncageCopy.stderr).toBe(0);
+    const nested = CheckSchema.parse(JSON.parse(res.nestedIroncageCopy.stdout.trim()));
+    expect(nested.threw, "nested ironcage effect copy must fail closed").toBe(true);
+    expect(nested.errorName).toBe("Error");
+    expect(nested.message).toContain("ironcage/harden check failed (effect.duplicateInstance)");
+    expect(nested.message).toContain(res.realPaths.nestedIroncageEffectRealPath);
+    expect(nested.message).toContain(res.realPaths.consumerEffectRealPath);
+    expect(nested.message).toContain(
+      "dedupe with 'npm ls effect', 'npm dedupe', or package.json overrides",
+    );
+
+    // (4b) argv[1] external leg (red): external entry loads second effect copy, omits dedupe hint for unrelated trees
+    expect(res.argv1ExternalRed.status, res.argv1ExternalRed.stderr).toBe(0);
+    const extRed = CheckSchema.parse(JSON.parse(res.argv1ExternalRed.stdout.trim()));
+    expect(extRed.threw, "external argv[1] loading second effect copy must fail closed").toBe(true);
+    expect(extRed.errorName).toBe("Error");
+    expect(extRed.message).toContain("ironcage/harden check failed (effect.duplicateInstance)");
+    expect(extRed.message).toContain(res.realPaths.repoEffectRealPath);
+    expect(extRed.message).toContain(res.realPaths.extEffectRealPath);
+    expect(extRed.message).not.toContain("npm ls effect");
+    expect(extRed.message).not.toContain("npm dedupe");
+  }, 90_000);
 });

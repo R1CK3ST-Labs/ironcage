@@ -300,6 +300,29 @@ export function probeEffectVersionRangeFixtures(): {
   readonly v416NonThrow: CliResult;
 };
 
+export function probeEffectDuplicateNoFalsePositives(): {
+  readonly cwdFalsePositiveHarden: CliResult;
+  readonly cwdFalsePositiveCliHelp: CliResult;
+  readonly argv1ExternalGreen: CliResult;
+  readonly singleCopyHarden: CliResult;
+};
+
+export function probeEffectDuplicateLoadedCopies(): {
+  readonly thirdPartyNestedPreHarden: CliResult;
+  readonly thirdPartyNestedPostHardenHook: CliResult;
+  readonly thirdPartyNestedCjsPreHarden: CliResult;
+  readonly nestedIroncageCopy: CliResult;
+  readonly argv1ExternalRed: CliResult;
+  readonly realPaths: {
+    readonly repoEffectRealPath: string;
+    readonly pkgXRootEffectRealPath: string;
+    readonly pkgXNestedEffectRealPath: string;
+    readonly consumerEffectRealPath: string;
+    readonly nestedIroncageEffectRealPath: string;
+    readonly extEffectRealPath: string;
+  };
+};
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{
