@@ -1611,21 +1611,47 @@ export const fencePlugin = deepFreeze({
           "defineProperties",
           "setPrototypeOf",
         ]);
+        const OBJECT_VALUE_INTROSPECTORS = new Set(["values", "entries"]);
         const REFLECT_MUTATORS = new Set([
           "defineProperty",
           "deleteProperty",
           "set",
           "setPrototypeOf",
         ]);
+        const EFFECT_VALUE_COMBINATORS = new Set([
+          "map",
+          "flatMap",
+          "tap",
+          "andThen",
+        ]);
+        const EFFECT_AMBIENT_SERVICE_COMBINATORS = new Set([
+          "clockWith",
+          "randomWith",
+          "tracerWith",
+          "contextWith",
+          "contextWithEffect",
+          "withFiber",
+          "withFiberSucceed",
+        ]);
+        const COLLECTION_TYPE_NAMES = new Set(["Map", "Set", "WeakMap", "WeakSet"]);
+        const COLLECTION_MUTATOR_METHODS = new Set(["set", "add", "delete", "clear"]);
+        const FUNCTION_BORROW_METHODS = new Set(["call", "apply", "bind"]);
 
         const importedNames = new Set();
         const packageImportedNames = new Set();
         const packageImportSymbols = new Set();
+        const effectNamespaceNames = new Set();
+        const effectNamespaceSymbols = new Set();
+        const effectCombinatorBySym = new Map();
+        const effectPipeStepCbBySym = new Map();
         const aliasedObjectLocals = new Set(["Object"]);
         const aliasedReflectLocals = new Set(["Reflect"]);
         const aliasedObjectMutators = new Set();
+        const aliasedObjectIntrospectors = new Set();
         const aliasedReflectMutators = new Set();
+        const borrowedCollectionMutatorSyms = new Set();
         const protectedSymbols = new Set();
+        const packageDerivedSymbols = new Set();
         const varLinks = [];
         const callLinks = [];
         const externalCallSites = [];
@@ -1639,6 +1665,8 @@ export const fencePlugin = deepFreeze({
         const withResolversHolders = new Set();
         const withResolversResolveMap = new Map();
         const mutationSites = [];
+        const borrowedMutatorSites = [];
+        const objectIntrospectionSites = [];
 
         const unwrapExpr = (node) => {
           let cur = node;
@@ -1802,7 +1830,166 @@ export const fencePlugin = deepFreeze({
           return undefined;
         };
 
-        const extractTsFunctionsFromSymbol = (sym, allowSameFile, visitedSyms = new Set()) => {
+        const isAllowedTsFnDecl = (node, allowSameFile) => {
+          const sf = node?.getSourceFile?.();
+          if (sf === undefined || sf.isDeclarationFile) {
+            return false;
+          }
+          const fileNorm = normalizeFsPath(sf.fileName).replaceAll("\\", "/");
+          if (/(?:^|\/)node_modules\//i.test(fileNorm)) {
+            return false;
+          }
+          if (!allowSameFile && fileNorm === currentFileNorm) {
+            return false;
+          }
+          return true;
+        };
+
+        const extractTsFunctionsFromTsExpr = (
+          rawExpr,
+          allowSameFile,
+          visitedSyms = new Set(),
+          visitedTsNodes = new Set(),
+        ) => {
+          const out = [];
+          const expr = unwrapTsExpr(rawExpr);
+          if (expr === undefined || expr === null || checker === null || visitedTsNodes.has(expr)) {
+            return out;
+          }
+          visitedTsNodes.add(expr);
+          if (
+            (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) &&
+            expr.body !== undefined
+          ) {
+            if (isAllowedTsFnDecl(expr, allowSameFile)) {
+              out.push(expr);
+            }
+            return out;
+          }
+          if (ts.isCallExpression(expr)) {
+            const callee = unwrapTsExpr(expr.expression);
+            if (callee !== undefined) {
+              let targetCallee = callee;
+              if (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) {
+                const methodName = tsPropNameOf(callee);
+                if (methodName === "bind") {
+                  return extractTsFunctionsFromTsExpr(
+                    callee.expression,
+                    allowSameFile,
+                    visitedSyms,
+                    visitedTsNodes,
+                  );
+                }
+                if (methodName === "call" || methodName === "apply") {
+                  targetCallee = unwrapTsExpr(callee.expression) ?? callee;
+                }
+              }
+              const factoryFns = extractTsFunctionsFromTsExpr(
+                targetCallee,
+                allowSameFile,
+                visitedSyms,
+                visitedTsNodes,
+              );
+              for (const factoryFn of factoryFns) {
+                for (const ret of collectTsFunctionReturns(factoryFn)) {
+                  out.push(
+                    ...extractTsFunctionsFromTsExpr(
+                      ret,
+                      allowSameFile,
+                      visitedSyms,
+                      visitedTsNodes,
+                    ),
+                  );
+                }
+              }
+            }
+            return out;
+          }
+          if (ts.isConditionalExpression(expr)) {
+            out.push(
+              ...extractTsFunctionsFromTsExpr(
+                expr.whenTrue,
+                allowSameFile,
+                visitedSyms,
+                visitedTsNodes,
+              ),
+              ...extractTsFunctionsFromTsExpr(
+                expr.whenFalse,
+                allowSameFile,
+                visitedSyms,
+                visitedTsNodes,
+              ),
+            );
+            return out;
+          }
+          if (ts.isBinaryExpression(expr)) {
+            const op = expr.operatorToken.kind;
+            if (
+              op === ts.SyntaxKind.BarBarToken ||
+              op === ts.SyntaxKind.AmpersandAmpersandToken ||
+              op === ts.SyntaxKind.QuestionQuestionToken
+            ) {
+              out.push(
+                ...extractTsFunctionsFromTsExpr(
+                  expr.left,
+                  allowSameFile,
+                  visitedSyms,
+                  visitedTsNodes,
+                ),
+                ...extractTsFunctionsFromTsExpr(
+                  expr.right,
+                  allowSameFile,
+                  visitedSyms,
+                  visitedTsNodes,
+                ),
+              );
+              return out;
+            }
+            if (op === ts.SyntaxKind.CommaToken) {
+              out.push(
+                ...extractTsFunctionsFromTsExpr(
+                  expr.right,
+                  allowSameFile,
+                  visitedSyms,
+                  visitedTsNodes,
+                ),
+              );
+              return out;
+            }
+          }
+          if (ts.isAwaitExpression(expr) || ts.isYieldExpression(expr)) {
+            if (expr.expression !== undefined) {
+              out.push(
+                ...extractTsFunctionsFromTsExpr(
+                  expr.expression,
+                  allowSameFile,
+                  visitedSyms,
+                  visitedTsNodes,
+                ),
+              );
+            }
+            return out;
+          }
+          const exprSym = getTsNodeSymbol(expr);
+          if (exprSym !== undefined) {
+            out.push(
+              ...extractTsFunctionsFromSymbol(
+                exprSym,
+                allowSameFile,
+                visitedSyms,
+                visitedTsNodes,
+              ),
+            );
+          }
+          return out;
+        };
+
+        const extractTsFunctionsFromSymbol = (
+          sym,
+          allowSameFile,
+          visitedSyms = new Set(),
+          visitedTsNodes = new Set(),
+        ) => {
           const out = [];
           if (sym === undefined || checker === null || visitedSyms.has(sym)) {
             return out;
@@ -1812,7 +1999,14 @@ export const fencePlugin = deepFreeze({
           if (aliasExpr !== undefined) {
             const aliasSym = getCalleeTsSymbol(unwrapExpr(aliasExpr));
             if (aliasSym !== undefined) {
-              out.push(...extractTsFunctionsFromSymbol(aliasSym, allowSameFile, visitedSyms));
+              out.push(
+                ...extractTsFunctionsFromSymbol(
+                  aliasSym,
+                  allowSameFile,
+                  visitedSyms,
+                  visitedTsNodes,
+                ),
+              );
             }
           }
           const resolved = unwrapAliasSymbol(sym);
@@ -1826,15 +2020,7 @@ export const fencePlugin = deepFreeze({
             resolved.declarations ??
             (resolved.valueDeclaration !== undefined ? [resolved.valueDeclaration] : []);
           for (const decl of decls) {
-            const sf = decl?.getSourceFile?.();
-            if (sf === undefined || sf.isDeclarationFile) {
-              continue;
-            }
-            const fileNorm = normalizeFsPath(sf.fileName).replaceAll("\\", "/");
-            if (/(?:^|\/)node_modules\//i.test(fileNorm)) {
-              continue;
-            }
-            if (!allowSameFile && fileNorm === currentFileNorm) {
+            if (!isAllowedTsFnDecl(decl, allowSameFile)) {
               continue;
             }
             if (
@@ -1853,25 +2039,27 @@ export const fencePlugin = deepFreeze({
                 ts.isPropertyDeclaration(decl)) &&
               decl.initializer !== undefined
             ) {
-              const init = unwrapTsExpr(decl.initializer);
-              if (
-                init !== undefined &&
-                (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) &&
-                init.body !== undefined
-              ) {
-                out.push(init);
-              } else if (init !== undefined) {
-                const initSym = getTsNodeSymbol(init);
-                if (initSym !== undefined) {
-                  out.push(...extractTsFunctionsFromSymbol(initSym, allowSameFile, visitedSyms));
-                }
-              }
+              out.push(
+                ...extractTsFunctionsFromTsExpr(
+                  decl.initializer,
+                  allowSameFile,
+                  visitedSyms,
+                  visitedTsNodes,
+                ),
+              );
               continue;
             }
             if (ts.isShorthandPropertyAssignment(decl)) {
               const valueSym = checker.getShorthandAssignmentValueSymbol(decl);
               if (valueSym !== undefined) {
-                out.push(...extractTsFunctionsFromSymbol(valueSym, allowSameFile, visitedSyms));
+                out.push(
+                  ...extractTsFunctionsFromSymbol(
+                    valueSym,
+                    allowSameFile,
+                    visitedSyms,
+                    visitedTsNodes,
+                  ),
+                );
               }
             }
           }
@@ -2249,12 +2437,13 @@ export const fencePlugin = deepFreeze({
                       args: callInfo.args,
                       forceSpreadAll: callInfo.forceSpreadAll === true,
                     });
-                    tsSubCalls.push({
-                      calleeSym: targetSym,
-                      args: callInfo.args,
-                      forceSpreadAll: callInfo.forceSpreadAll === true,
-                    });
                   }
+                  tsSubCalls.push({
+                    calleeExpr: callInfo.target,
+                    calleeSym: targetSym,
+                    args: callInfo.args,
+                    forceSpreadAll: callInfo.forceSpreadAll === true,
+                  });
                 }
               }
               let isMutator = false;
@@ -2561,7 +2750,7 @@ export const fencePlugin = deepFreeze({
           let mutates = tsMutationSites.some((target) => isTsExprTainted(target));
           if (!mutates) {
             for (const sub of tsSubCalls) {
-              if (tsLocalFnMap.has(sub.calleeSym)) {
+              if (sub.calleeSym !== undefined && tsLocalFnMap.has(sub.calleeSym)) {
                 continue;
               }
               const subTainted = new Set();
@@ -2580,7 +2769,10 @@ export const fencePlugin = deepFreeze({
               if (subTainted.size === 0 && subSpreadFrom === null) {
                 continue;
               }
-              const targetFns = extractTsFunctionsFromSymbol(sub.calleeSym, true);
+              const targetFns =
+                sub.calleeSym !== undefined
+                  ? extractTsFunctionsFromSymbol(sub.calleeSym, true)
+                  : extractTsFunctionsFromTsExpr(sub.calleeExpr, true);
               if (
                 targetFns.some((targetFn) =>
                   tsFunctionMutatesArgs(targetFn, subTainted, subSpreadFrom, depth + 1, nextActive),
@@ -3708,12 +3900,16 @@ export const fencePlugin = deepFreeze({
               }
               return;
             }
+            let effectiveCallee = callee;
             if (callee.type === "MemberExpression") {
               const methodName =
                 !callee.computed && callee.property.type === "Identifier"
                   ? callee.property.name
                   : staticStringOf(callee.property);
               const receiver = unwrapExpr(callee.object);
+              if (methodName === "call" || methodName === "apply") {
+                effectiveCallee = receiver ?? callee;
+              }
               const fnContainerMethods = new Set([
                 "bind",
                 "at",
@@ -3785,10 +3981,20 @@ export const fencePlugin = deepFreeze({
                 collectFnTargets(node.arguments[0], result, visitedNodes, visitedSyms);
               }
             }
-            const calleeTargets = fnTargetsOfExpr(callee, visitedNodes, visitedSyms);
+            const calleeTargets = fnTargetsOfExpr(effectiveCallee, visitedNodes, visitedSyms);
             for (const localFn of calleeTargets.localFns) {
               for (const ret of localFn.returns) {
                 collectFnTargets(ret, result, visitedNodes, visitedSyms);
+              }
+            }
+            for (const extFn of calleeTargets.externalTsFns) {
+              for (const ret of collectTsFunctionReturns(extFn)) {
+                for (const returnedFn of extractTsFunctionsFromTsExpr(ret, false)) {
+                  if (!result.externalSet.has(returnedFn)) {
+                    result.externalSet.add(returnedFn);
+                    result.externalTsFns.push(returnedFn);
+                  }
+                }
               }
             }
           }
@@ -3807,6 +4013,354 @@ export const fencePlugin = deepFreeze({
           };
           collectFnTargets(rawExpr, result, visitedNodes, visitedSyms);
           return result;
+        };
+
+        const isEffectNamespaceExpr = (rawExpr, seen = new Set()) => {
+          const expr = unwrapExpr(rawExpr);
+          if (expr === null || expr === undefined || seen.has(expr)) {
+            return false;
+          }
+          seen.add(expr);
+          if (expr.type === "Identifier") {
+            if (effectNamespaceNames.has(expr.name)) {
+              return true;
+            }
+            const sym = getTsSymbol(expr);
+            if (sym !== undefined) {
+              if (effectNamespaceSymbols.has(sym)) {
+                return true;
+              }
+              const aliasExpr = fnAliasExprMap.get(sym);
+              if (aliasExpr !== undefined) {
+                return isEffectNamespaceExpr(aliasExpr, seen);
+              }
+            }
+          }
+          return false;
+        };
+
+        const getEffectCombinatorName = (rawCallee, seen = new Set()) => {
+          const expr = unwrapExpr(rawCallee);
+          if (expr === null || expr === undefined || seen.has(expr)) {
+            return null;
+          }
+          seen.add(expr);
+          if (expr.type === "MemberExpression") {
+            const propName =
+              !expr.computed && expr.property.type === "Identifier"
+                ? expr.property.name
+                : staticStringOf(expr.property);
+            if (
+              propName !== null &&
+              (EFFECT_VALUE_COMBINATORS.has(propName) ||
+                EFFECT_AMBIENT_SERVICE_COMBINATORS.has(propName)) &&
+              isEffectNamespaceExpr(expr.object)
+            ) {
+              return propName;
+            }
+            return null;
+          }
+          if (expr.type === "Identifier") {
+            const sym = getTsSymbol(expr);
+            if (sym !== undefined) {
+              const direct = effectCombinatorBySym.get(sym);
+              if (direct !== undefined) {
+                return direct;
+              }
+              const aliasExpr = fnAliasExprMap.get(sym);
+              if (aliasExpr !== undefined) {
+                return getEffectCombinatorName(aliasExpr, seen);
+              }
+            }
+          }
+          return null;
+        };
+
+        const isProtectedEffectValueSource = (rawExpr) => {
+          const expr = unwrapExpr(rawExpr);
+          if (expr === null || expr === undefined) {
+            return false;
+          }
+          if (expr.type === "CallExpression") {
+            const callee = unwrapExpr(expr.callee);
+            if (callee?.type === "MemberExpression" && isEffectNamespaceExpr(callee.object)) {
+              const methodName =
+                !callee.computed && callee.property.type === "Identifier"
+                  ? callee.property.name
+                  : staticStringOf(callee.property);
+              if (methodName === "succeed") {
+                const arg0 = expr.arguments?.[0];
+                return arg0 !== undefined && isProtectedExpr(arg0);
+              }
+              if (methodName === "sync") {
+                const thunk = unwrapExpr(expr.arguments?.[0]);
+                if (
+                  thunk !== null &&
+                  thunk !== undefined &&
+                  (thunk.type === "ArrowFunctionExpression" || thunk.type === "FunctionExpression")
+                ) {
+                  return collectFunctionReturns(thunk).some((ret) => isProtectedExpr(ret));
+                }
+              }
+            }
+          }
+          return isProtectedExpr(expr);
+        };
+
+        const isCollectionType = (type, seen = new Set()) => {
+          if (checker === null || type === null || type === undefined || seen.has(type)) {
+            return false;
+          }
+          seen.add(type);
+          if (typeof type.isUnionOrIntersection === "function" && type.isUnionOrIntersection()) {
+            return (type.types ?? []).some((t) => isCollectionType(t, seen));
+          }
+          const syms = [type.symbol, type.aliasSymbol].filter(Boolean);
+          for (const sym of syms) {
+            if (COLLECTION_TYPE_NAMES.has(sym.name)) {
+              return true;
+            }
+          }
+          if (typeof type.getBaseTypes === "function") {
+            for (const base of type.getBaseTypes() ?? []) {
+              if (isCollectionType(base, seen)) {
+                return true;
+              }
+            }
+          }
+          return false;
+        };
+
+        const isCollectionReceiverExpr = (rawExpr, seen = new Set()) => {
+          const expr = unwrapExpr(rawExpr);
+          if (expr === null || expr === undefined || seen.has(expr)) {
+            return false;
+          }
+          seen.add(expr);
+          if (expr.type === "NewExpression") {
+            const ctor = unwrapExpr(expr.callee);
+            if (ctor?.type === "Identifier" && COLLECTION_TYPE_NAMES.has(ctor.name)) {
+              return true;
+            }
+          }
+          if (expr.type === "MemberExpression") {
+            const propName =
+              !expr.computed && expr.property.type === "Identifier"
+                ? expr.property.name
+                : staticStringOf(expr.property);
+            if (propName === "prototype") {
+              const ctor = unwrapExpr(expr.object);
+              if (ctor?.type === "Identifier" && COLLECTION_TYPE_NAMES.has(ctor.name)) {
+                return true;
+              }
+            }
+          }
+          if (checker !== null) {
+            const exprType = getTsType(expr);
+            if (isCollectionType(exprType)) {
+              return true;
+            }
+          }
+          if (expr.type === "Identifier") {
+            const sym = getTsSymbol(expr);
+            if (sym !== undefined) {
+              const aliasExpr = fnAliasExprMap.get(sym);
+              if (aliasExpr !== undefined && isCollectionReceiverExpr(aliasExpr, seen)) {
+                return true;
+              }
+            }
+          }
+          return false;
+        };
+
+        const isCollectionMutatorExpr = (rawExpr, seen = new Set()) => {
+          const expr = unwrapExpr(rawExpr);
+          if (expr === null || expr === undefined || seen.has(expr)) {
+            return false;
+          }
+          seen.add(expr);
+          if (expr.type === "MemberExpression") {
+            const propName =
+              !expr.computed && expr.property.type === "Identifier"
+                ? expr.property.name
+                : staticStringOf(expr.property);
+            if (propName !== null && COLLECTION_MUTATOR_METHODS.has(propName)) {
+              if (isCollectionReceiverExpr(expr.object)) {
+                return true;
+              }
+            }
+          }
+          if (expr.type === "Identifier") {
+            const sym = getTsSymbol(expr);
+            if (sym !== undefined) {
+              if (borrowedCollectionMutatorSyms.has(sym)) {
+                return true;
+              }
+              const aliasExpr = fnAliasExprMap.get(sym);
+              if (aliasExpr !== undefined && isCollectionMutatorExpr(aliasExpr, seen)) {
+                return true;
+              }
+              const linkedExprs = fnExprLinksBySym.get(sym);
+              if (linkedExprs !== undefined) {
+                for (const linked of linkedExprs) {
+                  if (isCollectionMutatorExpr(linked, seen)) {
+                    return true;
+                  }
+                }
+              }
+            }
+          }
+          return false;
+        };
+
+        const isEffectOrZodRuntimeType = (type, seen = new Set()) => {
+          if (checker === null || type === null || type === undefined || seen.has(type)) {
+            return false;
+          }
+          seen.add(type);
+          if (typeof type.isUnionOrIntersection === "function" && type.isUnionOrIntersection()) {
+            return (type.types ?? []).some((t) => isEffectOrZodRuntimeType(t, seen));
+          }
+          if (isContextServiceType(type)) {
+            return true;
+          }
+          if (
+            checker.getPropertyOfType(type, "~effect/Layer") !== undefined ||
+            checker.getPropertyOfType(type, "_zod") !== undefined
+          ) {
+            return true;
+          }
+          for (const prop of type.getProperties?.() ?? []) {
+            if (
+              typeof prop.name === "string" &&
+              (prop.name.startsWith("~effect/") || prop.name === "_zod")
+            ) {
+              return true;
+            }
+          }
+          const sym = type.symbol;
+          if (sym !== undefined) {
+            const decls =
+              sym.declarations ?? (sym.valueDeclaration !== undefined ? [sym.valueDeclaration] : []);
+            for (const decl of decls) {
+              const fileName = decl?.getSourceFile?.()?.fileName ?? "";
+              if (/[\\/]node_modules[\\/]effect[\\/]dist[\\/](?:Context|Layer)[\\/]/i.test(fileName)) {
+                return true;
+              }
+            }
+          }
+          return false;
+        };
+
+        const isPackageDerivedExpr = (rawNode, visited = new Set()) => {
+          const node = unwrapExpr(rawNode);
+          if (node === null || node === undefined || visited.has(node)) {
+            return false;
+          }
+          visited.add(node);
+          if (node.type === "Identifier") {
+            if (packageImportedNames.has(node.name)) {
+              return true;
+            }
+            const sym = getTsSymbol(node);
+            if (sym !== undefined) {
+              if (packageImportSymbols.has(sym) || packageDerivedSymbols.has(sym)) {
+                return true;
+              }
+            }
+            return isEffectOrZodRuntimeType(getTsType(node));
+          }
+          if (node.type === "MemberExpression") {
+            if (isPackageDerivedExpr(node.object, visited)) {
+              return true;
+            }
+            return isEffectOrZodRuntimeType(getTsType(node));
+          }
+          if (node.type === "CallExpression") {
+            const callee = unwrapExpr(node.callee);
+            if (isPackageImportCallee(callee)) {
+              return true;
+            }
+            if (
+              callee?.type === "ArrowFunctionExpression" ||
+              callee?.type === "FunctionExpression"
+            ) {
+              if (collectFunctionReturns(callee).some((ret) => isPackageDerivedExpr(ret, visited))) {
+                return true;
+              }
+            }
+            const calleeTargets = fnTargetsOfExpr(callee);
+            if (
+              calleeTargets.localFns.some((fnInfo) =>
+                fnInfo.returns.some((ret) => isPackageDerivedExpr(ret, visited)),
+              )
+            ) {
+              return true;
+            }
+            if (callee?.type === "MemberExpression") {
+              const methodName =
+                !callee.computed && callee.property.type === "Identifier"
+                  ? callee.property.name
+                  : staticStringOf(callee.property);
+              if (
+                (methodName === "pipe" ||
+                  methodName === "at" ||
+                  methodName === "slice" ||
+                  methodName === "find" ||
+                  methodName === "get" ||
+                  methodName === "pop" ||
+                  methodName === "shift") &&
+                isPackageDerivedExpr(callee.object, visited)
+              ) {
+                return true;
+              }
+            }
+            return isEffectOrZodRuntimeType(getTsType(node));
+          }
+          if (node.type === "AwaitExpression") {
+            if (
+              node.argument !== null &&
+              node.argument !== undefined &&
+              isPackageDerivedExpr(node.argument, visited)
+            ) {
+              return true;
+            }
+            return isEffectOrZodRuntimeType(getTsType(node));
+          }
+          if (node.type === "YieldExpression") {
+            if (node.argument !== null && node.argument !== undefined) {
+              if (isContextServiceType(getTsType(node.argument))) {
+                return true;
+              }
+              if (isPackageImportCallee(node.argument)) {
+                return true;
+              }
+            }
+            return isEffectOrZodRuntimeType(getTsType(node));
+          }
+          if (node.type === "ConditionalExpression") {
+            return (
+              isPackageDerivedExpr(node.consequent, visited) ||
+              isPackageDerivedExpr(node.alternate, visited)
+            );
+          }
+          if (node.type === "LogicalExpression") {
+            return (
+              isPackageDerivedExpr(node.left, visited) || isPackageDerivedExpr(node.right, visited)
+            );
+          }
+          if (node.type === "SequenceExpression") {
+            const last = node.expressions[node.expressions.length - 1];
+            return isPackageDerivedExpr(last, visited);
+          }
+          if (node.type === "ArrayExpression") {
+            return node.elements.some((elem) =>
+              elem !== null && elem !== undefined
+                ? isPackageDerivedExpr(elem.type === "SpreadElement" ? elem.argument : elem, visited)
+                : false,
+            );
+          }
+          return false;
         };
 
         const recordDestructureObjectProp = (pattern, initNode) => {
@@ -3874,6 +4428,63 @@ export const fencePlugin = deepFreeze({
           }
         };
 
+        const collectParamSymsAt = (fn, indices) => {
+          const syms = [];
+          for (const idx of indices) {
+            const p = fn.params?.[idx];
+            if (p === undefined) {
+              continue;
+            }
+            const ids = [];
+            collectPatternIdentifiers(p, ids);
+            for (const id of ids) {
+              const s = getTsSymbol(id);
+              if (s !== undefined) {
+                syms.push(s);
+              }
+            }
+          }
+          return syms;
+        };
+
+        const registerCallbackLink = ({
+          reportNode,
+          receiverExpr,
+          cbNode,
+          paramIndices,
+          alwaysProtected = false,
+          effectValueSource = false,
+          packageDerived = false,
+        }) => {
+          if (cbNode === null || cbNode === undefined) {
+            return;
+          }
+          if (
+            cbNode.type === "ArrowFunctionExpression" ||
+            cbNode.type === "FunctionExpression"
+          ) {
+            callbackLinks.push({
+              reportNode,
+              receiverExpr,
+              paramSyms: collectParamSymsAt(cbNode, paramIndices),
+              alwaysProtected,
+              effectValueSource,
+              packageDerived,
+            });
+          } else {
+            callbackLinks.push({
+              reportNode,
+              receiverExpr,
+              cbExpr: cbNode,
+              fnSym: getCalleeTsSymbol(cbNode),
+              paramIndices,
+              alwaysProtected,
+              effectValueSource,
+              packageDerived,
+            });
+          }
+        };
+
         return {
           ImportDeclaration(node) {
             if (node.importKind === "type") {
@@ -3881,6 +4492,7 @@ export const fencePlugin = deepFreeze({
             }
             const isPackageImport =
               typeof node.source?.value === "string" && !node.source.value.startsWith(".");
+            const isEffectPkg = node.source?.value === "effect";
             for (const spec of node.specifiers ?? []) {
               if (spec.importKind === "type") {
                 continue;
@@ -3895,6 +4507,17 @@ export const fencePlugin = deepFreeze({
                   protectedSymbols.add(sym);
                   if (isPackageImport) {
                     packageImportSymbols.add(sym);
+                    packageDerivedSymbols.add(sym);
+                  }
+                }
+                if (
+                  isEffectPkg &&
+                  spec.type === "ImportSpecifier" &&
+                  exportedNameOf(spec.imported) === "Effect"
+                ) {
+                  effectNamespaceNames.add(spec.local.name);
+                  if (sym !== undefined) {
+                    effectNamespaceSymbols.add(sym);
                   }
                 }
               }
@@ -3935,10 +4558,53 @@ export const fencePlugin = deepFreeze({
               if (aliasedReflectLocals.has(init.name)) {
                 aliasedReflectLocals.add(node.id.name);
               }
+              if (aliasedObjectIntrospectors.has(init.name)) {
+                aliasedObjectIntrospectors.add(node.id.name);
+              }
+              if (isEffectNamespaceExpr(init)) {
+                const lhsSym = getTsSymbol(node.id);
+                if (lhsSym !== undefined) {
+                  effectNamespaceSymbols.add(lhsSym);
+                }
+              }
+              const initCombinator = getEffectCombinatorName(init);
+              if (initCombinator !== null) {
+                const lhsSym = getTsSymbol(node.id);
+                if (lhsSym !== undefined) {
+                  effectCombinatorBySym.set(lhsSym, initCombinator);
+                }
+              }
+            }
+            if (node.id.type === "Identifier" && init?.type === "MemberExpression") {
+              const propName =
+                !init.computed && init.property.type === "Identifier"
+                  ? init.property.name
+                  : staticStringOf(init.property);
+              const initObj = unwrapExpr(init.object);
+              if (
+                initObj?.type === "Identifier" &&
+                aliasedObjectLocals.has(initObj.name) &&
+                propName !== null &&
+                OBJECT_VALUE_INTROSPECTORS.has(propName)
+              ) {
+                aliasedObjectIntrospectors.add(node.id.name);
+              }
+              if (
+                propName !== null &&
+                (EFFECT_VALUE_COMBINATORS.has(propName) ||
+                  EFFECT_AMBIENT_SERVICE_COMBINATORS.has(propName)) &&
+                isEffectNamespaceExpr(init.object)
+              ) {
+                const lhsSym = getTsSymbol(node.id);
+                if (lhsSym !== undefined) {
+                  effectCombinatorBySym.set(lhsSym, propName);
+                }
+              }
             }
             if (node.id.type === "ObjectPattern" && init?.type === "Identifier") {
               const fromObj = aliasedObjectLocals.has(init.name);
               const fromReflect = aliasedReflectLocals.has(init.name);
+              const fromEffect = isEffectNamespaceExpr(init);
               for (const prop of node.id.properties) {
                 if (prop.type !== "Property") {
                   continue;
@@ -3954,12 +4620,79 @@ export const fencePlugin = deepFreeze({
                   aliasedObjectMutators.add(prop.value.name);
                 }
                 if (
+                  fromObj &&
+                  keyName !== null &&
+                  OBJECT_VALUE_INTROSPECTORS.has(keyName) &&
+                  prop.value.type === "Identifier"
+                ) {
+                  aliasedObjectIntrospectors.add(prop.value.name);
+                }
+                if (
                   fromReflect &&
                   keyName !== null &&
                   REFLECT_MUTATORS.has(keyName) &&
                   prop.value.type === "Identifier"
                 ) {
                   aliasedReflectMutators.add(prop.value.name);
+                }
+                if (
+                  fromEffect &&
+                  keyName !== null &&
+                  (EFFECT_VALUE_COMBINATORS.has(keyName) ||
+                    EFFECT_AMBIENT_SERVICE_COMBINATORS.has(keyName)) &&
+                  prop.value.type === "Identifier"
+                ) {
+                  const valSym = getTsSymbol(prop.value);
+                  if (valSym !== undefined) {
+                    effectCombinatorBySym.set(valSym, keyName);
+                  }
+                }
+              }
+            }
+            if (node.id.type === "ObjectPattern" && isCollectionReceiverExpr(init)) {
+              for (const prop of node.id.properties) {
+                if (prop.type !== "Property") {
+                  continue;
+                }
+                const keyName =
+                  !prop.computed && prop.key.type === "Identifier"
+                    ? prop.key.name
+                    : staticStringOf(prop.key);
+                const bindingId =
+                  prop.value.type === "Identifier"
+                    ? prop.value
+                    : prop.value.type === "AssignmentPattern" &&
+                        prop.value.left?.type === "Identifier"
+                      ? prop.value.left
+                      : null;
+                if (
+                  bindingId !== null &&
+                  keyName !== null &&
+                  COLLECTION_MUTATOR_METHODS.has(keyName)
+                ) {
+                  const valSym = getTsSymbol(bindingId);
+                  if (valSym !== undefined) {
+                    borrowedCollectionMutatorSyms.add(valSym);
+                  }
+                }
+              }
+            }
+            if (
+              node.id.type === "Identifier" &&
+              init?.type === "CallExpression" &&
+              init.arguments.length === 1
+            ) {
+              const initCallInfo = extractCallTargetAndArgs(init);
+              const combName = getEffectCombinatorName(initCallInfo?.target ?? init.callee);
+              const combArgs = initCallInfo?.args ?? init.arguments;
+              if (
+                combName !== null &&
+                EFFECT_VALUE_COMBINATORS.has(combName) &&
+                combArgs.length === 1
+              ) {
+                const lhsSym = getTsSymbol(node.id);
+                if (lhsSym !== undefined) {
+                  effectPipeStepCbBySym.set(lhsSym, unwrapExpr(combArgs[0]));
                 }
               }
             }
@@ -4138,6 +4871,18 @@ export const fencePlugin = deepFreeze({
               "Deleting members on imported bindings or Context service values is banned in src/.",
             );
           },
+          MemberExpression(node) {
+            const propName =
+              !node.computed && node.property.type === "Identifier"
+                ? node.property.name
+                : staticStringOf(node.property);
+            if (propName !== null && FUNCTION_BORROW_METHODS.has(propName)) {
+              borrowedMutatorSites.push({
+                reportNode: node,
+                fnExpr: node.object,
+              });
+            }
+          },
           CallExpression(node) {
             const callee = unwrapExpr(node.callee);
             if (callee === null || callee === undefined) {
@@ -4165,6 +4910,65 @@ export const fencePlugin = deepFreeze({
                   calleeExpr: callInfo.target,
                   calleeSym: targetSym,
                   args: callInfo.args,
+                });
+              }
+            }
+            const effectiveTarget = callInfo?.target ?? callee;
+            const effectiveArgs = callInfo?.args ?? node.arguments ?? [];
+            const effectCombinator = getEffectCombinatorName(effectiveTarget);
+            if (effectCombinator !== null) {
+              if (
+                EFFECT_AMBIENT_SERVICE_COMBINATORS.has(effectCombinator) &&
+                effectiveArgs.length >= 1
+              ) {
+                registerCallbackLink({
+                  reportNode: node,
+                  receiverExpr: null,
+                  cbNode: unwrapExpr(effectiveArgs[0]),
+                  paramIndices: [0],
+                  alwaysProtected: true,
+                  packageDerived: true,
+                });
+              } else if (
+                EFFECT_VALUE_COMBINATORS.has(effectCombinator) &&
+                effectiveArgs.length >= 2
+              ) {
+                registerCallbackLink({
+                  reportNode: node,
+                  receiverExpr: effectiveArgs[0],
+                  cbNode: unwrapExpr(effectiveArgs[1]),
+                  paramIndices: [0],
+                  effectValueSource: true,
+                });
+              }
+            }
+            let isObjectIntrospectorCall = false;
+            if (
+              effectiveTarget?.type === "Identifier" &&
+              aliasedObjectIntrospectors.has(effectiveTarget.name)
+            ) {
+              isObjectIntrospectorCall = true;
+            } else if (effectiveTarget?.type === "MemberExpression") {
+              const targetProp =
+                !effectiveTarget.computed && effectiveTarget.property.type === "Identifier"
+                  ? effectiveTarget.property.name
+                  : staticStringOf(effectiveTarget.property);
+              const targetObj = unwrapExpr(effectiveTarget.object);
+              if (
+                targetObj?.type === "Identifier" &&
+                aliasedObjectLocals.has(targetObj.name) &&
+                targetProp !== null &&
+                OBJECT_VALUE_INTROSPECTORS.has(targetProp)
+              ) {
+                isObjectIntrospectorCall = true;
+              }
+            }
+            if (isObjectIntrospectorCall && effectiveArgs.length > 0) {
+              const firstArg = effectiveArgs[0];
+              if (firstArg !== undefined) {
+                objectIntrospectionSites.push({
+                  reportNode: node,
+                  targetNode: firstArg.type === "SpreadElement" ? firstArg.argument : firstArg,
                 });
               }
             }
@@ -4230,6 +5034,47 @@ export const fencePlugin = deepFreeze({
                     cur = unwrapExpr(cur.object);
                   }
                 }
+                if (methodName === "pipe") {
+                  for (const pipeArgRaw of node.arguments ?? []) {
+                    const pipeArg = unwrapExpr(pipeArgRaw);
+                    if (pipeArg === null || pipeArg === undefined) {
+                      continue;
+                    }
+                    if (pipeArg.type === "CallExpression") {
+                      const pipeCallInfo = extractCallTargetAndArgs(pipeArg);
+                      const pipeComb = getEffectCombinatorName(
+                        pipeCallInfo?.target ?? pipeArg.callee,
+                      );
+                      const pipeArgs = pipeCallInfo?.args ?? pipeArg.arguments ?? [];
+                      if (
+                        pipeComb !== null &&
+                        EFFECT_VALUE_COMBINATORS.has(pipeComb) &&
+                        pipeArgs.length === 1
+                      ) {
+                        registerCallbackLink({
+                          reportNode: node,
+                          receiverExpr: callee.object,
+                          cbNode: unwrapExpr(pipeArgs[0]),
+                          paramIndices: [0],
+                          effectValueSource: true,
+                        });
+                      }
+                    } else if (pipeArg.type === "Identifier") {
+                      const stepSym = getTsSymbol(pipeArg);
+                      const stepCb =
+                        stepSym !== undefined ? effectPipeStepCbBySym.get(stepSym) : undefined;
+                      if (stepCb !== undefined) {
+                        registerCallbackLink({
+                          reportNode: node,
+                          receiverExpr: callee.object,
+                          cbNode: stepCb,
+                          paramIndices: [0],
+                          effectValueSource: true,
+                        });
+                      }
+                    }
+                  }
+                }
                 const iterMethods = new Set([
                   "forEach",
                   "map",
@@ -4241,43 +5086,18 @@ export const fencePlugin = deepFreeze({
                   "flatMap",
                 ]);
                 const cbNode = unwrapExpr(node.arguments[0]);
-                const collectParamSymsAt = (fn, indices) => {
-                  const syms = [];
-                  for (const idx of indices) {
-                    const p = fn.params?.[idx];
-                    if (p === undefined) {
-                      continue;
-                    }
-                    const ids = [];
-                    collectPatternIdentifiers(p, ids);
-                    for (const id of ids) {
-                      const s = getTsSymbol(id);
-                      if (s !== undefined) {
-                        syms.push(s);
-                      }
-                    }
-                  }
-                  return syms;
-                };
-                if (iterMethods.has(methodName) && cbNode !== null && cbNode !== undefined) {
-                  if (
-                    cbNode.type === "ArrowFunctionExpression" ||
-                    cbNode.type === "FunctionExpression"
-                  ) {
-                    callbackLinks.push({
-                      reportNode: node,
-                      receiverExpr: callee.object,
-                      paramSyms: collectParamSymsAt(cbNode, [0, 2]),
-                    });
-                  } else {
-                    callbackLinks.push({
-                      reportNode: node,
-                      receiverExpr: callee.object,
-                      cbExpr: cbNode,
-                      fnSym: getCalleeTsSymbol(cbNode),
-                      paramIndices: [0, 2],
-                    });
-                  }
+                if (
+                  iterMethods.has(methodName) &&
+                  !isEffectNamespaceExpr(callee.object) &&
+                  cbNode !== null &&
+                  cbNode !== undefined
+                ) {
+                  registerCallbackLink({
+                    reportNode: node,
+                    receiverExpr: callee.object,
+                    cbNode,
+                    paramIndices: [0, 2],
+                  });
                 } else if (
                   (methodName === "then" || methodName === "catch") &&
                   cbNode !== null &&
@@ -4291,64 +5111,31 @@ export const fencePlugin = deepFreeze({
                     if (promiseCb === null || promiseCb === undefined) {
                       continue;
                     }
-                    if (
-                      promiseCb.type === "ArrowFunctionExpression" ||
-                      promiseCb.type === "FunctionExpression"
-                    ) {
-                      callbackLinks.push({
-                        reportNode: node,
-                        receiverExpr: callee.object,
-                        paramSyms: collectParamSymsAt(promiseCb, [0]),
-                      });
-                    } else {
-                      callbackLinks.push({
-                        reportNode: node,
-                        receiverExpr: callee.object,
-                        cbExpr: promiseCb,
-                        fnSym: getCalleeTsSymbol(promiseCb),
-                        paramIndices: [0],
-                      });
-                    }
+                    registerCallbackLink({
+                      reportNode: node,
+                      receiverExpr: callee.object,
+                      cbNode: promiseCb,
+                      paramIndices: [0],
+                    });
                   }
                 } else if (
                   (methodName === "reduce" || methodName === "reduceRight") &&
                   cbNode !== null &&
                   cbNode !== undefined
                 ) {
-                  if (
-                    cbNode.type === "ArrowFunctionExpression" ||
-                    cbNode.type === "FunctionExpression"
-                  ) {
-                    callbackLinks.push({
+                  registerCallbackLink({
+                    reportNode: node,
+                    receiverExpr: callee.object,
+                    cbNode,
+                    paramIndices: [0, 1, 3],
+                  });
+                  if (node.arguments[1] !== undefined) {
+                    registerCallbackLink({
                       reportNode: node,
-                      receiverExpr: callee.object,
-                      paramSyms: collectParamSymsAt(cbNode, [0, 1, 3]),
+                      receiverExpr: node.arguments[1],
+                      cbNode,
+                      paramIndices: [0],
                     });
-                    if (node.arguments[1] !== undefined) {
-                      callbackLinks.push({
-                        reportNode: node,
-                        receiverExpr: node.arguments[1],
-                        paramSyms: collectParamSymsAt(cbNode, [0]),
-                      });
-                    }
-                  } else {
-                    const cbSym = getCalleeTsSymbol(cbNode);
-                    callbackLinks.push({
-                      reportNode: node,
-                      receiverExpr: callee.object,
-                      cbExpr: cbNode,
-                      fnSym: cbSym,
-                      paramIndices: [0, 1, 3],
-                    });
-                    if (node.arguments[1] !== undefined) {
-                      callbackLinks.push({
-                        reportNode: node,
-                        receiverExpr: node.arguments[1],
-                        cbExpr: cbNode,
-                        fnSym: cbSym,
-                        paramIndices: [0],
-                      });
-                    }
                   }
                 }
               }
@@ -4525,7 +5312,12 @@ export const fencePlugin = deepFreeze({
                 }
               }
               for (const cb of callbackLinks) {
-                if (!isProtectedExpr(cb.receiverExpr)) {
+                const cbProtected = cb.alwaysProtected
+                  ? true
+                  : cb.effectValueSource
+                    ? isProtectedEffectValueSource(cb.receiverExpr)
+                    : isProtectedExpr(cb.receiverExpr);
+                if (!cbProtected) {
                   continue;
                 }
                 if (Array.isArray(cb.paramSyms)) {
@@ -4550,6 +5342,91 @@ export const fencePlugin = deepFreeze({
                 }
               }
             }
+            if (objectIntrospectionSites.length > 0) {
+              let pkgChanged = true;
+              while (pkgChanged) {
+                pkgChanged = false;
+                for (const link of varLinks) {
+                  if (!packageDerivedSymbols.has(link.sym) && isPackageDerivedExpr(link.expr)) {
+                    packageDerivedSymbols.add(link.sym);
+                    pkgChanged = true;
+                  }
+                }
+                for (const call of callLinks) {
+                  const targetLocalFns =
+                    call.paramSpecs !== undefined
+                      ? [{ paramSpecs: call.paramSpecs, returns: [] }]
+                      : fnTargetsOfExpr(call.calleeExpr).localFns;
+                  if (targetLocalFns.length === 0) {
+                    continue;
+                  }
+                  for (const fnInfo of targetLocalFns) {
+                    let spreadFrom = null;
+                    for (let argIdx = 0; argIdx < call.args.length; argIdx += 1) {
+                      const arg = call.args[argIdx];
+                      if (arg === undefined) {
+                        continue;
+                      }
+                      const isSpread = arg.type === "SpreadElement";
+                      const rawArg = isSpread ? arg.argument : arg;
+                      if (!isPackageDerivedExpr(rawArg)) {
+                        continue;
+                      }
+                      if (isSpread && spreadFrom === null) {
+                        spreadFrom = argIdx;
+                      }
+                      for (let pIdx = 0; pIdx < fnInfo.paramSpecs.length; pIdx += 1) {
+                        const spec = fnInfo.paramSpecs[pIdx];
+                        const matches =
+                          pIdx === argIdx ||
+                          (spreadFrom !== null && pIdx >= spreadFrom) ||
+                          (spec.isRest && (argIdx >= pIdx || spreadFrom !== null));
+                        if (!matches) {
+                          continue;
+                        }
+                        for (const paramSym of spec.syms) {
+                          if (!packageDerivedSymbols.has(paramSym)) {
+                            packageDerivedSymbols.add(paramSym);
+                            pkgChanged = true;
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                for (const cb of callbackLinks) {
+                  const cbPkgDerived = cb.packageDerived
+                    ? true
+                    : cb.effectValueSource
+                      ? isProtectedEffectValueSource(cb.receiverExpr) &&
+                        isPackageDerivedExpr(cb.receiverExpr)
+                      : isPackageDerivedExpr(cb.receiverExpr);
+                  if (!cbPkgDerived) {
+                    continue;
+                  }
+                  if (Array.isArray(cb.paramSyms)) {
+                    for (const paramSym of cb.paramSyms) {
+                      if (!packageDerivedSymbols.has(paramSym)) {
+                        packageDerivedSymbols.add(paramSym);
+                        pkgChanged = true;
+                      }
+                    }
+                  } else if (cb.cbExpr !== undefined && Array.isArray(cb.paramIndices)) {
+                    const targetLocalFns = fnTargetsOfExpr(cb.cbExpr).localFns;
+                    for (const fnInfo of targetLocalFns) {
+                      for (const idx of cb.paramIndices) {
+                        for (const paramSym of fnInfo.paramSpecs[idx]?.syms ?? []) {
+                          if (!packageDerivedSymbols.has(paramSym)) {
+                            packageDerivedSymbols.add(paramSym);
+                            pkgChanged = true;
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
             for (const site of mutationSites) {
               if (site.identifierOnly) {
                 const target = unwrapExpr(site.targetNode);
@@ -4564,6 +5441,24 @@ export const fencePlugin = deepFreeze({
               }
               if (isProtectedExpr(site.targetNode)) {
                 context.report({ node: site.reportNode, message: site.message });
+              }
+            }
+            for (const site of borrowedMutatorSites) {
+              if (isCollectionMutatorExpr(site.fnExpr)) {
+                context.report({
+                  node: site.reportNode,
+                  message:
+                    "Borrowing Map/Set/WeakMap/WeakSet mutators via .call/.apply/.bind is banned in src/.",
+                });
+              }
+            }
+            for (const site of objectIntrospectionSites) {
+              if (isPackageDerivedExpr(site.targetNode)) {
+                context.report({
+                  node: site.reportNode,
+                  message:
+                    "Inspecting Effect/Zod bindings or package-factory values via Object.values/Object.entries is banned in src/.",
+                });
               }
             }
             for (const extCall of externalCallSites) {
@@ -4601,12 +5496,17 @@ export const fencePlugin = deepFreeze({
             }
             const reportedCallbackNodes = new Set();
             for (const cb of callbackLinks) {
+              const cbProtected = cb.alwaysProtected
+                ? true
+                : cb.effectValueSource
+                  ? isProtectedEffectValueSource(cb.receiverExpr)
+                  : isProtectedExpr(cb.receiverExpr);
               if (
                 cb.cbExpr === undefined ||
                 !Array.isArray(cb.paramIndices) ||
                 cb.reportNode === undefined ||
                 reportedCallbackNodes.has(cb.reportNode) ||
-                !isProtectedExpr(cb.receiverExpr)
+                !cbProtected
               ) {
                 continue;
               }

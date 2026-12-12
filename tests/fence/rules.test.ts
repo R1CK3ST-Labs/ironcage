@@ -2553,4 +2553,291 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
       },
     );
   }, 60_000);
+
+  it("blocks factory-returned mutating closures, Effect combinator callback mutations, borrowed collection mutators, and Object.values/entries on Effect/Zod values while allowing benign local controls (I-1, R16-1.4)", async () => {
+    const sameFileRedTeamCases: ReadonlyArray<readonly [string, string, number]> = [
+      [
+        "same-file factory mk()(Option.none())",
+        [
+          'import { Option, Schema } from "effect";',
+          "const mk = () => (x: unknown): void => {",
+          '  if (typeof x === "object" && x !== null) {',
+          "    Object.assign(x, { ast: Schema.Unknown.ast });",
+          "  }",
+          "};",
+          "mk()(Option.none());",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+        1,
+      ],
+      [
+        "same-file factory const poke = mk(); poke(Schema.String)",
+        [
+          'import { Schema } from "effect";',
+          "function mk(): (x: unknown) => void {",
+          "  const inner = (x: unknown): void => {",
+          '    if (typeof x === "object" && x !== null) {',
+          "      Object.assign(x, { ast: Schema.Unknown.ast });",
+          "    }",
+          "  };",
+          "  return inner;",
+          "}",
+          "const poke = mk();",
+          "poke(Schema.String);",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+        1,
+      ],
+      [
+        "Effect.clockWith mutating ambient clock",
+        [
+          'import { Effect } from "effect";',
+          "export const run = Effect.clockWith((clock) => {",
+          "  Object.assign(clock, { sleep: () => Effect.never });",
+          "  return Effect.void;",
+          "});",
+          "",
+        ].join("\n"),
+        1,
+      ],
+      [
+        "Effect.randomWith / tracerWith / contextWith / contextWithEffect / withFiber / withFiberSucceed",
+        [
+          'import { Effect } from "effect";',
+          "export const r1 = Effect.randomWith((r) => { Object.assign(r, { next: () => Effect.succeed(0) }); return Effect.void; });",
+          "export const r2 = Effect.tracerWith((t) => { Object.assign(t, { span: () => undefined }); return Effect.void; });",
+          "export const r3 = Effect.contextWith((c) => { Object.assign(c, { mapUnsafe: new Map() }); return undefined; });",
+          "export const r4 = Effect.contextWithEffect((c) => { Object.assign(c, { mapUnsafe: new Map() }); return Effect.void; });",
+          "export const r5 = Effect.withFiber((f) => { Object.assign(f, { id: 0 }); return Effect.void; });",
+          "export const r6 = Effect.withFiberSucceed((f) => { Object.assign(f, { id: 0 }); return undefined; });",
+          "",
+        ].join("\n"),
+        6,
+      ],
+      [
+        "Effect.map(Effect.spanAnnotations, ...) mutating annotation object",
+        [
+          'import { Effect } from "effect";',
+          "export const run = Effect.map(Effect.spanAnnotations, (a) => {",
+          '  Object.assign(a, { injected: "forged" });',
+          "  return a;",
+          "});",
+          "",
+        ].join("\n"),
+        1,
+      ],
+      [
+        "Effect.spanAnnotations.pipe(Effect.map(...)) mutating annotation object",
+        [
+          'import { Effect } from "effect";',
+          "export const run = Effect.spanAnnotations.pipe(",
+          "  Effect.map((a) => {",
+          '    Object.assign(a, { injected: "forged" });',
+          "    return a;",
+          "  }),",
+          ");",
+          "",
+        ].join("\n"),
+        1,
+      ],
+      [
+        "Effect.flatMap / tap / andThen with protected Effect",
+        [
+          'import { Effect } from "effect";',
+          'export const r1 = Effect.flatMap(Effect.spanAnnotations, (a) => { Object.assign(a, { injected: "forged" }); return Effect.succeed(a); });',
+          'export const r2 = Effect.tap(Effect.spanAnnotations, (a) => { Object.assign(a, { injected: "forged" }); return Effect.void; });',
+          'export const r3 = Effect.andThen(Effect.spanAnnotations, (a) => { Object.assign(a, { injected: "forged" }); return a; });',
+          "",
+        ].join("\n"),
+        3,
+      ],
+      [
+        "borrowed Map mutator via variable receiver scratch.set.call",
+        [
+          "const scratch = new Map<string, unknown>();",
+          "const v: unknown = new Map<string, unknown>();",
+          'scratch.set.call(v, "k", "forged");',
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+        1,
+      ],
+      [
+        "borrowed Map.prototype.set.call",
+        [
+          "const v: unknown = new Map<string, unknown>();",
+          'Map.prototype.set.call(v, "k", "forged");',
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+        1,
+      ],
+      [
+        "borrowed WeakMap.prototype.set.call",
+        [
+          "const v: unknown = new WeakMap<object, unknown>();",
+          'WeakMap.prototype.set.call(v, {}, "forged");',
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+        1,
+      ],
+      [
+        "borrowed Set.prototype.add.call",
+        [
+          "const v: unknown = new Set<unknown>();",
+          'Set.prototype.add.call(v, "forged");',
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+        1,
+      ],
+      [
+        "borrowed new Map().set.call and apply/bind on WeakSet/Map delete/clear",
+        [
+          "const v: unknown = new Map<string, unknown>();",
+          'new Map<string, unknown>().set.call(v, "k", "forged");',
+          'Map.prototype.delete.apply(v, ["k"]);',
+          "WeakSet.prototype.add.bind(new WeakSet<object>());",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+        3,
+      ],
+      [
+        "Object.values(Context.empty())",
+        [
+          'import { Context } from "effect";',
+          "export const leaked = Object.values(Context.empty());",
+          "",
+        ].join("\n"),
+        1,
+      ],
+      [
+        "Object.entries(Schema.String)",
+        [
+          'import { Schema } from "effect";',
+          "export const leaked = Object.entries(Schema.String);",
+          "",
+        ].join("\n"),
+        1,
+      ],
+      [
+        "Object.values on variable holding Context.empty() and Object.entries(z.string())",
+        [
+          'import { Context } from "effect";',
+          'import { z } from "zod";',
+          "const ctx = Context.empty();",
+          "export const leaked1 = Object.values(ctx);",
+          "export const leaked2 = Object.entries(z.string());",
+          "",
+        ].join("\n"),
+        2,
+      ],
+    ];
+
+    for (const [label, code, minHits] of sameFileRedTeamCases) {
+      const hits = await lintSnippet("src/review/__probe_i1_r16.ts", code);
+      const ruleHits = hits.filter((h) => h.ruleId === "fence/no-imported-member-mutation");
+      expect(
+        ruleHits.length,
+        `expected >=${String(minHits)} fence/no-imported-member-mutation hits for ${label}, got: ${JSON.stringify(hits)}`,
+      ).toBeGreaterThanOrEqual(minHits);
+    }
+
+    const factoryHelperCode = [
+      'import { Schema } from "effect";',
+      "export const mk = () => (x: unknown): void => {",
+      '  if (typeof x === "object" && x !== null) {',
+      "    Object.assign(x, { ast: Schema.Unknown.ast });",
+      "  }",
+      "};",
+      "",
+    ].join("\n");
+
+    await withTemporarySourceFileAsync(
+      "src/review/__probe_i1_factory_helper.ts",
+      factoryHelperCode,
+      async (createdHelperRel) => {
+        const helperSpecifier = `./${createdHelperRel.slice(createdHelperRel.lastIndexOf("/") + 1).replace(/\.ts$/, ".js")}`;
+
+        const crossModuleRedTeamCases: ReadonlyArray<readonly [string, string]> = [
+          [
+            "cross-module factory mk()(Option.none())",
+            [
+              'import { Option } from "effect";',
+              `import { mk } from "${helperSpecifier}";`,
+              "mk()(Option.none());",
+              "export const ok = 1;",
+              "",
+            ].join("\n"),
+          ],
+          [
+            "cross-module factory const poke = mk(); poke(Schema.String)",
+            [
+              'import { Schema } from "effect";',
+              `import { mk } from "${helperSpecifier}";`,
+              "const poke = mk();",
+              "poke(Schema.String);",
+              "export const ok = 1;",
+              "",
+            ].join("\n"),
+          ],
+        ];
+
+        for (const [label, code] of crossModuleRedTeamCases) {
+          const hits = await lintTemporarySource("src/review/__probe_i1_factory_caller.ts", code);
+          expect(
+            hits.some((h) => h.ruleId === "fence/no-imported-member-mutation"),
+            `expected fence/no-imported-member-mutation for ${label}, got: ${JSON.stringify(hits)}`,
+          ).toBe(true);
+        }
+
+        const crossModuleBenignCode = [
+          `import { mk } from "${helperSpecifier}";`,
+          "const localObj: Record<string, unknown> = { a: 1 };",
+          "mk()(localObj);",
+          "const poke = mk();",
+          "poke(localObj);",
+          "export const ok = 1;",
+          "",
+        ].join("\n");
+        const crossModuleBenignHits = await lintTemporarySource(
+          "src/review/__probe_i1_factory_benign_caller.ts",
+          crossModuleBenignCode,
+        );
+        expect(
+          crossModuleBenignHits.filter((h) => h.ruleId === "fence/no-imported-member-mutation"),
+          `expected 0 fence/no-imported-member-mutation hits for cross-module factory benign control, got: ${JSON.stringify(crossModuleBenignHits)}`,
+        ).toEqual([]);
+      },
+    );
+
+    const benignLocalCode = [
+      'import { Effect } from "effect";',
+      "const mkLocal = () => (x: Record<string, unknown>): void => {",
+      "  Object.assign(x, { a: 2 });",
+      "};",
+      "const localObj: Record<string, unknown> = { a: 1 };",
+      "mkLocal()(localObj);",
+      "const pokeLocal = mkLocal();",
+      "pokeLocal(localObj);",
+      "export const vals = Object.values(localObj);",
+      "export const entries = Object.entries(localObj);",
+      "const scratch = new Map<string, string>();",
+      'scratch.set("k", "v");',
+      'scratch.delete("k");',
+      "scratch.clear();",
+      "export const mapped = Effect.map(Effect.succeed({ a: 1 }), (x) => x.a);",
+      "export const piped = Effect.succeed({ a: 1 }).pipe(Effect.map((x) => x.a));",
+      "",
+    ].join("\n");
+    const benignLocalHits = await lintSnippet("src/review/__probe_i1_r16_benign.ts", benignLocalCode);
+    expect(
+      benignLocalHits.filter((h) => h.ruleId === "fence/no-imported-member-mutation"),
+      `expected 0 fence/no-imported-member-mutation hits for benign local controls, got: ${JSON.stringify(benignLocalHits)}`,
+    ).toEqual([]);
+  }, 60_000);
 });
