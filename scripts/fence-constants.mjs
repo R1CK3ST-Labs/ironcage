@@ -317,6 +317,11 @@ export const EAGER_KNOWN_GLOBAL_ACCESSORS = Object.freeze([
 ]);
 
 const EAGER_KNOWN_GLOBAL_ACCESSOR_SET = new Set(EAGER_KNOWN_GLOBAL_ACCESSORS);
+const SNAPSHOT_KNOWN_GLOBAL_ACCESSOR_SET = new Set([
+  ...EAGER_KNOWN_GLOBAL_ACCESSORS,
+  "process",
+  "console",
+]);
 
 const freezeReadonlyCollection = (collection, methods) => {
   const mutator = Object.freeze(() => {
@@ -335,7 +340,12 @@ const freezeReadonlyCollection = (collection, methods) => {
 
 const collectInitialGlobalValueSnapshot = () => {
   const values = new Set();
-  for (const key of Reflect.ownKeys(globalThis)) {
+  const rootKeys = new Set([
+    ...LOCKED_GLOBAL_DENYLIST,
+    ...UNLOCK_ELIGIBLE_HOST_GLOBALS,
+    ...Object.getOwnPropertySymbols(globalThis),
+  ]);
+  for (const key of rootKeys) {
     const desc = Object.getOwnPropertyDescriptor(globalThis, key);
     if (desc === undefined) {
       continue;
@@ -343,7 +353,7 @@ const collectInitialGlobalValueSnapshot = () => {
     let value;
     if ("value" in desc) {
       value = desc.value;
-    } else if (typeof key === "string" && EAGER_KNOWN_GLOBAL_ACCESSOR_SET.has(key)) {
+    } else if (typeof key === "string" && SNAPSHOT_KNOWN_GLOBAL_ACCESSOR_SET.has(key)) {
       try {
         value = globalThis[key];
       } catch {
@@ -353,11 +363,40 @@ const collectInitialGlobalValueSnapshot = () => {
       continue;
     }
     if (
-      value !== null &&
-      value !== undefined &&
-      (typeof value === "object" || typeof value === "function")
+      value === null ||
+      value === undefined ||
+      (typeof value !== "object" && typeof value !== "function")
     ) {
-      values.add(value);
+      continue;
+    }
+    values.add(value);
+    if (value === globalThis || value === globalThis.global) {
+      continue;
+    }
+    let memberKeys;
+    try {
+      memberKeys = Reflect.ownKeys(value);
+    } catch {
+      continue;
+    }
+    for (const memberKey of memberKeys) {
+      let memberDesc;
+      try {
+        memberDesc = Object.getOwnPropertyDescriptor(value, memberKey);
+      } catch {
+        continue;
+      }
+      if (memberDesc === undefined || !("value" in memberDesc)) {
+        continue;
+      }
+      const memberValue = memberDesc.value;
+      if (
+        memberValue !== null &&
+        memberValue !== undefined &&
+        (typeof memberValue === "object" || typeof memberValue === "function")
+      ) {
+        values.add(memberValue);
+      }
     }
   }
   return freezeReadonlyCollection(values, ["add", "delete", "clear"]);

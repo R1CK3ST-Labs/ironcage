@@ -1,4 +1,4 @@
-import type { Console, Effect, Exit, Fiber, Layer } from "effect";
+import type { ConfigProvider, Console, Effect, Exit, Fiber, Layer } from "effect";
 
 export interface ContainedRuntimeCacheKeys {
   readonly loggers?: string | null;
@@ -16,14 +16,16 @@ export interface ContainedRuntimeDeps {
 }
 
 export const silentConsole: Console.Console;
+export const CONTAINED_CONFIG_PROVIDER: ConfigProvider.ConfigProvider;
+export const CONTAINED_LOGGER_LAYER: Layer.Layer<never>;
 export const CLI_CONTAINMENT_LAYER: Layer.Layer<never>;
 
 /**
  * Install the CLI root-default containment hook on `Logger.CurrentLoggers`, `Console.Console`,
  * and `ConfigProvider.ConfigProvider`. Must be called before `hardenRuntime()`; throws an
- * `Error` if any of those references is already frozen, non-extensible, or has a
- * non-configurable `defaultValue` / `"~effect/Context/defaultValue"` descriptor. Idempotent
- * once installed.
+ * `Error` if hardening has already started or any of those references is already frozen,
+ * non-extensible, or has a non-configurable `defaultValue` / `"~effect/Context/defaultValue"`
+ * descriptor. Idempotent once installed.
  */
 export function installCliRootContainmentHook(): void;
 
@@ -33,6 +35,25 @@ export function isRegisteredCliContainmentGetter(
   key: string,
   getter: unknown,
 ): boolean;
+
+/** @internal */
+export function isRegisteredCliContainmentDefaultValue(ref: unknown, fn: unknown): boolean;
+
+/** @internal */
+export function upgradeCliContainmentDefault(
+  ref: unknown,
+  upgrader: (
+    cachedValue: unknown,
+    defaultValueFn: () => unknown,
+  ) => { readonly cachedValue: unknown; readonly defaultValueFn: () => unknown },
+): unknown;
+
+/** @internal */
+export function getCliContainmentFallback(ref: unknown): {
+  readonly cachedValue: unknown;
+  readonly defaultValueFn: () => unknown;
+  readonly sealed: boolean;
+} | null;
 
 /**
  * Run `effect` with CLI root defaults contained. Never throws synchronously on hook-ordering

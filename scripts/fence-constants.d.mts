@@ -20,7 +20,12 @@ export const LOCKED_HOST_GLOBAL_NAMES: readonly string[];
 export const LOCKED_GLOBAL_DENYLIST: readonly string[];
 /** @internal */
 export const EAGER_KNOWN_GLOBAL_ACCESSORS: readonly string[];
-/** @internal */
+/**
+ * Depth-0 + Depth-1 own-data-property value snapshot of platform/runtime globals
+ * (`LOCKED_GLOBAL_DENYLIST` ∪ `UNLOCK_ELIGIBLE_HOST_GLOBALS` ∪ own `globalThis` Symbols,
+ * excluding Depth-1 expansion of `globalThis`/`global`).
+ * @internal
+ */
 export const INITIAL_GLOBAL_VALUE_SNAPSHOT: ReadonlySet<object>;
 /** @internal */
 export const INITIAL_ELIGIBLE_HOST_GLOBAL_VALUES: ReadonlyMap<string, unknown>;

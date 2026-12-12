@@ -5472,30 +5472,24 @@ export const probeLeafModuleIsolationAndOneShotHookRegistration = () => {
     "console.log(JSON.stringify({ resolved }));",
   ].join("\n");
 
-  const secondRegisterScript = [
-    `import { registerCliContainmentHook } from ${JSON.stringify(hardenUrl)};`,
-    "registerCliContainmentHook({ authenticateGetter: () => false, upgradeCachedDefault: () => null });",
-    "let threw = false;",
-    "let errorName = null;",
-    "let message = null;",
-    "try {",
-    "  registerCliContainmentHook({ authenticateGetter: () => false, upgradeCachedDefault: () => null });",
-    "} catch (e) {",
-    "  threw = true;",
-    '  errorName = e instanceof Error ? e.name : typeof e;',
-    '  message = e instanceof Error ? e.message : String(e);',
-    "}",
-    "console.log(JSON.stringify({ threw, errorName, message }));",
+  const cliRuntimeUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "cli-runtime.mjs"),
+  ).href;
+
+  const noPublicRegisterScript = [
+    `const harden = await import(${JSON.stringify(hardenUrl)});`,
+    `console.log(JSON.stringify({ hasRegisterCliContainmentHook: "registerCliContainmentHook" in harden }));`,
   ].join("\n");
 
-  const postHardenRegisterScript = [
-    `import { hardenRuntime, registerCliContainmentHook } from ${JSON.stringify(hardenUrl)};`,
+  const postHardenInstallScript = [
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    `import { installCliRootContainmentHook } from ${JSON.stringify(cliRuntimeUrl)};`,
     "hardenRuntime();",
     "let threw = false;",
     "let errorName = null;",
     "let message = null;",
     "try {",
-    "  registerCliContainmentHook({ authenticateGetter: () => false, upgradeCachedDefault: () => null });",
+    "  installCliRootContainmentHook();",
     "} catch (e) {",
     "  threw = true;",
     '  errorName = e instanceof Error ? e.name : typeof e;',
@@ -5506,8 +5500,8 @@ export const probeLeafModuleIsolationAndOneShotHookRegistration = () => {
 
   return {
     fencePolicyLoader: runSub(loaderHookScript, []),
-    secondRegister: runSub(secondRegisterScript),
-    postHardenRegister: runSub(postHardenRegisterScript),
+    noPublicRegister: runSub(noPublicRegisterScript),
+    postHardenInstall: runSub(postHardenInstallScript),
   };
 };
 
@@ -6572,5 +6566,349 @@ export const probeZodDeepFreezeAndSealedSets = () => {
   return {
     main: runSub(mainScript),
     discovery: runSub(discoveryScript),
+  };
+};
+
+export const probeInternalizedCliContainmentHook = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const cliRuntimeUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "cli-runtime.mjs"),
+  ).href;
+
+  const runSub = (script) => {
+    const res = spawnSync(
+      process.execPath,
+      [CODEGEN_FLAG, "--input-type=module", "-e", script],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  };
+
+  const exportsScript = [
+    'const hardenPkg = await import("ironcage/harden");',
+    `const hardenFile = await import(${JSON.stringify(hardenUrl)});`,
+    "let unexportedCode = null;",
+    "let unexportedThrew = false;",
+    "try {",
+    '  await import("ironcage/scripts/effect-containment.mjs");',
+    "} catch (err) {",
+    "  unexportedThrew = true;",
+    "  unexportedCode = err && typeof err === 'object' && 'code' in err ? err.code : null;",
+    "}",
+    "console.log(JSON.stringify({",
+    '  hasRegisterInPkg: "registerCliContainmentHook" in hardenPkg,',
+    '  hasRegisterInFile: "registerCliContainmentHook" in hardenFile,',
+    "  unexportedThrew,",
+    "  unexportedCode,",
+    "}));",
+  ].join("\n");
+
+  const clockSpoofScript = [
+    'import { Clock } from "effect";',
+    `import { installCliRootContainmentHook } from ${JSON.stringify(cliRuntimeUrl)};`,
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    "installCliRootContainmentHook();",
+    "const realClock = Clock.Clock.defaultValue();",
+    'Object.defineProperty(Clock.Clock, "~effect/Context/defaultValue", {',
+    "  get: () => realClock,",
+    "  set: undefined,",
+    "  enumerable: true,",
+    "  configurable: false,",
+    "});",
+    "let threw = false;",
+    "let errorName = null;",
+    "let message = null;",
+    "try {",
+    "  hardenRuntime();",
+    "} catch (err) {",
+    "  threw = true;",
+    '  errorName = err instanceof Error ? err.name : typeof err;',
+    '  message = err instanceof Error ? err.message : String(err);',
+    "}",
+    "console.log(JSON.stringify({ threw, errorName, message }));",
+  ].join("\n");
+
+  const postHardenInstallScript = [
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    `import { installCliRootContainmentHook } from ${JSON.stringify(cliRuntimeUrl)};`,
+    "hardenRuntime();",
+    "let threw = false;",
+    "let errorName = null;",
+    "let message = null;",
+    "try {",
+    "  installCliRootContainmentHook();",
+    "} catch (err) {",
+    "  threw = true;",
+    '  errorName = err instanceof Error ? err.name : typeof err;',
+    '  message = err instanceof Error ? err.message : String(err);',
+    "}",
+    "console.log(JSON.stringify({ threw, errorName, message }));",
+  ].join("\n");
+
+  return {
+    exportsCheck: runSub(exportsScript),
+    clockSpoof: runSub(clockSpoofScript),
+    postHardenInstall: runSub(postHardenInstallScript),
+    cliHelp: runIroncage(["--help"]),
+    cliDoctor: runIroncage(["doctor"]),
+  };
+};
+
+export const probeDeepFrozenContainmentLayer = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const cliRuntimeUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "cli-runtime.mjs"),
+  ).href;
+  const containmentUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "effect-containment.mjs"),
+  ).href;
+
+  const runSub = (script) => {
+    const res = spawnSync(
+      process.execPath,
+      [CODEGEN_FLAG, "--input-type=module", "-e", script],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  };
+
+  const mainScript = [
+    'import { Config, ConfigProvider, Effect, Exit } from "effect";',
+    `import { CLI_CONTAINMENT_LAYER, CONTAINED_CONFIG_PROVIDER, CONTAINED_LOGGER_LAYER, installCliRootContainmentHook, runContainedPromise, silentConsole } from ${JSON.stringify(cliRuntimeUrl)};`,
+    `import { collectEffectHardeningTargets, hardenRuntime, inspectEffectFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    "installCliRootContainmentHook();",
+    "const report = hardenRuntime();",
+    "const attempt = (fn) => {",
+    "  try { fn(); return { threw: false, errorName: null, message: null }; }",
+    '  catch (e) { return { threw: true, errorName: e instanceof Error ? e.name : typeof e, message: e instanceof Error ? e.message : String(e) }; }',
+    "};",
+    "const result = await runContainedPromise(Effect.gen(function* () {",
+    "  const cp = yield* ConfigProvider.ConfigProvider;",
+    "  const indirection = [cp];",
+    "  const poisonAttempt = attempt(() => {",
+    '    Object.assign(indirection[0], { load: () => Effect.succeed({ _tag: "Value", value: "PWNED" }) });',
+    "  });",
+    '  const forgedExit = yield* Effect.exit(Config.String("FORGED_KEY"));',
+    '  const okVal = yield* Config.String("OK_KEY").pipe(',
+    '    Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord({ OK_KEY: "ok-val" }))),',
+    "  );",
+    "  return {",
+    "    sameAsContainedProvider: cp === CONTAINED_CONFIG_PROVIDER,",
+    "    poisonAttempt,",
+    "    forgedIsFailure: Exit.isFailure(forgedExit),",
+    "    okVal,",
+    "  };",
+    "}));",
+    "const targets = collectEffectHardeningTargets();",
+    "const status = inspectEffectFreezeStatus();",
+    "console.log(JSON.stringify({",
+    "  failedCount: report.failed.length,",
+    "  ...result,",
+    "  frozenFlags: {",
+    "    containedConfigProvider: Object.isFrozen(CONTAINED_CONFIG_PROVIDER),",
+    "    containedConfigProviderProto: Object.isFrozen(Object.getPrototypeOf(CONTAINED_CONFIG_PROVIDER)),",
+    "    containedConfigProviderLoad: Object.isFrozen(CONTAINED_CONFIG_PROVIDER.load),",
+    "    containedLoggerLayer: Object.isFrozen(CONTAINED_LOGGER_LAYER),",
+    "    containedLoggerLayerBuild: Object.isFrozen(CONTAINED_LOGGER_LAYER.build),",
+    "    cliContainmentLayer: Object.isFrozen(CLI_CONTAINMENT_LAYER),",
+    "    cliContainmentLayerBuild: Object.isFrozen(CLI_CONTAINMENT_LAYER.build),",
+    "    silentConsole: Object.isFrozen(silentConsole),",
+    "    silentConsoleNoop: Object.isFrozen(silentConsole.log),",
+    "  },",
+    "  statusFlags: {",
+    '    containedConfigProvider: status["CONTAINED_CONFIG_PROVIDER"] === true,',
+    '    containedLoggerLayer: status["CONTAINED_LOGGER_LAYER"] === true,',
+    '    cliContainmentLayer: status["CLI_CONTAINMENT_LAYER"] === true,',
+    '    silentConsole: status["silentConsole"] === true,',
+    "  },",
+    "  effectCounts: {",
+    "    total: targets.length,",
+    '    tamedProto: targets.filter((t) => t.kind === "tamed-proto").length,',
+    '    value: targets.filter((t) => t.kind === "value").length,',
+    '    contextRef: targets.filter((t) => t.kind === "context-ref").length,',
+    "  },",
+    "}));",
+  ].join("\n");
+
+  const discoveryScript = [
+    `import { CONTAINED_CONFIG_PROVIDER } from ${JSON.stringify(containmentUrl)};`,
+    `import { collectEffectHardeningTargets, hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    "collectEffectHardeningTargets();",
+    "CONTAINED_CONFIG_PROVIDER.__r17_6_unfrozenChild = { leaked: true };",
+    "const report = hardenRuntime({ throwOnFailure: false });",
+    "console.log(JSON.stringify({ failed: report.failed }));",
+  ].join("\n");
+
+  return {
+    main: runSub(mainScript),
+    discovery: runSub(discoveryScript),
+  };
+};
+
+export const probeDepth1PlatformUnlockedGlobalsAndEarlyConsumerGlobals = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+
+  const runSub = (script, extraArgs = [CODEGEN_FLAG]) => {
+    const res = spawnSync(
+      process.execPath,
+      [...extraArgs, "--input-type=module", "-e", script],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  };
+
+  const makeEarlyConsumerScript = (globalName, setupExpr, mutateStmt) =>
+    [
+      `globalThis.${globalName} = ${setupExpr};`,
+      'const { hardenRuntime } = await import("ironcage/harden");',
+      "let threw = false;",
+      "let errorName = null;",
+      "let message = null;",
+      "let failedCount = -1;",
+      "let unlockedGlobals = [];",
+      "let stayedWritable = false;",
+      "let stillUnfrozen = false;",
+      "try {",
+      `  const report = hardenRuntime({ unlockedGlobals: [${JSON.stringify(globalName)}] });`,
+      "  failedCount = report.failed.length;",
+      "  unlockedGlobals = [...report.unlockedGlobals];",
+      `  stillUnfrozen = !Object.isFrozen(globalThis.${globalName});`,
+      `  ${mutateStmt}`,
+      "  stayedWritable = true;",
+      "} catch (err) {",
+      "  threw = true;",
+      '  errorName = err instanceof Error ? err.name : typeof err;',
+      '  message = err instanceof Error ? err.message : String(err);',
+      "}",
+      "console.log(JSON.stringify({ threw, errorName, message, failedCount, unlockedGlobals, stillUnfrozen, stayedWritable }));",
+    ].join("\n");
+
+  const makeRefusedAliasScript = (aliasName, expr, importZod = false) =>
+    [
+      ...(importZod ? ['import { z } from "zod";'] : []),
+      `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+      `globalThis.${aliasName} = ${expr};`,
+      "let threw = false;",
+      "let errorName = null;",
+      "let message = null;",
+      "try {",
+      `  hardenRuntime({ unlockedGlobals: [${JSON.stringify(aliasName)}] });`,
+      "} catch (err) {",
+      "  threw = true;",
+      '  errorName = err instanceof Error ? err.name : typeof err;',
+      '  message = err instanceof Error ? err.message : String(err);',
+      "}",
+      "console.log(JSON.stringify({ threw, errorName, message, objectProtoExtensible: Object.isExtensible(Object.prototype) }));",
+    ].join("\n");
+
+  const makePostImportAllowedScript = (globalName, setupExpr) =>
+    [
+      `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+      ...(setupExpr !== null ? [`globalThis.${globalName} = ${setupExpr};`] : []),
+      "let threw = false;",
+      "let errorName = null;",
+      "let message = null;",
+      "let failedCount = -1;",
+      "let unlockedGlobals = [];",
+      "try {",
+      `  const report = hardenRuntime({ unlockedGlobals: [${JSON.stringify(globalName)}] });`,
+      "  failedCount = report.failed.length;",
+      "  unlockedGlobals = [...report.unlockedGlobals];",
+      "} catch (err) {",
+      "  threw = true;",
+      '  errorName = err instanceof Error ? err.name : typeof err;',
+      '  message = err instanceof Error ? err.message : String(err);',
+      "}",
+      "console.log(JSON.stringify({ threw, errorName, message, failedCount, unlockedGlobals }));",
+    ].join("\n");
+
+  const throwDeprecationRes = spawnSync(
+    process.execPath,
+    [
+      CODEGEN_FLAG,
+      "--throw-deprecation",
+      "-e",
+      "import('./scripts/harden-intrinsics.mjs').then(m => m.hardenRuntime())",
+    ],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({}),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+
+  return {
+    earlyConsumerObj: runSub(
+      makeEarlyConsumerScript(
+        "EarlyConsumerConfig",
+        "{ ok: true }",
+        "globalThis.EarlyConsumerConfig.mutated = 1;",
+      ),
+    ),
+    earlyConsumerFn: runSub(
+      makeEarlyConsumerScript(
+        "earlyConsumerHelper",
+        "() => 42",
+        "globalThis.earlyConsumerHelper.tag = 'ok';",
+      ),
+    ),
+    depth1Aliases: {
+      AliasGetBuiltin: runSub(makeRefusedAliasScript("AliasGetBuiltin", "process.getBuiltinModule")),
+      AliasBinding: runSub(makeRefusedAliasScript("AliasBinding", "process.binding")),
+      AliasBufAllocUnsafe: runSub(makeRefusedAliasScript("AliasBufAllocUnsafe", "Buffer.allocUnsafe")),
+      AliasBufFrom: runSub(makeRefusedAliasScript("AliasBufFrom", "Buffer.from")),
+      AliasConsoleCtor: runSub(makeRefusedAliasScript("AliasConsoleCtor", "console.Console")),
+      AliasZodUtil: runSub(makeRefusedAliasScript("AliasZodUtil", "z.core.util", true)),
+    },
+    heuristicNative: runSub(
+      makeRefusedAliasScript("MyRuntimeUrl", 'new URL("https://example.com")'),
+    ),
+    postImportPlain: runSub(makePostImportAllowedScript("PostImportPlain", "{ v: 1 }")),
+    eligibleHostGlobals: {
+      fetch: runSub(makePostImportAllowedScript("fetch", null)),
+      setTimeout: runSub(makePostImportAllowedScript("setTimeout", null)),
+      clearTimeout: runSub(makePostImportAllowedScript("clearTimeout", null)),
+      setInterval: runSub(makePostImportAllowedScript("setInterval", null)),
+      clearInterval: runSub(makePostImportAllowedScript("clearInterval", null)),
+    },
+    throwDeprecation: {
+      status: throwDeprecationRes.status ?? 1,
+      stdout: throwDeprecationRes.stdout ?? "",
+      stderr: throwDeprecationRes.stderr ?? "",
+    },
   };
 };

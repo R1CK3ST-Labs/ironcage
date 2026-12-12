@@ -1,141 +1,42 @@
 import { ConfigProvider, Console, Context, Effect, Logger } from "effect";
 import {
   CLI_CONTAINMENT_LAYER,
+  CLI_CONTAINMENT_REFS,
+  CLI_HOOK_ORDERING_ERROR,
+  CONTAINED_CONFIG_PROVIDER,
+  CONTAINED_LOGGER_LAYER,
+  DEFAULT_VALUE_CACHE_KEY,
+  getCliContainmentFallback,
+  installCliRootContainmentHook,
+  isCliRootContainmentHookInstalled,
+  isRegisteredCliContainmentDefaultValue,
+  isRegisteredCliContainmentGetter,
+  runContainedFork,
+  runContainedSync,
+  setActiveCliContainmentOverrides,
+  silentConsole,
+  upgradeCliContainmentDefault,
+} from "./effect-containment.mjs";
+
+export {
+  CLI_CONTAINMENT_LAYER,
+  CONTAINED_CONFIG_PROVIDER,
+  CONTAINED_LOGGER_LAYER,
+  getCliContainmentFallback,
+  installCliRootContainmentHook,
+  isRegisteredCliContainmentDefaultValue,
+  isRegisteredCliContainmentGetter,
   runContainedFork,
   runContainedSync,
   silentConsole,
-} from "./effect-containment.mjs";
-import { registerCliContainmentHook } from "./harden-intrinsics.mjs";
+  upgradeCliContainmentDefault,
+};
 
-export { CLI_CONTAINMENT_LAYER, runContainedFork, runContainedSync, silentConsole };
-
-const DEFAULT_VALUE_CACHE_KEY = "~effect/Context/defaultValue";
 const SELF_CHECK_STDERR_MSG =
   "ironcage: CLI containment self-check failed; refusing to run uncontained\n";
 
 let containmentDepth = 0;
 let restoreRootDefaults = null;
-let cliHookInstalled = false;
-let activeCliOverrides = null;
-const cliHookGetterByRef = new WeakMap();
-const cliHookDefaultFnByRef = new WeakMap();
-const cliHookStateByRef = new WeakMap();
-
-const CLI_CONTAINMENT_REFS = [
-  ["loggers", Logger.CurrentLoggers],
-  ["console", Console.Console],
-  ["config", ConfigProvider.ConfigProvider],
-];
-
-const CLI_HOOK_ORDERING_ERROR =
-  "ironcage: CLI containment hook must be installed before hardenRuntime()";
-
-export const isRegisteredCliContainmentGetter = (ref, key, getter) =>
-  ref !== null &&
-  ref !== undefined &&
-  (typeof ref === "object" || typeof ref === "function") &&
-  key === DEFAULT_VALUE_CACHE_KEY &&
-  cliHookGetterByRef.get(ref) === getter;
-
-export const isRegisteredCliContainmentDefaultValue = (ref, fn) =>
-  ref !== null &&
-  ref !== undefined &&
-  (typeof ref === "object" || typeof ref === "function") &&
-  cliHookDefaultFnByRef.get(ref) === fn;
-
-export const upgradeCliContainmentDefault = (ref, upgrader) => {
-  const state = cliHookStateByRef.get(ref);
-  if (state === undefined) {
-    throw new TypeError("ironcage: ref does not have an installed CLI containment hook");
-  }
-  if (state.sealed) {
-    throw new TypeError("ironcage: CLI containment default is already sealed");
-  }
-  if (typeof upgrader !== "function") {
-    throw new TypeError("ironcage: CLI containment upgrader must be a function");
-  }
-  const upgraded = upgrader(state.cachedValue, state.defaultValueFn);
-  if (
-    upgraded === null ||
-    upgraded === undefined ||
-    typeof upgraded !== "object" ||
-    typeof upgraded.defaultValueFn !== "function"
-  ) {
-    throw new TypeError("ironcage: CLI containment upgrader returned invalid upgrade");
-  }
-  state.cachedValue = upgraded.cachedValue;
-  state.defaultValueFn = upgraded.defaultValueFn;
-  state.sealed = true;
-  return state.cachedValue;
-};
-
-export const getCliContainmentFallback = (ref) => {
-  const state = cliHookStateByRef.get(ref);
-  if (state === undefined) {
-    return null;
-  }
-  return Object.freeze({
-    cachedValue: state.cachedValue,
-    defaultValueFn: state.defaultValueFn,
-    sealed: state.sealed,
-  });
-};
-
-export const installCliRootContainmentHook = () => {
-  if (cliHookInstalled) {
-    return;
-  }
-  for (const [, ref] of CLI_CONTAINMENT_REFS) {
-    const defaultValueDesc = Object.getOwnPropertyDescriptor(ref, "defaultValue");
-    const cacheDesc = Object.getOwnPropertyDescriptor(ref, DEFAULT_VALUE_CACHE_KEY);
-    if (
-      Object.isFrozen(ref) ||
-      !Object.isExtensible(ref) ||
-      (defaultValueDesc !== undefined && defaultValueDesc.configurable === false) ||
-      (cacheDesc !== undefined && cacheDesc.configurable === false)
-    ) {
-      throw new Error(CLI_HOOK_ORDERING_ERROR);
-    }
-  }
-  registerCliContainmentHook({
-    authenticateGetter: isRegisteredCliContainmentGetter,
-    upgradeCachedDefault: upgradeCliContainmentDefault,
-    authenticateDefaultValue: isRegisteredCliContainmentDefaultValue,
-    getFallback: getCliContainmentFallback,
-  });
-  for (const [slot, ref] of CLI_CONTAINMENT_REFS) {
-    const origDefaultValueFn = ref.defaultValue;
-    const origCachedValue = Context.get(Context.empty(), ref);
-    const state = {
-      slot,
-      cachedValue: origCachedValue,
-      defaultValueFn: origDefaultValueFn,
-      sealed: false,
-    };
-    cliHookStateByRef.set(ref, state);
-    const wrappedDefaultValueFn = Object.freeze(() =>
-      activeCliOverrides !== null ? activeCliOverrides[slot] : state.defaultValueFn(),
-    );
-    cliHookDefaultFnByRef.set(ref, wrappedDefaultValueFn);
-    Object.defineProperty(ref, "defaultValue", {
-      value: wrappedDefaultValueFn,
-      writable: false,
-      enumerable: true,
-      configurable: false,
-    });
-    const cacheGetter = Object.freeze(() =>
-      activeCliOverrides !== null ? activeCliOverrides[slot] : state.cachedValue,
-    );
-    cliHookGetterByRef.set(ref, cacheGetter);
-    Object.defineProperty(ref, DEFAULT_VALUE_CACHE_KEY, {
-      get: cacheGetter,
-      set: undefined,
-      enumerable: true,
-      configurable: false,
-    });
-  }
-  cliHookInstalled = true;
-};
 
 const saveAndOverrideRef = (ref, val, cacheKey = DEFAULT_VALUE_CACHE_KEY) => {
   const hasKey = typeof cacheKey === "string" && cacheKey.length > 0;
@@ -172,7 +73,9 @@ const isPropertyUnwritableForRef = (ref, key) => {
 
 const withContainedRootDefaults = (effect, deps = {}) => {
   const useCliHook =
-    cliHookInstalled && deps.cacheKey === undefined && deps.cacheKeys === undefined;
+    isCliRootContainmentHookInstalled() &&
+    deps.cacheKey === undefined &&
+    deps.cacheKeys === undefined;
   return Effect.gen(function* () {
     const defaultCacheKey =
       deps.cacheKey !== undefined ? deps.cacheKey : DEFAULT_VALUE_CACHE_KEY;
@@ -212,9 +115,9 @@ const withContainedRootDefaults = (effect, deps = {}) => {
         if (containmentDepth === 0) {
           let restoreAll;
           if (useCliHook) {
-            activeCliOverrides = { loggers, console: con, config: cfg };
+            setActiveCliContainmentOverrides({ loggers, console: con, config: cfg });
             restoreAll = () => {
-              activeCliOverrides = null;
+              setActiveCliContainmentOverrides(null);
             };
           } else {
             const restoreLoggers = saveAndOverrideRef(

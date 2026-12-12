@@ -1,7 +1,63 @@
-import type { Console, Effect, Fiber, Layer } from "effect";
+import type { ConfigProvider, Console, Effect, Fiber, Layer } from "effect";
 
 export const silentConsole: Console.Console;
+export const CONTAINED_CONFIG_PROVIDER: ConfigProvider.ConfigProvider;
+export const CONTAINED_LOGGER_LAYER: Layer.Layer<never>;
 export const CLI_CONTAINMENT_LAYER: Layer.Layer<never>;
+
+/** @internal */
+export const DEFAULT_VALUE_CACHE_KEY: string;
+/** @internal */
+export const CLI_HOOK_ORDERING_ERROR: string;
+/** @internal */
+export const CLI_CONTAINMENT_REFS: ReadonlyArray<readonly [string, object]>;
+
+/** @internal */
+export interface CliContainmentFallback {
+  readonly cachedValue: unknown;
+  readonly defaultValueFn: () => unknown;
+  readonly sealed: boolean;
+}
+
+/** @internal */
+export interface CliContainmentOverrides {
+  readonly loggers: unknown;
+  readonly console: unknown;
+  readonly config: unknown;
+}
+
+/** @internal */
+export function notifyHardeningStarted(): void;
+/** @internal */
+export function isCliRootContainmentHookInstalled(): boolean;
+/** @internal */
+export function setActiveCliContainmentOverrides(
+  overrides: CliContainmentOverrides | null,
+): void;
+
+export function installCliRootContainmentHook(): void;
+
+/** @internal */
+export function isRegisteredCliContainmentGetter(
+  ref: unknown,
+  key: string,
+  getter: unknown,
+): boolean;
+
+/** @internal */
+export function isRegisteredCliContainmentDefaultValue(ref: unknown, fn: unknown): boolean;
+
+/** @internal */
+export function upgradeCliContainmentDefault(
+  ref: unknown,
+  upgrader: (
+    cachedValue: unknown,
+    defaultValueFn: () => unknown,
+  ) => { readonly cachedValue: unknown; readonly defaultValueFn: () => unknown },
+): unknown;
+
+/** @internal */
+export function getCliContainmentFallback(ref: unknown): CliContainmentFallback | null;
 
 export function runContainedSync<A, E>(effect: Effect.Effect<A, E, never>): A;
 

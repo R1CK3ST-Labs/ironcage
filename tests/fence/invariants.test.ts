@@ -46,6 +46,7 @@ import {
   runCodegenBootstrap,
   stripCodegenFlags,
 } from "../../scripts/bootstrap-codegen.mjs";
+import * as hardenIntrinsicsModule from "../../scripts/harden-intrinsics.mjs";
 import {
   allocateUniqueInventoryLabel,
   DISCOVERY_EFFECT_NAMESPACE_NAMES,
@@ -68,8 +69,10 @@ import {
   probeContextReferenceDefaultsHardened,
   probeContextReferenceImportSnapshotTamper,
   probeContextReferencesHardenedAndCliHook,
+  probeDeepFrozenContainmentLayer,
   probeDeepSingletonGraphHardened,
   probeDenylistHeadersRejected,
+  probeDepth1PlatformUnlockedGlobalsAndEarlyConsumerGlobals,
   probeDerivedDenylistAndUnknownUnlockedGlobals,
   probeDiscoveryFailClosedWiring,
   probeDynamicContextReferenceCount,
@@ -97,6 +100,7 @@ import {
   probeHardenRuntimeSealedRegexesReport,
   probeHardenRuntimeUnderThrowDeprecation,
   probeHashMapNodePrototypesHardened,
+  probeInternalizedCliContainmentHook,
   probeJsonRebindRedactProtected,
   probeLeafModuleIsolationAndOneShotHookRegistration,
   probeLegacyObjectAccessorsRemoved,
@@ -4525,7 +4529,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       expect(parsed.threw, `${aliasName} rejected by identity snapshot`).toBe(true);
       expect(parsed.errorName, `${aliasName} errorName`).toBe("TypeError");
       expect(parsed.message, `${aliasName} message`).toContain(
-        `global '${aliasName}' aliases an import-time global value`,
+        `global '${aliasName}' aliases a locked platform or runtime global value (or own member)`,
       );
       expect(parsed.objectProtoExtensible, `${aliasName} fail-fast`).toBe(true);
     }
@@ -4848,23 +4852,25 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       ),
     ).toBe(false);
 
-    // One-shot registerCliContainmentHook enforcement
+    // Internalized CLI containment hook enforcement (no public registerCliContainmentHook)
+    expect(res.noPublicRegister.status, res.noPublicRegister.stderr).toBe(0);
+    const noPublicReg = z
+      .object({ hasRegisterCliContainmentHook: z.boolean() })
+      .parse(JSON.parse(res.noPublicRegister.stdout.trim()));
+    expect(noPublicReg.hasRegisterCliContainmentHook).toBe(false);
+
     const AttemptMsgSchema = z.object({
       threw: z.boolean(),
       errorName: z.string().nullable(),
       message: z.string().nullable(),
     });
-    expect(res.secondRegister.status, res.secondRegister.stderr).toBe(0);
-    const secondReg = AttemptMsgSchema.parse(JSON.parse(res.secondRegister.stdout.trim()));
-    expect(secondReg.threw).toBe(true);
-    expect(secondReg.errorName).toBe("Error");
-    expect(secondReg.message).toContain("may only be called once");
-
-    expect(res.postHardenRegister.status, res.postHardenRegister.stderr).toBe(0);
-    const postHardenReg = AttemptMsgSchema.parse(JSON.parse(res.postHardenRegister.stdout.trim()));
-    expect(postHardenReg.threw).toBe(true);
-    expect(postHardenReg.errorName).toBe("Error");
-    expect(postHardenReg.message).toContain("cannot be called after hardening has started");
+    expect(res.postHardenInstall.status, res.postHardenInstall.stderr).toBe(0);
+    const postHardenInst = AttemptMsgSchema.parse(JSON.parse(res.postHardenInstall.stdout.trim()));
+    expect(postHardenInst.threw).toBe(true);
+    expect(postHardenInst.errorName).toBe("Error");
+    expect(postHardenInst.message).toContain(
+      "CLI containment hook must be installed before hardenRuntime()",
+    );
   }, 60_000);
 
   it("declares effect as peerDependencies >=4.1.4 <4.1.7 and fails closed on unsupportedVersion and duplicateInstance while allowing single-copy and unrelated dirs (R16-4)", () => {
@@ -5377,4 +5383,220 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       `expected discovery failure for __r17_4_unfrozenObj, got: ${JSON.stringify(disc.failed)}`,
     ).toBe(true);
   }, 60_000);
+
+  it("internalizes CLI containment hook without public registerCliContainmentHook trust slot (R17-5)", () => {
+    const res = probeInternalizedCliContainmentHook();
+    const AttemptMsgSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+
+    expect(res.exportsCheck.status, res.exportsCheck.stderr).toBe(0);
+    const exp = z
+      .object({
+        hasRegisterInPkg: z.boolean(),
+        hasRegisterInFile: z.boolean(),
+        unexportedThrew: z.boolean(),
+        unexportedCode: z.string().nullable(),
+      })
+      .parse(JSON.parse(res.exportsCheck.stdout.trim()));
+    expect(exp.hasRegisterInPkg, "ironcage/harden must not export registerCliContainmentHook").toBe(
+      false,
+    );
+    expect(
+      exp.hasRegisterInFile,
+      "scripts/harden-intrinsics.mjs must not export registerCliContainmentHook",
+    ).toBe(false);
+    expect(exp.unexportedThrew).toBe(true);
+    expect(exp.unexportedCode).toBe("ERR_PACKAGE_PATH_NOT_EXPORTED");
+
+    expect(res.clockSpoof.status, res.clockSpoof.stderr).toBe(0);
+    const spoof = AttemptMsgSchema.parse(JSON.parse(res.clockSpoof.stdout.trim()));
+    expect(spoof.threw, "spoofed Clock.Clock accessor must fail closed").toBe(true);
+    expect(spoof.errorName).toBe("Error");
+    expect(spoof.message).toContain("Clock.Clock.~effect/Context/defaultValue");
+
+    expect(res.postHardenInstall.status, res.postHardenInstall.stderr).toBe(0);
+    const postInstall = AttemptMsgSchema.parse(JSON.parse(res.postHardenInstall.stdout.trim()));
+    expect(postInstall.threw).toBe(true);
+    expect(postInstall.errorName).toBe("Error");
+    expect(postInstall.message).toContain(
+      "CLI containment hook must be installed before hardenRuntime()",
+    );
+
+    expect(res.cliHelp.status, res.cliHelp.stderr).toBe(0);
+    expect(res.cliDoctor.status, res.cliDoctor.stderr).toBe(2);
+  }, 60_000);
+
+  it("deep-freezes CLI_CONTAINMENT_LAYER, CONTAINED_CONFIG_PROVIDER, CONTAINED_LOGGER_LAYER, and silentConsole (R17-6)", () => {
+    const res = probeDeepFrozenContainmentLayer();
+    const AttemptMsgSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+
+    expect(res.main.status, res.main.stderr).toBe(0);
+    const parsed = z
+      .object({
+        failedCount: z.number(),
+        sameAsContainedProvider: z.boolean(),
+        poisonAttempt: AttemptMsgSchema,
+        forgedIsFailure: z.boolean(),
+        okVal: z.string(),
+        frozenFlags: z.record(z.string(), z.boolean()),
+        statusFlags: z.record(z.string(), z.boolean()),
+        effectCounts: z.object({
+          total: z.number(),
+          tamedProto: z.number(),
+          value: z.number(),
+          contextRef: z.number(),
+        }),
+      })
+      .parse(JSON.parse(res.main.stdout.trim()));
+
+    expect(parsed.failedCount).toBe(0);
+    expect(parsed.sameAsContainedProvider).toBe(true);
+    expect(
+      parsed.poisonAttempt.threw,
+      "Object.assign on contained ConfigProvider must throw TypeError after hardenRuntime()",
+    ).toBe(true);
+    expect(parsed.poisonAttempt.errorName).toBe("TypeError");
+    expect(
+      parsed.forgedIsFailure,
+      "Config.string('FORGED_KEY') must stay Failure after attempted containment poison",
+    ).toBe(true);
+    expect(parsed.okVal).toBe("ok-val");
+
+    for (const [label, isFrozen] of Object.entries(parsed.frozenFlags)) {
+      expect(isFrozen, `expected ${label} to be frozen`).toBe(true);
+    }
+    for (const [label, ok] of Object.entries(parsed.statusFlags)) {
+      expect(ok, `expected inspectEffectFreezeStatus()['${label}'] to be true`).toBe(true);
+    }
+    expect(parsed.effectCounts.total).toBeGreaterThanOrEqual(8500);
+
+    expect(res.discovery.status, res.discovery.stderr).toBe(0);
+    const disc = z
+      .object({ failed: z.array(z.object({ label: z.string(), error: z.string() })) })
+      .parse(JSON.parse(res.discovery.stdout.trim()));
+    expect(
+      disc.failed.some(
+        (f) =>
+          f.label.includes("CONTAINED_CONFIG_PROVIDER.__r17_6_unfrozenChild") &&
+          f.error.includes("unhardened singleton value"),
+      ),
+      `expected discovery failure for CONTAINED_CONFIG_PROVIDER.__r17_6_unfrozenChild, got: ${JSON.stringify(disc.failed)}`,
+    ).toBe(true);
+  }, 60_000);
+
+  it("snapshots depth-1 platform globals while accepting pre-import consumer globals with cause-matched unlockedGlobals errors (R17-7, I-4)", () => {
+    const res = probeDepth1PlatformUnlockedGlobalsAndEarlyConsumerGlobals();
+    const EarlyAllowedSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+      failedCount: z.number(),
+      unlockedGlobals: z.array(z.string()),
+      stillUnfrozen: z.boolean(),
+      stayedWritable: z.boolean(),
+    });
+    const RefusedSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+      objectProtoExtensible: z.boolean(),
+    });
+    const PostAllowedSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+      failedCount: z.number(),
+      unlockedGlobals: z.array(z.string()),
+    });
+
+    for (const [name, sub] of [
+      ["EarlyConsumerConfig", res.earlyConsumerObj],
+      ["earlyConsumerHelper", res.earlyConsumerFn],
+    ] as const) {
+      expect(sub.status, `${name} stderr: ${sub.stderr}`).toBe(0);
+      const parsed = EarlyAllowedSchema.parse(JSON.parse(sub.stdout.trim()));
+      expect(parsed.threw, `${name} must be accepted in unlockedGlobals (got: ${String(parsed.message)})`).toBe(false);
+      expect(parsed.failedCount).toBe(0);
+      expect(parsed.unlockedGlobals).toEqual([name]);
+      expect(parsed.stillUnfrozen).toBe(true);
+      expect(parsed.stayedWritable).toBe(true);
+    }
+
+    for (const aliasName of [
+      "AliasGetBuiltin",
+      "AliasBinding",
+      "AliasBufAllocUnsafe",
+      "AliasBufFrom",
+      "AliasConsoleCtor",
+      "AliasZodUtil",
+    ]) {
+      const sub = res.depth1Aliases[aliasName];
+      expect(sub?.status, `${aliasName} stderr: ${sub?.stderr ?? ""}`).toBe(0);
+      const parsed = RefusedSchema.parse(JSON.parse((sub?.stdout ?? "").trim()));
+      expect(parsed.threw, `${aliasName} must be refused`).toBe(true);
+      expect(parsed.errorName).toBe("TypeError");
+      expect(parsed.message, `${aliasName} message`).toContain(
+        `global '${aliasName}' aliases a locked platform or runtime global value (or own member)`,
+      );
+      expect(parsed.objectProtoExtensible, `${aliasName} fail-fast`).toBe(true);
+    }
+
+    expect(res.heuristicNative.status, res.heuristicNative.stderr).toBe(0);
+    const heur = RefusedSchema.parse(JSON.parse(res.heuristicNative.stdout.trim()));
+    expect(heur.threw).toBe(true);
+    expect(heur.errorName).toBe("TypeError");
+    expect(heur.message).toContain(
+      "global 'MyRuntimeUrl' resolves to a native or WebIDL platform value",
+    );
+    expect(heur.objectProtoExtensible).toBe(true);
+
+    expect(res.postImportPlain.status, res.postImportPlain.stderr).toBe(0);
+    const postPlain = PostAllowedSchema.parse(JSON.parse(res.postImportPlain.stdout.trim()));
+    expect(postPlain.threw).toBe(false);
+    expect(postPlain.failedCount).toBe(0);
+    expect(postPlain.unlockedGlobals).toEqual(["PostImportPlain"]);
+
+    for (const eligible of [
+      "fetch",
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+    ]) {
+      const sub = res.eligibleHostGlobals[eligible];
+      expect(sub?.status, `${eligible} stderr: ${sub?.stderr ?? ""}`).toBe(0);
+      const parsed = PostAllowedSchema.parse(JSON.parse((sub?.stdout ?? "").trim()));
+      expect(parsed.threw).toBe(false);
+      expect(parsed.failedCount).toBe(0);
+      expect(parsed.unlockedGlobals).toEqual([eligible]);
+    }
+
+    expect(res.throwDeprecation.status, res.throwDeprecation.stderr).toBe(0);
+    expect(res.throwDeprecation.stderr).toBe("");
+  }, 120_000);
+
+  it("reconciles scripts/harden-intrinsics.d.mts runtime value exports 1-to-1 with scripts/harden-intrinsics.mjs (I-3)", () => {
+    const runtimeKeys = Object.keys(hardenIntrinsicsModule).sort((a, b) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    );
+    const dtsText = readRepoText("scripts/harden-intrinsics.d.mts");
+    const declaredKeys = Array.from(
+      dtsText.matchAll(/^export\s+(?:const|function)\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/gm),
+      (m) => m[1] ?? "",
+    ).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+    expect(declaredKeys).toEqual(runtimeKeys);
+    expect(runtimeKeys).not.toContain("registerCliContainmentHook");
+    expect(declaredKeys).toContain("SUPPORTED_EFFECT_RANGE");
+    expect(declaredKeys).toContain("isSupportedEffectVersion");
+    expect(declaredKeys).toContain("enumerateEffectZeroAritySingletons");
+    expect(declaredKeys).toContain("hasRawCollectionInternalSlot");
+  });
 });

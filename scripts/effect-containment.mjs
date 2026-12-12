@@ -1,4 +1,4 @@
-import { ConfigProvider, Console, Effect, Layer, Logger } from "effect";
+import { ConfigProvider, Console, Context, Effect, Layer, Logger } from "effect";
 
 const noop = () => {};
 
@@ -24,13 +24,147 @@ export const silentConsole = Object.freeze({
   warn: noop,
 });
 
+export const CONTAINED_CONFIG_PROVIDER = ConfigProvider.fromEnvRecord({});
+export const CONTAINED_LOGGER_LAYER = Logger.layer([]);
+
 export const CLI_CONTAINMENT_LAYER = Object.freeze(
   Layer.mergeAll(
-    ConfigProvider.layer(ConfigProvider.fromEnvRecord({})),
-    Logger.layer([]),
+    ConfigProvider.layer(CONTAINED_CONFIG_PROVIDER),
+    CONTAINED_LOGGER_LAYER,
     Layer.succeed(Console.Console, silentConsole),
   ),
 );
+
+export const DEFAULT_VALUE_CACHE_KEY = "~effect/Context/defaultValue";
+export const CLI_HOOK_ORDERING_ERROR =
+  "ironcage: CLI containment hook must be installed before hardenRuntime()";
+
+export const CLI_CONTAINMENT_REFS = Object.freeze([
+  Object.freeze(["loggers", Logger.CurrentLoggers]),
+  Object.freeze(["console", Console.Console]),
+  Object.freeze(["config", ConfigProvider.ConfigProvider]),
+]);
+
+let cliHookInstalled = false;
+let hardeningStarted = false;
+let activeCliOverrides = null;
+const cliHookGetterByRef = new WeakMap();
+const cliHookDefaultFnByRef = new WeakMap();
+const cliHookStateByRef = new WeakMap();
+
+export const notifyHardeningStarted = () => {
+  hardeningStarted = true;
+};
+
+export const isCliRootContainmentHookInstalled = () => cliHookInstalled;
+
+export const setActiveCliContainmentOverrides = (overrides) => {
+  activeCliOverrides = overrides;
+};
+
+export const isRegisteredCliContainmentGetter = (ref, key, getter) =>
+  ref !== null &&
+  ref !== undefined &&
+  (typeof ref === "object" || typeof ref === "function") &&
+  key === DEFAULT_VALUE_CACHE_KEY &&
+  cliHookGetterByRef.get(ref) === getter;
+
+export const isRegisteredCliContainmentDefaultValue = (ref, fn) =>
+  ref !== null &&
+  ref !== undefined &&
+  (typeof ref === "object" || typeof ref === "function") &&
+  cliHookDefaultFnByRef.get(ref) === fn;
+
+export const upgradeCliContainmentDefault = (ref, upgrader) => {
+  const state = cliHookStateByRef.get(ref);
+  if (state === undefined) {
+    throw new TypeError("ironcage: ref does not have an installed CLI containment hook");
+  }
+  if (state.sealed) {
+    throw new TypeError("ironcage: CLI containment default is already sealed");
+  }
+  if (typeof upgrader !== "function") {
+    throw new TypeError("ironcage: CLI containment upgrader must be a function");
+  }
+  const upgraded = upgrader(state.cachedValue, state.defaultValueFn);
+  if (
+    upgraded === null ||
+    upgraded === undefined ||
+    typeof upgraded !== "object" ||
+    typeof upgraded.defaultValueFn !== "function"
+  ) {
+    throw new TypeError("ironcage: CLI containment upgrader returned invalid upgrade");
+  }
+  state.cachedValue = upgraded.cachedValue;
+  state.defaultValueFn = upgraded.defaultValueFn;
+  state.sealed = true;
+  return state.cachedValue;
+};
+
+export const getCliContainmentFallback = (ref) => {
+  const state = cliHookStateByRef.get(ref);
+  if (state === undefined) {
+    return null;
+  }
+  return Object.freeze({
+    cachedValue: state.cachedValue,
+    defaultValueFn: state.defaultValueFn,
+    sealed: state.sealed,
+  });
+};
+
+export const installCliRootContainmentHook = () => {
+  if (cliHookInstalled) {
+    return;
+  }
+  if (hardeningStarted) {
+    throw new Error(CLI_HOOK_ORDERING_ERROR);
+  }
+  for (const [, ref] of CLI_CONTAINMENT_REFS) {
+    const defaultValueDesc = Object.getOwnPropertyDescriptor(ref, "defaultValue");
+    const cacheDesc = Object.getOwnPropertyDescriptor(ref, DEFAULT_VALUE_CACHE_KEY);
+    if (
+      Object.isFrozen(ref) ||
+      !Object.isExtensible(ref) ||
+      (defaultValueDesc !== undefined && defaultValueDesc.configurable === false) ||
+      (cacheDesc !== undefined && cacheDesc.configurable === false)
+    ) {
+      throw new Error(CLI_HOOK_ORDERING_ERROR);
+    }
+  }
+  for (const [slot, ref] of CLI_CONTAINMENT_REFS) {
+    const origDefaultValueFn = ref.defaultValue;
+    const origCachedValue = Context.get(Context.empty(), ref);
+    const state = {
+      slot,
+      cachedValue: origCachedValue,
+      defaultValueFn: origDefaultValueFn,
+      sealed: false,
+    };
+    cliHookStateByRef.set(ref, state);
+    const wrappedDefaultValueFn = Object.freeze(() =>
+      activeCliOverrides !== null ? activeCliOverrides[slot] : state.defaultValueFn(),
+    );
+    cliHookDefaultFnByRef.set(ref, wrappedDefaultValueFn);
+    Object.defineProperty(ref, "defaultValue", {
+      value: wrappedDefaultValueFn,
+      writable: false,
+      enumerable: true,
+      configurable: false,
+    });
+    const cacheGetter = Object.freeze(() =>
+      activeCliOverrides !== null ? activeCliOverrides[slot] : state.cachedValue,
+    );
+    cliHookGetterByRef.set(ref, cacheGetter);
+    Object.defineProperty(ref, DEFAULT_VALUE_CACHE_KEY, {
+      get: cacheGetter,
+      set: undefined,
+      enumerable: true,
+      configurable: false,
+    });
+  }
+  cliHookInstalled = true;
+};
 
 export const runContainedSync = (effect) =>
   Effect.runSync(Effect.provide(effect, CLI_CONTAINMENT_LAYER));

@@ -275,8 +275,8 @@ export function probeEffectModuleFunctionSingletonsHardened(): CliResult;
 
 export function probeLeafModuleIsolationAndOneShotHookRegistration(): {
   readonly fencePolicyLoader: CliResult;
-  readonly secondRegister: CliResult;
-  readonly postHardenRegister: CliResult;
+  readonly noPublicRegister: CliResult;
+  readonly postHardenInstall: CliResult;
 };
 
 export function probeEffectPeerVersionAndDuplicateInstance(): {
@@ -332,6 +332,29 @@ export function probeDeepSingletonGraphHardened(): {
 export function probeZodDeepFreezeAndSealedSets(): {
   readonly main: CliResult;
   readonly discovery: CliResult;
+};
+
+export function probeInternalizedCliContainmentHook(): {
+  readonly exportsCheck: CliResult;
+  readonly clockSpoof: CliResult;
+  readonly postHardenInstall: CliResult;
+  readonly cliHelp: CliResult;
+  readonly cliDoctor: CliResult;
+};
+
+export function probeDeepFrozenContainmentLayer(): {
+  readonly main: CliResult;
+  readonly discovery: CliResult;
+};
+
+export function probeDepth1PlatformUnlockedGlobalsAndEarlyConsumerGlobals(): {
+  readonly earlyConsumerObj: CliResult;
+  readonly earlyConsumerFn: CliResult;
+  readonly depth1Aliases: Readonly<Record<string, CliResult>>;
+  readonly heuristicNative: CliResult;
+  readonly postImportPlain: CliResult;
+  readonly eligibleHostGlobals: Readonly<Record<string, CliResult>>;
+  readonly throwDeprecation: CliResult;
 };
 
 export function captureHostConsoleCalls<T>(

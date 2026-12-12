@@ -5,7 +5,19 @@ import { fileURLToPath } from "node:url";
 import * as EffectPkg from "effect";
 import { z } from "zod";
 import { isEvalBlockedByBehavior } from "./bootstrap-codegen.mjs";
-import { runContainedFork, runContainedSync } from "./effect-containment.mjs";
+import {
+  CLI_CONTAINMENT_LAYER,
+  CONTAINED_CONFIG_PROVIDER,
+  CONTAINED_LOGGER_LAYER,
+  getCliContainmentFallback,
+  isRegisteredCliContainmentDefaultValue,
+  isRegisteredCliContainmentGetter,
+  notifyHardeningStarted,
+  runContainedFork,
+  runContainedSync,
+  silentConsole,
+  upgradeCliContainmentDefault,
+} from "./effect-containment.mjs";
 import {
   ALLOWED_SRC_EFFECT_IMPORTS,
   collectProvenanceNativeGlobals,
@@ -356,8 +368,6 @@ const formatDuplicateEffectFailure = (otherMeta) => {
   };
 };
 
-let registeredCliContainmentHook = null;
-let hardeningStarted = false;
 let hardeningCompleted = false;
 const loadedModuleFileUrls = new Set();
 
@@ -454,65 +464,6 @@ const checkEffectDuplicateInstances = () => {
     failures.push(formatDuplicateEffectFailure(enclosingMeta));
   }
   return failures;
-};
-
-export const registerCliContainmentHook = (hooks) => {
-  if (hardeningStarted) {
-    throw new Error(
-      "ironcage/harden: registerCliContainmentHook() cannot be called after hardening has started",
-    );
-  }
-  if (registeredCliContainmentHook !== null) {
-    throw new Error("ironcage/harden: registerCliContainmentHook() may only be called once");
-  }
-  if (
-    hooks === null ||
-    hooks === undefined ||
-    typeof hooks !== "object" ||
-    typeof hooks.authenticateGetter !== "function" ||
-    typeof hooks.upgradeCachedDefault !== "function"
-  ) {
-    throw new TypeError(
-      "ironcage/harden: registerCliContainmentHook() requires { authenticateGetter, upgradeCachedDefault } functions",
-    );
-  }
-  if (
-    hooks.authenticateDefaultValue !== undefined &&
-    typeof hooks.authenticateDefaultValue !== "function"
-  ) {
-    throw new TypeError(
-      "ironcage/harden: registerCliContainmentHook() authenticateDefaultValue must be a function",
-    );
-  }
-  if (hooks.getFallback !== undefined && typeof hooks.getFallback !== "function") {
-    throw new TypeError(
-      "ironcage/harden: registerCliContainmentHook() getFallback must be a function",
-    );
-  }
-  registeredCliContainmentHook = Object.freeze({
-    authenticateGetter: hooks.authenticateGetter,
-    upgradeCachedDefault: hooks.upgradeCachedDefault,
-    authenticateDefaultValue: hooks.authenticateDefaultValue ?? (() => false),
-    getFallback: hooks.getFallback ?? (() => null),
-  });
-};
-
-const isRegisteredCliContainmentGetter = (ref, key, getter) =>
-  registeredCliContainmentHook !== null &&
-  registeredCliContainmentHook.authenticateGetter(ref, key, getter) === true;
-
-const isRegisteredCliContainmentDefaultValue = (ref, fn) =>
-  registeredCliContainmentHook !== null &&
-  registeredCliContainmentHook.authenticateDefaultValue(ref, fn) === true;
-
-const getCliContainmentFallback = (ref) =>
-  registeredCliContainmentHook !== null ? registeredCliContainmentHook.getFallback(ref) : null;
-
-const upgradeCliContainmentDefault = (ref, upgrader) => {
-  if (registeredCliContainmentHook === null) {
-    throw new TypeError("ironcage: no CLI containment hook is registered");
-  }
-  return registeredCliContainmentHook.upgradeCachedDefault(ref, upgrader);
 };
 
 const {
@@ -724,16 +675,54 @@ const collectIntrinsicValueTargets = (unlockedSet = new Set()) => {
 
 const LOCKED_GLOBAL_DENYLIST_SET = new Set(LOCKED_GLOBAL_DENYLIST);
 
-const ZOD_IMPORT_GLOBAL_VALUES = new Set(
-  [
+const collectZodImportGlobalValues = () => {
+  const values = new Set();
+  const roots = [
     globalThis.__zod_globalConfig,
     globalThis.__zod_globalRegistry,
     z.globalRegistry,
-  ].filter(
-    (value) =>
-      value !== null && value !== undefined && (typeof value === "object" || typeof value === "function"),
-  ),
-);
+    z,
+    z.core,
+  ];
+  for (const root of roots) {
+    if (
+      root === null ||
+      root === undefined ||
+      (typeof root !== "object" && typeof root !== "function")
+    ) {
+      continue;
+    }
+    values.add(root);
+    let memberKeys;
+    try {
+      memberKeys = Reflect.ownKeys(root);
+    } catch {
+      continue;
+    }
+    for (const memberKey of memberKeys) {
+      let memberDesc;
+      try {
+        memberDesc = Object.getOwnPropertyDescriptor(root, memberKey);
+      } catch {
+        continue;
+      }
+      if (memberDesc === undefined || !("value" in memberDesc)) {
+        continue;
+      }
+      const memberValue = memberDesc.value;
+      if (
+        memberValue !== null &&
+        memberValue !== undefined &&
+        (typeof memberValue === "object" || typeof memberValue === "function")
+      ) {
+        values.add(memberValue);
+      }
+    }
+  }
+  return values;
+};
+
+const ZOD_IMPORT_GLOBAL_VALUES = collectZodImportGlobalValues();
 
 const validateUnlockedGlobals = (unlockedGlobals) => {
   if (unlockedGlobals === undefined) {
@@ -785,7 +774,7 @@ const validateUnlockedGlobals = (unlockedGlobals) => {
         ZOD_IMPORT_GLOBAL_VALUES.has(currentValue))
     ) {
       throw new TypeError(
-        `ironcage/harden: global '${entry}' aliases an import-time global value and cannot be left unlocked`,
+        `ironcage/harden: global '${entry}' aliases a locked platform or runtime global value (or own member) and cannot be left unlocked`,
       );
     }
     if (
@@ -795,7 +784,7 @@ const validateUnlockedGlobals = (unlockedGlobals) => {
         isWebIdlConstructor(currentValue))
     ) {
       throw new TypeError(
-        `ironcage/harden: global '${entry}' resolves to a native or WebIDL platform global and cannot be left unlocked`,
+        `ironcage/harden: global '${entry}' resolves to a native or WebIDL platform value and cannot be left unlocked`,
       );
     }
     if (!seen.has(entry)) {
@@ -1370,7 +1359,7 @@ export const hardenIntrinsics = (options = {}) => {
     failed.push(codegenFailure);
   }
 
-  hardeningStarted = true;
+  notifyHardeningStarted();
 
   hardenErrorConstructor(lockPrepareStackTrace, frozen, failed);
 
@@ -3804,6 +3793,10 @@ export const collectEffectHardeningTargets = () => {
     ["FiberHandle.make", runContainedSync(Effect.scoped(FiberHandle.make()))],
     ["FiberMap.make", runContainedSync(Effect.scoped(FiberMap.make()))],
     ["FiberSet.make", runContainedSync(Effect.scoped(FiberSet.make()))],
+    ["CONTAINED_CONFIG_PROVIDER", CONTAINED_CONFIG_PROVIDER],
+    ["CONTAINED_LOGGER_LAYER", CONTAINED_LOGGER_LAYER],
+    ["CLI_CONTAINMENT_LAYER", CLI_CONTAINMENT_LAYER],
+    ["silentConsole", silentConsole],
   ];
 
   for (const [label, seed] of seeds) {
@@ -3957,6 +3950,10 @@ export const collectEffectHardeningTargets = () => {
     ["Effect.fiberId", Effect.fiberId],
     ["Effect.tracer", Effect.tracer],
     ["Effect.txRetry", Effect.txRetry],
+    ["CONTAINED_CONFIG_PROVIDER", CONTAINED_CONFIG_PROVIDER],
+    ["CONTAINED_LOGGER_LAYER", CONTAINED_LOGGER_LAYER],
+    ["CLI_CONTAINMENT_LAYER", CLI_CONTAINMENT_LAYER],
+    ["silentConsole", silentConsole],
   ]) {
     addSingletonValueGraph(label, singleton);
   }
@@ -4047,7 +4044,7 @@ export const collectEffectHardeningTargets = () => {
 };
 
 export const hardenEffectPrimitives = () => {
-  hardeningStarted = true;
+  notifyHardeningStarted();
   const frozen = [];
   const failed = [];
   const targets = collectEffectHardeningTargets();
@@ -4867,6 +4864,16 @@ export const findUnhardenedReachableEffectPrototypes = () => {
     }
   }
 
+  for (const [label, containmentTarget] of [
+    ["CONTAINED_CONFIG_PROVIDER", CONTAINED_CONFIG_PROVIDER],
+    ["CONTAINED_LOGGER_LAYER", CONTAINED_LOGGER_LAYER],
+    ["CLI_CONTAINMENT_LAYER", CLI_CONTAINMENT_LAYER],
+    ["silentConsole", silentConsole],
+  ]) {
+    walkProtoChain(label, containmentTarget);
+    checkSingletonValueGraph(label, containmentTarget);
+  }
+
   return failures;
 };
 
@@ -5144,7 +5151,7 @@ export const hardenRuntime = (options = {}) => {
       error: "--disallow-code-generation-from-strings is not active (EvalError guard inactive)",
     });
   }
-  hardeningStarted = true;
+  notifyHardeningStarted();
   const effectVersionFailure = checkEffectVersionSupport();
   const intrinsicReport = hardenIntrinsics({
     ...options,

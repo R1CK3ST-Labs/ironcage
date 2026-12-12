@@ -3341,7 +3341,7 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
     }
     if (hardenImportsCliRuntime) {
       problems.push(
-        "scripts/harden-intrinsics.mjs must not import scripts/cli-runtime.mjs (use registerCliContainmentHook and scripts/effect-containment.mjs)",
+        "scripts/harden-intrinsics.mjs must not import scripts/cli-runtime.mjs (use the internal CLI containment registry in scripts/effect-containment.mjs)",
       );
     }
   }

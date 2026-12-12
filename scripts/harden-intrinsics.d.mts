@@ -56,19 +56,22 @@ export interface HardenOptions {
    * (both the `globalThis` descriptor and the global's value and prototype remain unfrozen).
    * Only the 5 host globals in {@link UNLOCK_ELIGIBLE_HOST_GLOBALS} (`"fetch"`, `"setTimeout"`,
    * `"clearTimeout"`, `"setInterval"`, `"clearInterval"`) retaining their original import-time
-   * identity and consumer-defined non-native, non-WebIDL own globals are eligible.
+   * identity and consumer-defined non-native, non-WebIDL own globals (whether defined before or
+   * after importing `ironcage/harden`, provided their value is not in the depth-1 platform/runtime
+   * snapshot or native/WebIDL heuristic set) are eligible.
    * Validated fail-fast before freezing: non-array values, invalid/untrimmed names, names not
    * present as own properties on `globalThis`, any entry on the derived
    * {@link LOCKED_GLOBAL_DENYLIST} (union of `EXPLICIT_INTRINSIC_NAMES`,
    * `KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS`, `LOCKED_GLOBAL_CROWN_JEWELS`, non-eligible
    * `LOCKED_HOST_GLOBAL_NAMES`, and provenance-discovered native functions, native platform
    * objects, and WebIDL constructors), any entry whose current value is `Object.is`-identical to
-   * any import-time own `globalThis` object/function value (including `Buffer`, `structuredClone`,
-   * `queueMicrotask`, `atob`, `btoa`, `setImmediate`, `globalThis`, `global`, `fetch`,
-   * `__zod_globalConfig`, and `__zod_globalRegistry`, except the 5 eligible host globals under
-   * their own names with original identity), or any non-eligible own `globalThis` binding resolving
-   * at call time to a native function, native platform object, or WebIDL constructor throw
-   * `TypeError`.
+   * any platform/runtime global value or its Depth-1 own data member (including `Buffer`,
+   * `Buffer.from`, `Buffer.allocUnsafe`, `process.getBuiltinModule`, `process.binding`,
+   * `console.Console`, `structuredClone`, `queueMicrotask`, `atob`, `btoa`, `setImmediate`,
+   * `globalThis`, `global`, `fetch`, `__zod_globalConfig`, `__zod_globalRegistry`, `z`, `z.core`,
+   * and their Depth-1 own data members, except the 5 eligible host globals under their own names
+   * with original identity), or any non-eligible own `globalThis` binding resolving at call time
+   * to a native function, native platform object, or WebIDL constructor throw `TypeError`.
    */
   readonly unlockedGlobals?: readonly string[];
   readonly extraTargets?: ReadonlyArray<readonly [string, unknown]>;
@@ -122,6 +125,12 @@ export interface EffectHardeningTarget {
 /** @internal */
 export function allocateUniqueInventoryLabel(seenLabels: Set<string>, rawLabel: string): string;
 
+/** @internal */
+export function enumerateEffectZeroAritySingletons(): ReadonlyArray<readonly [string, object]>;
+
+/** @internal */
+export function hasRawCollectionInternalSlot(val: unknown): boolean;
+
 export function collectEffectHardeningTargets(): readonly EffectHardeningTarget[];
 
 export function hardenEffectPrimitives(): SubHardenReport;
@@ -154,27 +163,6 @@ export function hardenZodGlobals(options?: {
 export function inspectZodFreezeStatus(
   extraTargets?: ReadonlyArray<readonly [string, unknown]>,
 ): Readonly<Record<string, boolean>>;
-
-/** @internal */
-export interface CliContainmentHookRegistration {
-  readonly authenticateGetter: (ref: unknown, key: string, getter: unknown) => boolean;
-  readonly upgradeCachedDefault: (
-    ref: unknown,
-    upgrader: (
-      cachedValue: unknown,
-      defaultValueFn: () => unknown,
-    ) => { readonly cachedValue: unknown; readonly defaultValueFn: () => unknown },
-  ) => unknown;
-  readonly authenticateDefaultValue?: (ref: unknown, fn: unknown) => boolean;
-  readonly getFallback?: (ref: unknown) => {
-    readonly cachedValue: unknown;
-    readonly defaultValueFn: () => unknown;
-    readonly sealed: boolean;
-  } | null;
-}
-
-/** @internal */
-export function registerCliContainmentHook(hooks: CliContainmentHookRegistration): void;
 
 /**
  * Full fail-closed runtime hardening for library consumers importing `dist/`: freezes built-in
