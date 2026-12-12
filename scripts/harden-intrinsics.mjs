@@ -2,9 +2,12 @@ import * as EffectPkg from "effect";
 import { z } from "zod";
 import { isEvalBlockedByBehavior } from "./bootstrap-codegen.mjs";
 import {
+  getCliContainmentFallback,
+  isRegisteredCliContainmentDefaultValue,
   isRegisteredCliContainmentGetter,
   runContainedFork,
   runContainedSync,
+  upgradeCliContainmentDefault,
 } from "./cli-runtime.mjs";
 
 const {
@@ -26,6 +29,7 @@ const {
   Effectable,
   Equal,
   Equivalence,
+  ErrorReporter,
   ExecutionPlan,
   Exit,
   Fiber,
@@ -1453,6 +1457,305 @@ export const inspectIntrinsicFreezeStatus = (options = {}) => {
   };
 };
 
+const AUTHENTIC_COLLECTION_FACADES = new WeakSet();
+const AUTHENTIC_SET_FACADE_DEFAULT_FNS = new WeakMap();
+
+const mapProtoHas = Map.prototype.has;
+const setProtoHas = Set.prototype.has;
+const weakMapProtoHas = WeakMap.prototype.has;
+const weakSetProtoHas = WeakSet.prototype.has;
+
+const isRawMap = (val) => {
+  if (val === null || val === undefined || typeof val !== "object") {
+    return false;
+  }
+  try {
+    mapProtoHas.call(val, undefined);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const isRawSet = (val) => {
+  if (val === null || val === undefined || typeof val !== "object") {
+    return false;
+  }
+  try {
+    setProtoHas.call(val, undefined);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const isRawWeakMap = (val) => {
+  if (val === null || val === undefined || typeof val !== "object") {
+    return false;
+  }
+  try {
+    weakMapProtoHas.call(val, Object.prototype);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const isRawWeakSet = (val) => {
+  if (val === null || val === undefined || typeof val !== "object") {
+    return false;
+  }
+  try {
+    weakSetProtoHas.call(val, Object.prototype);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export const hasRawCollectionInternalSlot = (val) =>
+  isRawMap(val) || isRawSet(val) || isRawWeakMap(val) || isRawWeakSet(val);
+
+const isAuthenticCollectionFacade = (val) =>
+  val !== null &&
+  val !== undefined &&
+  typeof val === "object" &&
+  AUTHENTIC_COLLECTION_FACADES.has(val) &&
+  !hasRawCollectionInternalSlot(val) &&
+  Object.isFrozen(val) &&
+  !Object.isExtensible(val);
+
+const makeReadOnlyMapFacade = (srcMap, label) => {
+  const backing = new Map(srcMap);
+  const getSize = Object.freeze(() => backing.size);
+  const facade = {};
+  Object.defineProperties(facade, {
+    size: {
+      get: getSize,
+      set: undefined,
+      enumerable: false,
+      configurable: false,
+    },
+    get: {
+      value: Object.freeze(function get(key) {
+        return backing.get(key);
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    has: {
+      value: Object.freeze(function has(key) {
+        return backing.has(key);
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    forEach: {
+      value: Object.freeze(function forEach(callback, thisArg) {
+        backing.forEach((value, key) => {
+          callback.call(thisArg, value, key, facade);
+        });
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    keys: {
+      value: Object.freeze(function keys() {
+        return backing.keys();
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    values: {
+      value: Object.freeze(function values() {
+        return backing.values();
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    entries: {
+      value: Object.freeze(function entries() {
+        return backing.entries();
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    [Symbol.iterator]: {
+      value: Object.freeze(function iterator() {
+        return backing[Symbol.iterator]();
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    set: {
+      value: Object.freeze(function disabledMapSet() {
+        throw new TypeError(`${label}.set() is disabled after runtime hardening`);
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    delete: {
+      value: Object.freeze(function disabledMapDelete() {
+        throw new TypeError(`${label}.delete() is disabled after runtime hardening`);
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    clear: {
+      value: Object.freeze(function disabledMapClear() {
+        throw new TypeError(`${label}.clear() is disabled after runtime hardening`);
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+  });
+  Object.freeze(facade);
+  AUTHENTIC_COLLECTION_FACADES.add(facade);
+  return facade;
+};
+
+const makeReadOnlyWeakMapFacade = (origWeakMap, label) => {
+  const facade = {};
+  Object.defineProperties(facade, {
+    get: {
+      value: Object.freeze(function get(key) {
+        return origWeakMap.get(key);
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    has: {
+      value: Object.freeze(function has(key) {
+        return origWeakMap.has(key);
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    set: {
+      value: Object.freeze(function disabledWeakMapSet() {
+        throw new TypeError(`${label}.set() is disabled after runtime hardening`);
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    delete: {
+      value: Object.freeze(function disabledWeakMapDelete() {
+        throw new TypeError(`${label}.delete() is disabled after runtime hardening`);
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+  });
+  Object.freeze(facade);
+  AUTHENTIC_COLLECTION_FACADES.add(facade);
+  return facade;
+};
+
+const makeReadOnlySetFacade = (srcSet, label) => {
+  const backing = new Set(srcSet);
+  const getSize = Object.freeze(() => backing.size);
+  const facade = {};
+  Object.defineProperties(facade, {
+    size: {
+      get: getSize,
+      set: undefined,
+      enumerable: false,
+      configurable: false,
+    },
+    has: {
+      value: Object.freeze(function has(value) {
+        return backing.has(value);
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    forEach: {
+      value: Object.freeze(function forEach(callback, thisArg) {
+        backing.forEach((value) => {
+          callback.call(thisArg, value, value, facade);
+        });
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    keys: {
+      value: Object.freeze(function keys() {
+        return backing.keys();
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    values: {
+      value: Object.freeze(function values() {
+        return backing.values();
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    entries: {
+      value: Object.freeze(function entries() {
+        return backing.entries();
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    [Symbol.iterator]: {
+      value: Object.freeze(function iterator() {
+        return backing[Symbol.iterator]();
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    add: {
+      value: Object.freeze(function disabledSetAdd() {
+        throw new TypeError(`${label}.add() is disabled after runtime hardening`);
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    delete: {
+      value: Object.freeze(function disabledSetDelete() {
+        throw new TypeError(`${label}.delete() is disabled after runtime hardening`);
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+    clear: {
+      value: Object.freeze(function disabledSetClear() {
+        throw new TypeError(`${label}.clear() is disabled after runtime hardening`);
+      }),
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    },
+  });
+  Object.freeze(facade);
+  AUTHENTIC_COLLECTION_FACADES.add(facade);
+  return facade;
+};
+
 const NEUTERED_REGISTRY_MUTATORS = Object.freeze({
   add: Object.freeze(function disabledGlobalRegistryAdd() {
     throw new TypeError(
@@ -1464,18 +1767,6 @@ const NEUTERED_REGISTRY_MUTATORS = Object.freeze({
   }),
   clear: Object.freeze(function disabledGlobalRegistryClear() {
     throw new TypeError("z.globalRegistry.clear() is disabled after runtime hardening");
-  }),
-});
-
-const NEUTERED_EMPTY_CONTEXT_MAP_MUTATORS = Object.freeze({
-  set: Object.freeze(function disabledEmptyContextMapSet() {
-    throw new TypeError("Context.empty().mapUnsafe.set() is disabled after runtime hardening");
-  }),
-  delete: Object.freeze(function disabledEmptyContextMapDelete() {
-    throw new TypeError("Context.empty().mapUnsafe.delete() is disabled after runtime hardening");
-  }),
-  clear: Object.freeze(function disabledEmptyContextMapClear() {
-    throw new TypeError("Context.empty().mapUnsafe.clear() is disabled after runtime hardening");
   }),
 });
 
@@ -1707,6 +1998,63 @@ export const hardenZodGlobals = (options = {}) => {
     }
   }
   if (z.globalRegistry !== null && z.globalRegistry !== undefined && typeof z.globalRegistry === "object") {
+    try {
+      const mapDesc = Object.getOwnPropertyDescriptor(z.globalRegistry, "_map");
+      const currentMap = mapDesc !== undefined && "value" in mapDesc ? mapDesc.value : undefined;
+      if (!isAuthenticCollectionFacade(currentMap)) {
+        if (!isRawWeakMap(currentMap)) {
+          failed.push({
+            label: "zod.globalRegistry._map",
+            error: "Post-hardening Zod verification failed: z.globalRegistry._map is not a WeakMap or authentic facade",
+          });
+        } else {
+          const weakMapFacade = makeReadOnlyWeakMapFacade(currentMap, "z.globalRegistry._map");
+          Object.defineProperty(z.globalRegistry, "_map", {
+            value: weakMapFacade,
+            writable: false,
+            configurable: false,
+            enumerable: mapDesc.enumerable ?? true,
+          });
+          frozen.push("zod.globalRegistry._map");
+        }
+      } else {
+        frozen.push("zod.globalRegistry._map");
+      }
+    } catch (error) {
+      failed.push({
+        label: "zod.globalRegistry._map",
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      });
+    }
+    try {
+      const idMapDesc = Object.getOwnPropertyDescriptor(z.globalRegistry, "_idmap");
+      const currentIdMap =
+        idMapDesc !== undefined && "value" in idMapDesc ? idMapDesc.value : undefined;
+      if (!isAuthenticCollectionFacade(currentIdMap)) {
+        if (!isRawMap(currentIdMap)) {
+          failed.push({
+            label: "zod.globalRegistry._idmap",
+            error: "Post-hardening Zod verification failed: z.globalRegistry._idmap is not a Map or authentic facade",
+          });
+        } else {
+          const idMapFacade = makeReadOnlyMapFacade(currentIdMap, "z.globalRegistry._idmap");
+          Object.defineProperty(z.globalRegistry, "_idmap", {
+            value: idMapFacade,
+            writable: false,
+            configurable: false,
+            enumerable: idMapDesc.enumerable ?? true,
+          });
+          frozen.push("zod.globalRegistry._idmap");
+        }
+      } else {
+        frozen.push("zod.globalRegistry._idmap");
+      }
+    } catch (error) {
+      failed.push({
+        label: "zod.globalRegistry._idmap",
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      });
+    }
     for (const method of ["add", "remove", "clear"]) {
       try {
         Object.defineProperty(z.globalRegistry, method, {
@@ -1952,6 +2300,126 @@ const collectEffectContextReferences = () => {
   return refs;
 };
 
+const collectEffectContextKeys = () => {
+  const seen = new Set();
+  const keys = [];
+  for (const [key, value] of Object.entries(EffectPkg)) {
+    if (value === null || value === undefined) {
+      continue;
+    }
+    if (Context.isReference(value) || Context.isKey(value)) {
+      if (!seen.has(value)) {
+        seen.add(value);
+        keys.push([key, value]);
+      }
+      continue;
+    }
+    if (typeof value === "object" && value[Symbol.toStringTag] === "Module") {
+      for (const [memberKey, memberValue] of Object.entries(value)) {
+        if (memberValue === null || memberValue === undefined) {
+          continue;
+        }
+        if (
+          (Context.isReference(memberValue) || Context.isKey(memberValue)) &&
+          !seen.has(memberValue)
+        ) {
+          seen.add(memberValue);
+          keys.push([`${key}.${memberKey}`, memberValue]);
+        }
+      }
+    }
+  }
+  return keys;
+};
+
+const BASELINE_CONTEXT_REFERENCE_SNAPSHOTS = new Map();
+for (const [refLabel, ref] of collectEffectContextReferences()) {
+  const keyDesc = Object.getOwnPropertyDescriptor(ref, "key");
+  const defaultValueDesc = Object.getOwnPropertyDescriptor(ref, "defaultValue");
+  BASELINE_CONTEXT_REFERENCE_SNAPSHOTS.set(
+    ref,
+    Object.freeze({
+      label: refLabel,
+      key:
+        keyDesc !== undefined && "value" in keyDesc && typeof keyDesc.value === "string"
+          ? keyDesc.value
+          : null,
+      defaultValue:
+        defaultValueDesc !== undefined &&
+        "value" in defaultValueDesc &&
+        typeof defaultValueDesc.value === "function"
+          ? defaultValueDesc.value
+          : null,
+    }),
+  );
+}
+
+const METRIC_REGISTRY_DEFAULT_MAP = Context.get(Context.empty(), Metric.MetricRegistry);
+
+const findDuplicateContextKeys = () => {
+  const byKey = new Map();
+  for (const [label, entry] of collectEffectContextKeys()) {
+    const keyDesc = Object.getOwnPropertyDescriptor(entry, "key");
+    if (keyDesc === undefined || !("value" in keyDesc) || typeof keyDesc.value !== "string") {
+      continue;
+    }
+    const existing = byKey.get(keyDesc.value);
+    if (existing === undefined) {
+      byKey.set(keyDesc.value, [label]);
+    } else {
+      existing.push(label);
+    }
+  }
+  const duplicates = [];
+  for (const [key, labels] of byKey.entries()) {
+    if (labels.length > 1) {
+      duplicates.push(Object.freeze({ key, labels: Object.freeze(labels) }));
+    }
+  }
+  return duplicates;
+};
+
+const freezeReferenceDefaultGraph = (val, visited = new Set(), maxDepth = 4) => {
+  if (
+    val === null ||
+    val === undefined ||
+    (typeof val !== "object" && typeof val !== "function")
+  ) {
+    return;
+  }
+  if (
+    val === globalThis ||
+    val === globalThis.console ||
+    val === globalThis.process ||
+    val === METRIC_REGISTRY_DEFAULT_MAP ||
+    NATIVE_BUILTIN_STOP_PROTOTYPES.has(val) ||
+    EPHEMERAL_PROBE_OBJECTS.has(val) ||
+    val[Symbol.toStringTag] === "Module" ||
+    visited.has(val)
+  ) {
+    return;
+  }
+  visited.add(val);
+  Object.freeze(val);
+  if (maxDepth <= 0 || typeof val !== "object") {
+    return;
+  }
+  for (const key of Reflect.ownKeys(val)) {
+    const desc = Object.getOwnPropertyDescriptor(val, key);
+    if (desc === undefined || !("value" in desc)) {
+      continue;
+    }
+    const child = desc.value;
+    if (child === null || child === undefined || typeof child !== "object") {
+      continue;
+    }
+    const childProto = Object.getPrototypeOf(child);
+    if (Array.isArray(child) || childProto === Object.prototype || childProto === null) {
+      freezeReferenceDefaultGraph(child, visited, maxDepth - 1);
+    }
+  }
+};
+
 const hardenContextReference = (label, ref, frozen, failed) => {
   if (!Context.isReference(ref)) {
     failed.push({
@@ -1962,7 +2430,17 @@ const hardenContextReference = (label, ref, frozen, failed) => {
   }
   const initialFailedCount = failed.length;
   try {
-    const lockStrictDataProp = (k, validate, invalidMessage) => {
+    const snapshot = BASELINE_CONTEXT_REFERENCE_SNAPSHOTS.get(ref);
+    if (snapshot === undefined) {
+      failed.push({
+        label,
+        error:
+          "Post-hardening Context.Reference verification failed: Context.Reference was not present in import-time baseline snapshot",
+      });
+      return;
+    }
+
+    const validateDataProp = (k, validate, invalidMessage) => {
       const desc = Object.getOwnPropertyDescriptor(ref, k);
       if (desc === undefined) {
         failed.push({
@@ -1978,46 +2456,69 @@ const hardenContextReference = (label, ref, frozen, failed) => {
         });
         return null;
       }
-      if (desc.writable !== false || desc.configurable !== false) {
-        Object.defineProperty(ref, k, {
-          value: desc.value,
-          writable: false,
-          enumerable: desc.enumerable,
-          configurable: false,
-        });
-      }
-      return desc.value;
+      return desc;
     };
 
-    lockStrictDataProp(
+    const keyDesc = validateDataProp(
       "key",
       (v) => typeof v === "string" && v.length > 0,
       "Context.Reference property 'key' must be a non-empty string data descriptor",
     );
-    lockStrictDataProp(
+    if (keyDesc !== null && (snapshot.key === null || keyDesc.value !== snapshot.key)) {
+      failed.push({
+        label: `${label}.key`,
+        error: `Post-hardening Context.Reference verification failed: Context.Reference property 'key' ('${keyDesc.value}') does not match import-time baseline snapshot ('${String(snapshot.key)}')`,
+      });
+    }
+
+    const markerDesc = validateDataProp(
       "~effect/Context/Reference",
       (v) => v === "~effect/Context/Reference",
       "Context.Reference property '~effect/Context/Reference' must be a data descriptor equal to '~effect/Context/Reference'",
     );
-    const defaultValueFn = lockStrictDataProp(
+
+    const defaultValueDesc = validateDataProp(
       "defaultValue",
       (v) => typeof v === "function",
       "Context.Reference property 'defaultValue' must be a function data descriptor",
     );
-    if (typeof defaultValueFn === "function") {
-      Object.freeze(defaultValueFn);
-    }
 
     if (failed.length > initialFailedCount) {
       return;
     }
 
-    if (!Object.hasOwn(ref, "~effect/Context/defaultValue")) {
-      Context.get(Context.empty(), ref);
+    const cacheKey = "~effect/Context/defaultValue";
+    let cacheDesc = Object.getOwnPropertyDescriptor(ref, cacheKey);
+    const hasRegisteredCliHook =
+      cacheDesc !== undefined &&
+      typeof cacheDesc.get === "function" &&
+      cacheDesc.set === undefined &&
+      cacheDesc.configurable === false &&
+      isRegisteredCliContainmentGetter(ref, cacheKey, cacheDesc.get);
+
+    const isAuthenticSetFacadeFn =
+      AUTHENTIC_SET_FACADE_DEFAULT_FNS.get(ref) === defaultValueDesc.value;
+    const isAuthenticCliDefaultFn =
+      hasRegisteredCliHook && isRegisteredCliContainmentDefaultValue(ref, defaultValueDesc.value);
+
+    if (
+      snapshot.defaultValue === null ||
+      (defaultValueDesc.value !== snapshot.defaultValue &&
+        !isAuthenticCliDefaultFn &&
+        !isAuthenticSetFacadeFn)
+    ) {
+      failed.push({
+        label: `${label}.defaultValue`,
+        error:
+          "Post-hardening Context.Reference verification failed: Context.Reference property 'defaultValue' was swapped without authenticated CLI hook registration",
+      });
+      return;
     }
 
-    const cacheKey = "~effect/Context/defaultValue";
-    const cacheDesc = Object.getOwnPropertyDescriptor(ref, cacheKey);
+    if (cacheDesc === undefined) {
+      Context.get(Context.empty(), ref);
+      cacheDesc = Object.getOwnPropertyDescriptor(ref, cacheKey);
+    }
     if (cacheDesc === undefined) {
       failed.push({
         label: `${label}.${cacheKey}`,
@@ -2025,28 +2526,130 @@ const hardenContextReference = (label, ref, frozen, failed) => {
       });
       return;
     }
-    if ("value" in cacheDesc) {
-      if (cacheDesc.writable !== false || cacheDesc.configurable !== false) {
-        Object.defineProperty(ref, cacheKey, {
-          value: cacheDesc.value,
-          writable: false,
-          enumerable: cacheDesc.enumerable,
-          configurable: false,
-        });
-      }
-    } else if (
-      typeof cacheDesc.get === "function" &&
-      cacheDesc.set === undefined &&
-      cacheDesc.configurable === false &&
-      isRegisteredCliContainmentGetter(ref, cacheKey, cacheDesc.get)
-    ) {
-      // Authenticated non-configurable CLI containment getter installed before hardenRuntime()
-    } else {
+    if (!("value" in cacheDesc) && !hasRegisteredCliHook) {
       failed.push({
         label: `${label}.${cacheKey}`,
         error: `Post-hardening Context.Reference verification failed: Unauthenticated or writable accessor descriptor on Context.Reference property '${cacheKey}'`,
       });
       return;
+    }
+
+    const cliFallback = hasRegisteredCliHook ? getCliContainmentFallback(ref) : null;
+    let defaultVal = hasRegisteredCliHook ? cliFallback?.cachedValue : cacheDesc.value;
+    let nextDefaultValueFn = defaultValueDesc.value;
+
+    if (
+      defaultVal !== null &&
+      defaultVal !== undefined &&
+      (typeof defaultVal === "object" || typeof defaultVal === "function")
+    ) {
+      if (defaultVal === globalThis.console) {
+        if (hasRegisteredCliHook && cliFallback !== null && !cliFallback.sealed) {
+          upgradeCliContainmentDefault(ref, (curVal, curFn) => ({
+            cachedValue: curVal,
+            defaultValueFn: curFn,
+          }));
+        }
+      } else if (ref === Metric.MetricRegistry) {
+        if (defaultVal !== METRIC_REGISTRY_DEFAULT_MAP) {
+          failed.push({
+            label: `${label}.${cacheKey}`,
+            error:
+              "Post-hardening Context.Reference verification failed: Metric.MetricRegistry default Map does not match import-time baseline",
+          });
+          return;
+        }
+        Object.preventExtensions(defaultVal);
+      } else if (isRawSet(defaultVal)) {
+        for (const item of defaultVal) {
+          if (
+            item !== null &&
+            item !== undefined &&
+            (typeof item === "object" || typeof item === "function") &&
+            item !== globalThis.console &&
+            !NATIVE_BUILTIN_STOP_PROTOTYPES.has(item) &&
+            item[Symbol.toStringTag] !== "Module"
+          ) {
+            freezeReferenceDefaultGraph(item);
+          }
+        }
+        const setFacade = makeReadOnlySetFacade(defaultVal, label);
+        const facadeThunk = Object.freeze(() => setFacade);
+        if (hasRegisteredCliHook) {
+          upgradeCliContainmentDefault(ref, () => ({
+            cachedValue: setFacade,
+            defaultValueFn: facadeThunk,
+          }));
+        } else {
+          AUTHENTIC_SET_FACADE_DEFAULT_FNS.set(ref, facadeThunk);
+          nextDefaultValueFn = facadeThunk;
+          defaultVal = setFacade;
+        }
+      } else if (isAuthenticCollectionFacade(defaultVal)) {
+        if (hasRegisteredCliHook && cliFallback !== null && !cliFallback.sealed) {
+          upgradeCliContainmentDefault(ref, (curVal, curFn) => ({
+            cachedValue: curVal,
+            defaultValueFn: curFn,
+          }));
+        }
+      } else if (hasRawCollectionInternalSlot(defaultVal)) {
+        failed.push({
+          label: `${label}.${cacheKey}`,
+          error: `Post-hardening Context.Reference verification failed: Mutable raw collection default value on Context.Reference (${label})`,
+        });
+        return;
+      } else {
+        freezeReferenceDefaultGraph(defaultVal);
+        if (hasRegisteredCliHook && cliFallback !== null && !cliFallback.sealed) {
+          upgradeCliContainmentDefault(ref, (curVal, curFn) => ({
+            cachedValue: curVal,
+            defaultValueFn: curFn,
+          }));
+        }
+      }
+    }
+
+    if (keyDesc.writable !== false || keyDesc.configurable !== false) {
+      Object.defineProperty(ref, "key", {
+        value: keyDesc.value,
+        writable: false,
+        enumerable: keyDesc.enumerable,
+        configurable: false,
+      });
+    }
+    if (markerDesc.writable !== false || markerDesc.configurable !== false) {
+      Object.defineProperty(ref, "~effect/Context/Reference", {
+        value: markerDesc.value,
+        writable: false,
+        enumerable: markerDesc.enumerable,
+        configurable: false,
+      });
+    }
+    Object.freeze(nextDefaultValueFn);
+    if (
+      nextDefaultValueFn !== defaultValueDesc.value ||
+      defaultValueDesc.writable !== false ||
+      defaultValueDesc.configurable !== false
+    ) {
+      Object.defineProperty(ref, "defaultValue", {
+        value: nextDefaultValueFn,
+        writable: false,
+        enumerable: defaultValueDesc.enumerable,
+        configurable: false,
+      });
+    }
+    if (
+      !hasRegisteredCliHook &&
+      (defaultVal !== cacheDesc.value ||
+        cacheDesc.writable !== false ||
+        cacheDesc.configurable !== false)
+    ) {
+      Object.defineProperty(ref, cacheKey, {
+        value: defaultVal,
+        writable: false,
+        enumerable: cacheDesc.enumerable,
+        configurable: false,
+      });
     }
 
     Object.freeze(ref);
@@ -2059,6 +2662,55 @@ const hardenContextReference = (label, ref, frozen, failed) => {
   }
 };
 
+const isContextReferenceDefaultHardened = (ref, defaultVal, defaultThunk) => {
+  if (
+    defaultVal === null ||
+    defaultVal === undefined ||
+    (typeof defaultVal !== "object" && typeof defaultVal !== "function")
+  ) {
+    return true;
+  }
+  if (defaultVal === globalThis.console) {
+    return true;
+  }
+  if (ref === Metric.MetricRegistry) {
+    return defaultVal === METRIC_REGISTRY_DEFAULT_MAP && !Object.isExtensible(defaultVal);
+  }
+  if (
+    ref === Logger.CurrentLoggers ||
+    ref === ErrorReporter.CurrentErrorReporters ||
+    isAuthenticCollectionFacade(defaultVal)
+  ) {
+    if (!isAuthenticCollectionFacade(defaultVal) || hasRawCollectionInternalSlot(defaultVal)) {
+      return false;
+    }
+    if (typeof defaultThunk !== "function") {
+      return false;
+    }
+    let fromThunk;
+    try {
+      fromThunk = defaultThunk();
+    } catch {
+      return false;
+    }
+    return isAuthenticCollectionFacade(fromThunk) && !hasRawCollectionInternalSlot(fromThunk);
+  }
+  if (hasRawCollectionInternalSlot(defaultVal)) {
+    return false;
+  }
+  if (!Object.isFrozen(defaultVal) || Object.isExtensible(defaultVal)) {
+    return false;
+  }
+  let curProto = Object.getPrototypeOf(defaultVal);
+  while (curProto !== null && !NATIVE_BUILTIN_STOP_PROTOTYPES.has(curProto)) {
+    if (!Object.isFrozen(curProto) || Object.isExtensible(curProto)) {
+      return false;
+    }
+    curProto = Object.getPrototypeOf(curProto);
+  }
+  return true;
+};
+
 const isContextReferenceHardened = (ref) => {
   if (
     !Context.isReference(ref) ||
@@ -2067,6 +2719,20 @@ const isContextReferenceHardened = (ref) => {
   ) {
     return false;
   }
+  const snapshot = BASELINE_CONTEXT_REFERENCE_SNAPSHOTS.get(ref);
+  if (snapshot === undefined || snapshot.key === null || snapshot.defaultValue === null) {
+    return false;
+  }
+  if (findDuplicateContextKeys().length > 0) {
+    return false;
+  }
+  const cacheDesc = Object.getOwnPropertyDescriptor(ref, "~effect/Context/defaultValue");
+  const hasRegisteredCliHook =
+    cacheDesc !== undefined &&
+    typeof cacheDesc.get === "function" &&
+    cacheDesc.set === undefined &&
+    cacheDesc.configurable === false &&
+    isRegisteredCliContainmentGetter(ref, "~effect/Context/defaultValue", cacheDesc.get);
   for (const k of CONTEXT_REF_REQUIRED_KEYS) {
     if (!Object.hasOwn(ref, k)) {
       return false;
@@ -2076,7 +2742,13 @@ const isContextReferenceHardened = (ref) => {
       return false;
     }
     if (k === "key") {
-      if (!("value" in desc) || desc.writable !== false || typeof desc.value !== "string" || desc.value.length === 0) {
+      if (
+        !("value" in desc) ||
+        desc.writable !== false ||
+        typeof desc.value !== "string" ||
+        desc.value.length === 0 ||
+        desc.value !== snapshot.key
+      ) {
         return false;
       }
     } else if (k === "~effect/Context/Reference") {
@@ -2092,18 +2764,30 @@ const isContextReferenceHardened = (ref) => {
       ) {
         return false;
       }
+      const isAuthenticCliDefaultFn =
+        hasRegisteredCliHook && isRegisteredCliContainmentDefaultValue(ref, desc.value);
+      const isAuthenticSetFacadeFn = AUTHENTIC_SET_FACADE_DEFAULT_FNS.get(ref) === desc.value;
+      if (
+        desc.value !== snapshot.defaultValue &&
+        !isAuthenticCliDefaultFn &&
+        !isAuthenticSetFacadeFn
+      ) {
+        return false;
+      }
     } else {
       const lockedData = "value" in desc && desc.writable === false;
-      const registeredCliGetter =
-        typeof desc.get === "function" &&
-        desc.set === undefined &&
-        isRegisteredCliContainmentGetter(ref, k, desc.get);
-      if (!lockedData && !registeredCliGetter) {
+      if (!lockedData && !hasRegisteredCliHook) {
         return false;
       }
     }
   }
-  return true;
+  const cliFallback = hasRegisteredCliHook ? getCliContainmentFallback(ref) : null;
+  if (hasRegisteredCliHook && (cliFallback === null || !cliFallback.sealed)) {
+    return false;
+  }
+  const defaultVal = hasRegisteredCliHook ? cliFallback.cachedValue : cacheDesc.value;
+  const defaultThunk = hasRegisteredCliHook ? cliFallback.defaultValueFn : ref.defaultValue;
+  return isContextReferenceDefaultHardened(ref, defaultVal, defaultThunk);
 };
 
 let cachedSampleFiberAndStackFrames = null;
@@ -2222,7 +2906,7 @@ export const collectEffectHardeningTargets = () => {
   // Pre-warm lazy singleton caches before freezing Context.empty() and HashMap.empty()._root
   runContainedFork(Effect.void);
   const emptyContext = Context.empty();
-  const emptyContextMap = emptyContext.mapUnsafe;
+  void emptyContext.mapUnsafe;
   Hash.hash(HashMap.empty());
 
   const visitedSingletonGraph = new Set();
@@ -2230,7 +2914,7 @@ export const collectEffectHardeningTargets = () => {
     if (val === null || val === undefined || typeof val !== "object") {
       return false;
     }
-    if (val === emptyContextMap || val === emptyContext._fiberCache) {
+    if (val === emptyContext._fiberCache) {
       return true;
     }
     if (Array.isArray(val)) {
@@ -2624,7 +3308,6 @@ export const collectEffectHardeningTargets = () => {
     ["Option.none()", Option.none()],
     ["Context.empty()", emptyContext],
     ["Context.empty()._fiberCache", emptyContext._fiberCache],
-    ["Context.empty().mapUnsafe", emptyContextMap],
     ["Chunk.empty()", Chunk.empty()],
     ["HashMap.empty()._root", HashMap.empty()._root],
     ["DateTime.zoneMakeLocal()", DateTime.zoneMakeLocal()],
@@ -2675,24 +3358,15 @@ export const collectEffectHardeningTargets = () => {
       addParentProtoChain(`${label}.prototype`, proto);
       if (!Context.isReference(fn)) {
         addTarget(label, fn, "value");
-        let superCtor = Object.getPrototypeOf(fn);
-        let superDepth = 0;
-        while (
+        const superCtor = Object.getPrototypeOf(fn);
+        if (
           typeof superCtor === "function" &&
           !NATIVE_BUILTIN_STOP_PROTOTYPES.has(superCtor) &&
           superCtor !== Function.prototype &&
           !isNativeFunction(superCtor) &&
           !Context.isReference(superCtor)
         ) {
-          addTarget(
-            superDepth === 0
-              ? `${label}.ctorSuper`
-              : `${label}.ctorSuper#${String(superDepth)}`,
-            superCtor,
-            "value",
-          );
-          superCtor = Object.getPrototypeOf(superCtor);
-          superDepth += 1;
+          addTarget(`${label}.ctorSuper`, superCtor, "value");
         }
       }
     }
@@ -2700,6 +3374,43 @@ export const collectEffectHardeningTargets = () => {
 
   for (const [refLabel, ref] of collectEffectContextReferences()) {
     addTarget(refLabel, ref, "context-ref");
+    const keyDesc = Object.getOwnPropertyDescriptor(ref, "key");
+    const defFnDesc = Object.getOwnPropertyDescriptor(ref, "defaultValue");
+    const cacheDesc = Object.getOwnPropertyDescriptor(ref, "~effect/Context/defaultValue");
+    const safeToReadDefault =
+      keyDesc !== undefined &&
+      "value" in keyDesc &&
+      typeof keyDesc.value === "string" &&
+      defFnDesc !== undefined &&
+      "value" in defFnDesc &&
+      typeof defFnDesc.value === "function" &&
+      (cacheDesc === undefined ||
+        "value" in cacheDesc ||
+        (typeof cacheDesc.get === "function" &&
+          cacheDesc.set === undefined &&
+          isRegisteredCliContainmentGetter(ref, "~effect/Context/defaultValue", cacheDesc.get)));
+    if (!safeToReadDefault) {
+      continue;
+    }
+    let defaultVal;
+    try {
+      defaultVal = Context.get(emptyContext, ref);
+    } catch {
+      continue;
+    }
+    if (
+      defaultVal === null ||
+      defaultVal === undefined ||
+      (typeof defaultVal !== "object" && typeof defaultVal !== "function") ||
+      defaultVal === globalThis.console ||
+      defaultVal === METRIC_REGISTRY_DEFAULT_MAP ||
+      isRawSet(defaultVal) ||
+      isAuthenticCollectionFacade(defaultVal) ||
+      hasRawCollectionInternalSlot(defaultVal)
+    ) {
+      continue;
+    }
+    addSingletonValueGraph(`${refLabel}.defaultValue`, defaultVal);
   }
 
   for (const [key, value] of Object.entries(EffectPkg)) {
@@ -2748,36 +3459,66 @@ export const hardenEffectPrimitives = () => {
   const frozen = [];
   const failed = [];
   const targets = collectEffectHardeningTargets();
-  const emptyContextMap = Context.empty().mapUnsafe;
-  if (
-    emptyContextMap !== null &&
-    emptyContextMap !== undefined &&
-    typeof emptyContextMap === "object"
-  ) {
-    for (const method of ["set", "delete", "clear"]) {
-      const existingDesc = Object.getOwnPropertyDescriptor(emptyContextMap, method);
-      if (
-        existingDesc !== undefined &&
-        existingDesc.value === NEUTERED_EMPTY_CONTEXT_MAP_MUTATORS[method] &&
-        existingDesc.writable === false &&
-        existingDesc.configurable === false
-      ) {
-        continue;
-      }
-      try {
-        Object.defineProperty(emptyContextMap, method, {
-          value: NEUTERED_EMPTY_CONTEXT_MAP_MUTATORS[method],
-          writable: false,
-          configurable: false,
-          enumerable: false,
-        });
-      } catch (error) {
+  runContainedFork(Effect.void);
+  const emptyContext = Context.empty();
+  void emptyContext.mapUnsafe;
+  try {
+    const baseDesc = Object.getOwnPropertyDescriptor(emptyContext, "base");
+    const flatDesc = Object.getOwnPropertyDescriptor(emptyContext, "_flat");
+    const currentBase = baseDesc !== undefined && "value" in baseDesc ? baseDesc.value : undefined;
+    const currentFlat = flatDesc !== undefined && "value" in flatDesc ? flatDesc.value : undefined;
+    if (
+      !isAuthenticCollectionFacade(currentBase) ||
+      !isAuthenticCollectionFacade(currentFlat)
+    ) {
+      if (!isRawMap(currentBase)) {
         failed.push({
-          label: `Context.empty().mapUnsafe.${method}`,
-          error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+          label: "Context.empty().mapUnsafe",
+          error:
+            "Post-hardening Effect verification failed: Context.empty().base is not a Map or authentic facade",
         });
+      } else if (
+        currentBase.size !== 0 ||
+        (currentFlat !== undefined && currentFlat.size !== 0)
+      ) {
+        failed.push({
+          label: "Context.empty().mapUnsafe",
+          error:
+            "Post-hardening Effect verification failed: Context.empty() is non-empty prior to hardening",
+        });
+      } else {
+        const emptyContextMapFacade = makeReadOnlyMapFacade(
+          currentBase,
+          "Context.empty().mapUnsafe",
+        );
+        Object.defineProperty(emptyContext, "base", {
+          value: emptyContextMapFacade,
+          writable: false,
+          enumerable: baseDesc?.enumerable ?? true,
+          configurable: false,
+        });
+        Object.defineProperty(emptyContext, "_flat", {
+          value: emptyContextMapFacade,
+          writable: false,
+          enumerable: flatDesc?.enumerable ?? true,
+          configurable: false,
+        });
+        frozen.push("Context.empty().mapUnsafe");
       }
+    } else {
+      frozen.push("Context.empty().mapUnsafe");
     }
+  } catch (error) {
+    failed.push({
+      label: "Context.empty().mapUnsafe",
+      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    });
+  }
+  for (const dup of findDuplicateContextKeys()) {
+    failed.push({
+      label: `Context.key[${dup.key}]`,
+      error: `Post-hardening Context.Reference verification failed: Duplicate Context key '${dup.key}' shared across ${dup.labels.join(", ")}`,
+    });
   }
   for (const { label, target, kind } of targets) {
     if (kind !== "tamed-proto") {
@@ -2878,34 +3619,60 @@ const isEffectPrototypeTamedAndFrozen = (label, target) => {
   return true;
 };
 
-const isEmptyContextMapNeutered = () => {
-  const emptyMap = Context.empty().mapUnsafe;
+const isEmptyContextMapHardened = () => {
+  const emptyCtx = Context.empty();
+  if (!Object.isFrozen(emptyCtx) || Object.isExtensible(emptyCtx)) {
+    return false;
+  }
   if (
-    emptyMap === null ||
-    emptyMap === undefined ||
-    typeof emptyMap !== "object" ||
-    !Object.isFrozen(emptyMap) ||
-    Object.isExtensible(emptyMap)
+    emptyCtx._fiberCache === null ||
+    emptyCtx._fiberCache === undefined ||
+    typeof emptyCtx._fiberCache !== "object" ||
+    !Object.isFrozen(emptyCtx._fiberCache) ||
+    Object.isExtensible(emptyCtx._fiberCache)
   ) {
     return false;
   }
-  return ["set", "delete", "clear"].every((method) => {
-    const desc = Object.getOwnPropertyDescriptor(emptyMap, method);
-    return (
-      desc !== undefined &&
-      desc.value === NEUTERED_EMPTY_CONTEXT_MAP_MUTATORS[method] &&
-      desc.writable === false &&
-      desc.configurable === false
-    );
-  });
+  const baseDesc = Object.getOwnPropertyDescriptor(emptyCtx, "base");
+  const flatDesc = Object.getOwnPropertyDescriptor(emptyCtx, "_flat");
+  if (
+    baseDesc === undefined ||
+    flatDesc === undefined ||
+    !("value" in baseDesc) ||
+    !("value" in flatDesc) ||
+    baseDesc.writable !== false ||
+    baseDesc.configurable !== false ||
+    flatDesc.writable !== false ||
+    flatDesc.configurable !== false
+  ) {
+    return false;
+  }
+  const baseVal = baseDesc.value;
+  const flatVal = flatDesc.value;
+  const mapUnsafeVal = emptyCtx.mapUnsafe;
+  if (
+    !isAuthenticCollectionFacade(baseVal) ||
+    !isAuthenticCollectionFacade(flatVal) ||
+    !isAuthenticCollectionFacade(mapUnsafeVal)
+  ) {
+    return false;
+  }
+  if (
+    hasRawCollectionInternalSlot(baseVal) ||
+    hasRawCollectionInternalSlot(flatVal) ||
+    hasRawCollectionInternalSlot(mapUnsafeVal)
+  ) {
+    return false;
+  }
+  return baseVal.size === 0 && flatVal.size === 0 && mapUnsafeVal.size === 0;
 };
 
 export const findUnhardenedReachableEffectPrototypes = () => {
   const failures = [];
   const checkedProtos = new Set();
   const checkedSingletons = new Set();
+  const checkedRawCollections = new Set();
   const emptyCtx = Context.empty();
-  const emptyCtxMap = emptyCtx.mapUnsafe;
   const isProtoHardened = (proto) => {
     if (!Object.isFrozen(proto) || Object.isExtensible(proto)) {
       return false;
@@ -2920,6 +3687,66 @@ export const findUnhardenedReachableEffectPrototypes = () => {
       }
     }
     return true;
+  };
+  const checkNoMutableRawCollections = (label, val, maxDepth = 4) => {
+    if (
+      val === null ||
+      val === undefined ||
+      (typeof val !== "object" && typeof val !== "function")
+    ) {
+      return;
+    }
+    if (
+      val === globalThis ||
+      val === globalThis.console ||
+      val === globalThis.process ||
+      val === METRIC_REGISTRY_DEFAULT_MAP ||
+      NATIVE_BUILTIN_STOP_PROTOTYPES.has(val) ||
+      EPHEMERAL_PROBE_OBJECTS.has(val) ||
+      val[Symbol.toStringTag] === "Module"
+    ) {
+      return;
+    }
+    if (checkedRawCollections.has(val)) {
+      return;
+    }
+    checkedRawCollections.add(val);
+    if (hasRawCollectionInternalSlot(val)) {
+      failures.push({
+        label,
+        error: `Post-hardening Effect discovery completeness check found mutable raw collection (${label})`,
+      });
+      return;
+    }
+    if (maxDepth <= 0) {
+      return;
+    }
+    for (const key of Reflect.ownKeys(val)) {
+      if (
+        typeof val === "function" &&
+        (key === "length" ||
+          key === "name" ||
+          key === "arguments" ||
+          key === "caller" ||
+          key === "prototype")
+      ) {
+        continue;
+      }
+      const desc = Object.getOwnPropertyDescriptor(val, key);
+      if (desc === undefined || !("value" in desc)) {
+        continue;
+      }
+      const child = desc.value;
+      if (
+        child === null ||
+        child === undefined ||
+        (typeof child !== "object" && typeof child !== "function")
+      ) {
+        continue;
+      }
+      const childLabel = `${label}.${typeof key === "symbol" ? String(key) : key}`;
+      checkNoMutableRawCollections(childLabel, child, maxDepth - 1);
+    }
   };
   const checkSingletonValueGraph = (label, val, maxDepth = 3) => {
     if (
@@ -2941,6 +3768,7 @@ export const findUnhardenedReachableEffectPrototypes = () => {
       return;
     }
     checkedSingletons.add(val);
+    checkNoMutableRawCollections(label, val, 4);
     if (!isProtoHardened(val)) {
       failures.push({
         label,
@@ -2964,7 +3792,6 @@ export const findUnhardenedReachableEffectPrototypes = () => {
         Array.isArray(child) ||
         childProto === Object.prototype ||
         childProto === null ||
-        child === emptyCtxMap ||
         child === emptyCtx._fiberCache
       ) {
         const childLabel = `${label}.${typeof key === "symbol" ? String(key) : key}`;
@@ -3274,7 +4101,6 @@ export const findUnhardenedReachableEffectPrototypes = () => {
     ["Arbitrary.Constant", () => Arbitrary.Constant(1)],
     ["ExecutionPlan.make", () => ExecutionPlan.make({ provide: Effect.void })],
     ["Glob.make", () => Glob.make("*.ts")],
-    ["String.linesIterator", () => EffString.linesIterator("a\nb")],
     ["String.linesWithSeparators", () => EffString.linesWithSeparators("a\nb")],
     ["Cron.sequence", () => Cron.sequence(Cron.parseUnsafe("0 * * * *"), new Date(0))],
     ["Graph.bfs", () => Graph.bfs(Graph.directed())],
@@ -3360,11 +4186,17 @@ export const findUnhardenedReachableEffectPrototypes = () => {
   }
 
   checkSingletonValueGraph("HashMap.empty()._root", HashMap.empty()._root);
-  if (!isEmptyContextMapNeutered()) {
+  checkNoMutableRawCollections("Context.empty()", emptyCtx, 4);
+  if (
+    !isEmptyContextMapHardened() ||
+    emptyCtx.mapUnsafe.size !== 0 ||
+    hasRawCollectionInternalSlot(emptyCtx.base) ||
+    hasRawCollectionInternalSlot(emptyCtx._flat)
+  ) {
     failures.push({
       label: "Context.empty().mapUnsafe",
       error:
-        "Post-hardening Effect discovery completeness check found unhardened singleton value (Context.empty().mapUnsafe mutators not neutered)",
+        "Post-hardening Effect discovery completeness check found unhardened singleton value (Context.empty().mapUnsafe is not an empty read-only facade)",
     });
   }
 
@@ -3381,12 +4213,42 @@ export const findUnhardenedReachableEffectPrototypes = () => {
     });
   }
 
+  for (const dup of findDuplicateContextKeys()) {
+    failures.push({
+      label: `Context.key[${dup.key}]`,
+      error: `Post-hardening Context.Reference verification failed: Duplicate Context key '${dup.key}' shared across ${dup.labels.join(", ")}`,
+    });
+  }
+
   for (const [refLabel, ref] of collectEffectContextReferences()) {
     if (!isContextReferenceHardened(ref)) {
       failures.push({
         label: refLabel,
         error: `Post-hardening Effect discovery completeness check found unhardened Context.Reference (${refLabel})`,
       });
+    }
+    const cacheDesc = Object.getOwnPropertyDescriptor(ref, "~effect/Context/defaultValue");
+    const hasRegisteredCliHook =
+      cacheDesc !== undefined &&
+      typeof cacheDesc.get === "function" &&
+      cacheDesc.set === undefined &&
+      isRegisteredCliContainmentGetter(ref, "~effect/Context/defaultValue", cacheDesc.get);
+    const defaultVal = hasRegisteredCliHook
+      ? getCliContainmentFallback(ref)?.cachedValue
+      : cacheDesc !== undefined && "value" in cacheDesc
+        ? cacheDesc.value
+        : undefined;
+    if (defaultVal !== undefined && defaultVal !== null) {
+      checkNoMutableRawCollections(`${refLabel}.defaultValue`, defaultVal, 4);
+      if (
+        defaultVal !== globalThis.console &&
+        defaultVal !== METRIC_REGISTRY_DEFAULT_MAP &&
+        !isAuthenticCollectionFacade(defaultVal) &&
+        (typeof defaultVal === "object" || typeof defaultVal === "function")
+      ) {
+        walkProtoChain(`${refLabel}.defaultValue`, defaultVal);
+        checkSingletonValueGraph(`${refLabel}.defaultValue`, defaultVal, 3);
+      }
     }
   }
 
@@ -3395,11 +4257,11 @@ export const findUnhardenedReachableEffectPrototypes = () => {
 
 export const inspectEffectFreezeStatus = (extraTargets = []) => {
   const frozenStatus = {};
-  const emptyContextMap = Context.empty().mapUnsafe;
+  const emptyCtx = Context.empty();
   for (const { label, target, kind } of collectEffectHardeningTargets()) {
     frozenStatus[label] =
-      target === emptyContextMap
-        ? isEmptyContextMapNeutered()
+      target === emptyCtx
+        ? isEmptyContextMapHardened()
         : kind === "tamed-proto"
           ? isEffectPrototypeTamedAndFrozen(label, target)
           : kind === "context-ref"
@@ -3456,6 +4318,24 @@ export const inspectZodFreezeStatus = (extraTargets = []) => {
       );
     },
   );
+  const regMapDesc = Object.getOwnPropertyDescriptor(z.globalRegistry, "_map");
+  frozenStatus["zod.globalRegistry._map"] =
+    regMapDesc !== undefined &&
+    "value" in regMapDesc &&
+    regMapDesc.writable === false &&
+    regMapDesc.configurable === false &&
+    isAuthenticCollectionFacade(regMapDesc.value) &&
+    !hasRawCollectionInternalSlot(regMapDesc.value) &&
+    Object.isFrozen(regMapDesc.value);
+  const regIdMapDesc = Object.getOwnPropertyDescriptor(z.globalRegistry, "_idmap");
+  frozenStatus["zod.globalRegistry._idmap"] =
+    regIdMapDesc !== undefined &&
+    "value" in regIdMapDesc &&
+    regIdMapDesc.writable === false &&
+    regIdMapDesc.configurable === false &&
+    isAuthenticCollectionFacade(regIdMapDesc.value) &&
+    !hasRawCollectionInternalSlot(regIdMapDesc.value) &&
+    Object.isFrozen(regIdMapDesc.value);
   if (z.regexes !== null && z.regexes !== undefined && typeof z.regexes === "object") {
     frozenStatus["zod.regexes"] =
       z.regexes[Symbol.toStringTag] === "Module"

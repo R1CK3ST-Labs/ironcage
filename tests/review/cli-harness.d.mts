@@ -256,6 +256,17 @@ export function probeCliHookOrderingEnforced(): {
 
 export function probeHardenRuntimeUnderThrowDeprecation(): CliResult;
 
+export function probeContextReferenceDefaultsHardened(): {
+  readonly library: CliResult;
+  readonly cli: CliResult;
+};
+
+export function probeContextReferenceImportSnapshotTamper(): {
+  readonly keyCollision: CliResult;
+  readonly keyRenamed: CliResult;
+  readonly defaultValueSwapped: CliResult;
+};
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

@@ -61,6 +61,8 @@ import {
   probeCliHookOrderingEnforced,
   probeConsumerGlobalStaysMutableAfterHardenRuntime,
   probeContextRefStrictDescriptorsAndCliAuth,
+  probeContextReferenceDefaultsHardened,
+  probeContextReferenceImportSnapshotTamper,
   probeContextReferencesHardenedAndCliHook,
   probeDenylistHeadersRejected,
   probeDerivedDenylistAndUnknownUnlockedGlobals,
@@ -4165,7 +4167,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.extraCacheWrite).toEqual({ threw: true, errorName: "TypeError" });
   }, 60_000);
 
-  it("freezes shared Effect singleton values, neuters Context.empty().mapUnsafe mutators, and fails closed on omitted Option.none() (R15-1, I-9)", () => {
+  it("freezes shared Effect singleton values, replaces Context.empty(), z.globalRegistry, and Set defaults with read-only facades blocking borrowed mutators, and fails closed on omitted Option.none() (R15-1, I-9, R16-1, R16-7)", () => {
     const res = probeEffectSingletonValuesHardened();
     const AttemptMsgSchema = z.object({
       threw: z.boolean(),
@@ -4178,6 +4180,23 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       .object({
         failedCount: z.number(),
         frozenMap: z.record(z.string(), z.boolean()),
+        emptyCtxMapInstanceofMap: z.boolean(),
+        emptyCtxHasRawSlot: z.boolean(),
+        globalRegistryHasRawSlot: z.boolean(),
+        setDefaultsHaveRawSlot: z.boolean(),
+        borrowedMapSetOnEmptyCtxSlots: z.array(AttemptMsgSchema),
+        borrowedWeakMapSetOnRegistry: AttemptMsgSchema,
+        borrowedMapSetOnRegistryIdMap: AttemptMsgSchema,
+        borrowedSetAddOnLoggers: AttemptMsgSchema,
+        borrowedSetAddOnErrorReporters: AttemptMsgSchema,
+        preHardenedJsonSchemaDesc: z.string().nullable(),
+        preHardenedJsonSchemaRaw: z.string(),
+        preHardenedIdMapLookupOk: z.boolean(),
+        emptyCtxHasConsoleEntry: z.boolean(),
+        emptyCtxConsoleOptionIsReal: z.boolean(),
+        defaultConsoleIsReal: z.boolean(),
+        emptyCtxMapSize: z.number(),
+        contextOpsOk: z.boolean(),
         defineTagOnNone: AttemptMsgSchema,
         defineValueOnNone: AttemptMsgSchema,
         definePropsOnNone: AttemptMsgSchema,
@@ -4201,7 +4220,35 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       })
       .parse(JSON.parse(res.main.stdout.trim()));
 
-    // FIRST behavioural assertions: Option.none() / Cause.empty / Context.empty() cannot be poisoned
+    // FIRST behavioural assertions: borrowed-mutator attacks against Context.empty(), z.globalRegistry, and Set defaults fail with TypeError
+    expect(parsed.borrowedMapSetOnEmptyCtxSlots.length).toBeGreaterThan(0);
+    for (const [idx, attempt] of parsed.borrowedMapSetOnEmptyCtxSlots.entries()) {
+      expect(attempt.threw, `borrowed Map.prototype.set on Context.empty() slot #${String(idx)} threw`).toBe(true);
+      expect(attempt.errorName, `borrowed Map.prototype.set on Context.empty() slot #${String(idx)} errorName`).toBe("TypeError");
+    }
+    expect(parsed.emptyCtxHasConsoleEntry).toBe(false);
+    expect(parsed.emptyCtxConsoleOptionIsReal).toBe(true);
+    expect(parsed.defaultConsoleIsReal).toBe(true);
+    expect(parsed.emptyCtxMapSize).toBe(0);
+    expect(parsed.borrowedWeakMapSetOnRegistry.threw).toBe(true);
+    expect(parsed.borrowedWeakMapSetOnRegistry.errorName).toBe("TypeError");
+    expect(parsed.borrowedMapSetOnRegistryIdMap.threw).toBe(true);
+    expect(parsed.borrowedMapSetOnRegistryIdMap.errorName).toBe("TypeError");
+    expect(parsed.preHardenedJsonSchemaDesc).toBe("R16_AUTHENTIC_DESC");
+    expect(parsed.preHardenedJsonSchemaRaw).toContain("R16_AUTHENTIC_DESC");
+    expect(parsed.preHardenedJsonSchemaRaw).not.toContain("FORGED_DESC");
+    expect(parsed.preHardenedIdMapLookupOk).toBe(true);
+    expect(parsed.borrowedSetAddOnLoggers.threw).toBe(true);
+    expect(parsed.borrowedSetAddOnLoggers.errorName).toBe("TypeError");
+    expect(parsed.borrowedSetAddOnErrorReporters.threw).toBe(true);
+    expect(parsed.borrowedSetAddOnErrorReporters.errorName).toBe("TypeError");
+    expect(parsed.emptyCtxMapInstanceofMap).toBe(false);
+    expect(parsed.emptyCtxHasRawSlot).toBe(false);
+    expect(parsed.globalRegistryHasRawSlot).toBe(false);
+    expect(parsed.setDefaultsHaveRawSlot).toBe(false);
+    expect(parsed.contextOpsOk).toBe(true);
+
+    // Existing Option.none() / Cause.empty / Context.empty() behavioural assertions
     expect(parsed.noneIsSome).toBe(false);
     expect(parsed.findErrorIsNone).toBe(true);
     expect(parsed.dieExitCode).toBe(1);
@@ -4454,5 +4501,98 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.redefineThrew).toBe(true);
     expect(parsed.redefineErrorName).toBe("TypeError");
     expect(parsed.fiberRan).toBe(true);
+  }, 60_000);
+
+  it("freezes all 12 Context.Reference object/array defaults, tames ClockImpl/MixedScheduler prototypes, and wraps Set defaults in read-only facades on both library and CLI paths (R16-3)", () => {
+    const res = probeContextReferenceDefaultsHardened();
+    const AttemptMsgSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+
+    expect(res.library.status, res.library.stderr).toBe(0);
+    const lib = z
+      .object({
+        failedCount: z.number(),
+        clockAssignAttempt: AttemptMsgSchema,
+        spanAnnotationsAssignAttempt: AttemptMsgSchema,
+        clockProtoWriteAttempt: AttemptMsgSchema,
+        twelveDefaults: z.record(z.string(), z.boolean()),
+        clockProtoFrozen: z.boolean(),
+        schedulerProtoFrozen: z.boolean(),
+        metricRegistryNonExtensible: z.boolean(),
+        timeoutFired: z.boolean(),
+        sleepRes: z.string(),
+        fiberInterrupted: z.boolean(),
+        loggersFacadeOk: z.boolean(),
+        reportersFacadeOk: z.boolean(),
+      })
+      .parse(JSON.parse(res.library.stdout.trim()));
+
+    // FIRST behavioural assertions: mutating Clock or spanAnnotations default throws TypeError
+    expect(lib.clockAssignAttempt.threw).toBe(true);
+    expect(lib.clockAssignAttempt.errorName).toBe("TypeError");
+    expect(lib.spanAnnotationsAssignAttempt.threw).toBe(true);
+    expect(lib.spanAnnotationsAssignAttempt.errorName).toBe("TypeError");
+    expect(lib.clockProtoWriteAttempt.threw).toBe(true);
+    expect(lib.clockProtoWriteAttempt.errorName).toBe("TypeError");
+
+    expect(lib.failedCount).toBe(0);
+    expect(Object.keys(lib.twelveDefaults).length).toBe(12);
+    for (const [name, isFrozen] of Object.entries(lib.twelveDefaults)) {
+      expect(isFrozen, `${name} default frozen`).toBe(true);
+    }
+    expect(lib.clockProtoFrozen).toBe(true);
+    expect(lib.schedulerProtoFrozen).toBe(true);
+    expect(lib.metricRegistryNonExtensible).toBe(true);
+    expect(lib.timeoutFired).toBe(true);
+    expect(lib.sleepRes).toBe("slept");
+    expect(lib.fiberInterrupted).toBe(true);
+    expect(lib.loggersFacadeOk).toBe(true);
+    expect(lib.reportersFacadeOk).toBe(true);
+
+    expect(res.cli.status, res.cli.stderr).toBe(0);
+    const cli = z
+      .object({
+        failedCount: z.number(),
+        preLoggersFrozen: z.boolean(),
+        preLoggersHasRawSlot: z.boolean(),
+        thunkMatchesCached: z.boolean(),
+        borrowedSetAddCli: AttemptMsgSchema,
+        containedOk: z.boolean(),
+        restoredSame: z.boolean(),
+      })
+      .parse(JSON.parse(res.cli.stdout.trim()));
+
+    expect(cli.failedCount).toBe(0);
+    expect(cli.borrowedSetAddCli.threw).toBe(true);
+    expect(cli.borrowedSetAddCli.errorName).toBe("TypeError");
+    expect(cli.preLoggersFrozen).toBe(true);
+    expect(cli.preLoggersHasRawSlot).toBe(false);
+    expect(cli.thunkMatchesCached).toBe(true);
+    expect(cli.containedOk).toBe(true);
+    expect(cli.restoredSame).toBe(true);
+  }, 60_000);
+
+  it("fails closed when a Context.Reference key or defaultValue is mutated prior to hardenRuntime() via import-time snapshot (I-3)", () => {
+    const res = probeContextReferenceImportSnapshotTamper();
+    const AttemptMsgSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+
+    for (const [name, sub, expectedSubstr] of [
+      ["keyCollision", res.keyCollision, "Post-hardening Context.Reference verification failed:"],
+      ["keyRenamed", res.keyRenamed, "does not match import-time baseline snapshot"],
+      ["defaultValueSwapped", res.defaultValueSwapped, "swapped without authenticated CLI hook registration"],
+    ] as const) {
+      expect(sub.status, `${name} stderr: ${sub.stderr}`).toBe(0);
+      const parsed = AttemptMsgSchema.parse(JSON.parse(sub.stdout.trim()));
+      expect(parsed.threw, `${name} threw`).toBe(true);
+      expect(parsed.errorName, `${name} errorName`).toBe("Error");
+      expect(parsed.message, `${name} message`).toContain(expectedSubstr);
+    }
   }, 60_000);
 });
