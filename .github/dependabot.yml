@@ -13,6 +13,10 @@ updates:
       # Majors track Node majors. engines and CI stay on Node 22.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # Runtime hardening is coupled to effect 4.1.x internals.
+      # Bumps to >=4.2.0 fail closed and require docs/threat-model.md#upgrading-effect.
+      - dependency-name: "effect"
+        versions: [">= 4.2.0"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
