@@ -76,7 +76,7 @@ Registering the `ironcage` name, the npm account and two-factor authentication, 
 
 ### GitHub
 
-- [ ] Turn on branch protection for `main`. Require a pull request, require the CI checks, and require a review from code owners so `CODEOWNERS` actually blocks a merge.
+- [ ] Turn on branch protection for `main` and restrict merges into `main` to **squash-merge only**. Branch protection must require a pull request, require the CI checks, and require a review from code owners so `.github/CODEOWNERS` blocks a merge (`.gitleaks.toml` is read from the pull request checkout in CI, so code-owner review is what protects it). Squash-merging into `main` preserves commit-pinned `.gitleaks.toml` allowlist entries (such as `4798f92` and `f8020d8`), since rebase-merge or history-rewriting reverts would invalidate pinned commit hashes.
 - [ ] Keep the repository private until the docs are the ones you want the public to see.
 - [ ] After the repository is public, enable CodeQL (GitHub code scanning). CodeQL on a private repository needs GitHub Code Security, which is why CI uses Semgrep and gitleaks today. See the security scans section of the README.
 - [ ] Create the Actions secret `IRONCAGE_API_KEY` only when you want the independent reviewer to call a provider. Set the repository variable `IRONCAGE_REVIEW_MODEL` to a model that is not the authoring model. Leave the key out of variables.

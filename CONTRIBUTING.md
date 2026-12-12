@@ -51,7 +51,8 @@ Commit the updated lock with the change. Do not add a switch that skips the chec
 - Run `npm run ci` before you push.
 - Do not commit `.env` files, keys, tokens, or `ironcage.author.json` values that belong to a private session you did not mean to publish. The manifest format is public; a real session id is your choice to commit.
 - Describe the user-visible change and how you tested it.
-- `@THE-R1CK3ST-RICK` is the code owner in `.github/CODEOWNERS`. GitHub enforces that only after branch protection requires code-owner review. Until then, request the review anyway.
+- Merges into `main` are **squash-merge only** (preserving commit-pinned `.gitleaks.toml` allowlist entries such as `4798f92` and `f8020d8`, since rebase-merge or history-rewriting reverts would invalidate pinned commit hashes).
+- `@THE-R1CK3ST-RICK` is the code owner in `.github/CODEOWNERS`. Maintainer branch protection on `main` must require a pull request, the CI checks, and a review from code owners so `.github/CODEOWNERS` blocks a merge (`.gitleaks.toml` is read from the pull request checkout in CI, so code-owner review is what protects it). Until branch protection is turned on, request code-owner review anyway.
 
 ### Citadel Sentinel Standard v2.0.1 (Pilot)
 
