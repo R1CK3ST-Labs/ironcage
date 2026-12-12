@@ -103,7 +103,7 @@ jobs:
       - name: Resolve and install newest in-range effect
         run: |
           node --input-type=module <<'EOF'
-          import { execFileSync } from "node:child_process";
+          import { execFileSync, spawnSync } from "node:child_process";
           import { readFileSync } from "node:fs";
           import { isSupportedEffectVersion } from "./scripts/harden-intrinsics.mjs";
 
@@ -165,7 +165,10 @@ jobs:
             ["install", "--no-save", "--no-package-lock", `effect@${resolved}`],
             { stdio: "inherit" },
           );
-          execFileSync("npm", ["ls", "effect"], { stdio: "inherit" });
+          const ls = spawnSync("npm", ["ls", "effect"], { stdio: "inherit" });
+          if (ls.error) {
+            throw ls.error;
+          }
 
           const installed = JSON.parse(
             readFileSync("node_modules/effect/package.json", "utf8"),
