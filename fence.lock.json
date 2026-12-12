@@ -25,7 +25,7 @@
     "scripts/fence-constants.d.mts": "63492d533055fd658b75c3c7c6ecbe288334d68f97374f64c4b87867098db487",
     "scripts/fence-constants.mjs": "ce730ef2bf29c823c57b5446a098321b8552e1879112778512653439333112f4",
     "scripts/fence-invariants.mjs": "eb7b068fed7af0a650d00117c57476f243e4818cf49dc84c25b99367c4d0ed38",
-    "scripts/fence-policy.mjs": "bf42c25b00104a0823a004bd3316b86aeb2f414f66e9e4d462168cdea75c6777",
+    "scripts/fence-policy.mjs": "2803b6920e929dc9effa356d0d96995ed7ea22384ce0d9ad29e9e48c8e2ea59f",
     "scripts/ironcage-cli-main.mjs": "b2f8683475ede3bf79197560cdc355b802c94d2a1b3beb2624d576fd021933dc",
     "scripts/ironcage.mjs": "5402a76cdc5c6d7bdfdbb755cc7ecac983d17cbc6d932d021eb65be64082ab7b",
     "scripts/load-checklist.mjs": "83eac99ac11f43d5673074c81557758352da611bdee8e807fbf055ba65616a86",

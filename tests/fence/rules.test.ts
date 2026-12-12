@@ -2840,4 +2840,93 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
       `expected 0 fence/no-imported-member-mutation hits for benign local controls, got: ${JSON.stringify(benignLocalHits)}`,
     ).toEqual([]);
   }, 60_000);
+
+  it("blocks borrowed Array mutators via .call/.apply/.bind on imported Effect/Zod values while allowing local arrays (I-2)", async () => {
+    const blockedCases: readonly [string, string][] = [
+      [
+        "Array.prototype.splice.call on Schema.StandardSchemaV1FailureResult propertySignatures",
+        [
+          'import { Schema } from "effect";',
+          "const ast = Schema.StandardSchemaV1FailureResult.ast;",
+          "if (ast._tag === 'Objects') {",
+          "  const sigs = ast.propertySignatures;",
+          "  Array.prototype.splice.call(sigs, 0, sigs.length);",
+          "}",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "helper-array scratch.push.call on imported Schema AST array",
+        [
+          'import { Schema } from "effect";',
+          "const ast = Schema.StandardSchemaV1FailureResult.ast;",
+          "const scratch: unknown[] = [];",
+          "if (ast._tag === 'Objects') {",
+          "  const sigs = ast.propertySignatures;",
+          "  scratch.push.call(sigs, sigs[0]);",
+          "}",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "destructured Array.prototype splice.call on imported Schema AST array",
+        [
+          'import { Schema } from "effect";',
+          "const { splice } = Array.prototype;",
+          "const ast = Schema.StandardSchemaV1FailureResult.ast;",
+          "if (ast._tag === 'Objects') {",
+          "  const sigs = ast.propertySignatures;",
+          "  splice.call(sigs, 0, 1);",
+          "}",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "aliased [].splice.apply and new Array().pop.bind on imported Effect array via helper indirection",
+        [
+          'import { Schema } from "effect";',
+          "const sp = [].splice;",
+          "const pop = new Array<unknown>().pop;",
+          "const ast = Schema.StandardSchemaV1FailureResult.ast;",
+          "if (ast._tag === 'Objects') {",
+          "  const box = [ast.propertySignatures];",
+          "  sp.apply(box[0], [0, 1]);",
+          "  const boundPop = pop.bind(box[0]);",
+          "  boundPop();",
+          "}",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+    ];
+
+    for (const [label, code] of blockedCases) {
+      const hits = await lintSnippet("src/review/__probe_i2_array_borrow.ts", code);
+      expect(
+        hits.some((h) => h.ruleId === "fence/no-imported-member-mutation"),
+        `expected fence/no-imported-member-mutation for ${label}, got: ${JSON.stringify(hits)}`,
+      ).toBe(true);
+    }
+
+    const benignLocalCode = [
+      "const localArr: number[] = [1, 2];",
+      "Array.prototype.splice.call(localArr, 0, 1);",
+      "const scratch: number[] = [];",
+      "scratch.push.call(localArr, 3);",
+      "const { splice } = Array.prototype;",
+      "splice.call(localArr, 0, 1);",
+      "const sp = [].push;",
+      "sp.apply(localArr, [4]);",
+      "export const out = localArr.length;",
+      "",
+    ].join("\n");
+    const benignHits = await lintSnippet("src/review/__probe_i2_array_borrow_benign.ts", benignLocalCode);
+    expect(
+      benignHits.filter((h) => h.ruleId === "fence/no-imported-member-mutation"),
+      `expected 0 fence/no-imported-member-mutation hits for local-only array borrow controls, got: ${JSON.stringify(benignHits)}`,
+    ).toEqual([]);
+  }, 60_000);
 });
