@@ -1506,6 +1506,29 @@ export const hardenIntrinsics = (options = {}) => {
     });
   }
 
+  for (const [methodName, wrapper] of [
+    ["add", guardedSetAdd],
+    ["delete", guardedSetDelete],
+    ["clear", guardedSetClear],
+  ]) {
+    try {
+      const curDesc = Object.getOwnPropertyDescriptor(Set.prototype, methodName);
+      if (curDesc?.value !== wrapper) {
+        Object.defineProperty(Set.prototype, methodName, {
+          value: wrapper,
+          writable: false,
+          enumerable: false,
+          configurable: false,
+        });
+      }
+    } catch (error) {
+      failed.push({
+        label: `Set.prototype.${methodName}`,
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      });
+    }
+  }
+
   for (const [label, target] of collectIntrinsicValueTargets(unlockedSet)) {
     if (target !== Error) {
       freezeIfPresent(label, target, frozen, failed);
@@ -1685,6 +1708,64 @@ const mapProtoHas = Map.prototype.has;
 const setProtoHas = Set.prototype.has;
 const weakMapProtoHas = WeakMap.prototype.has;
 const weakSetProtoHas = WeakSet.prototype.has;
+const weakSetProtoAdd = WeakSet.prototype.add;
+const origSetAdd = Set.prototype.add;
+const origSetDelete = Set.prototype.delete;
+const origSetClear = Set.prototype.clear;
+const SEALED_RAW_SETS = new WeakSet();
+
+const guardedSetAdd = function add(value) {
+  if (weakSetProtoHas.call(SEALED_RAW_SETS, this)) {
+    throw new TypeError("Cannot mutate hardened read-only Set");
+  }
+  return origSetAdd.call(this, value);
+};
+Object.defineProperties(guardedSetAdd, {
+  name: { value: "add", writable: false, enumerable: false, configurable: false },
+  length: { value: 1, writable: false, enumerable: false, configurable: false },
+});
+Object.freeze(guardedSetAdd);
+
+const guardedSetDelete = function (value) {
+  if (weakSetProtoHas.call(SEALED_RAW_SETS, this)) {
+    throw new TypeError("Cannot mutate hardened read-only Set");
+  }
+  return origSetDelete.call(this, value);
+};
+Object.defineProperties(guardedSetDelete, {
+  name: { value: "delete", writable: false, enumerable: false, configurable: false },
+  length: { value: 1, writable: false, enumerable: false, configurable: false },
+});
+Object.freeze(guardedSetDelete);
+
+const guardedSetClear = function clear() {
+  if (weakSetProtoHas.call(SEALED_RAW_SETS, this)) {
+    throw new TypeError("Cannot mutate hardened read-only Set");
+  }
+  return origSetClear.call(this);
+};
+Object.defineProperties(guardedSetClear, {
+  name: { value: "clear", writable: false, enumerable: false, configurable: false },
+  length: { value: 0, writable: false, enumerable: false, configurable: false },
+});
+Object.freeze(guardedSetClear);
+
+const makeSealedSetMutator = (name, length) => {
+  const fn = function () {
+    throw new TypeError("Cannot mutate hardened read-only Set");
+  };
+  Object.defineProperties(fn, {
+    name: { value: name, writable: false, enumerable: false, configurable: false },
+    length: { value: length, writable: false, enumerable: false, configurable: false },
+  });
+  return Object.freeze(fn);
+};
+
+const SEALED_SET_MUTATORS = Object.freeze({
+  add: makeSealedSetMutator("add", 1),
+  delete: makeSealedSetMutator("delete", 1),
+  clear: makeSealedSetMutator("clear", 0),
+});
 
 const isRawMap = (val) => {
   if (val === null || val === undefined || typeof val !== "object") {
@@ -1736,6 +1817,73 @@ const isRawWeakSet = (val) => {
 
 export const hasRawCollectionInternalSlot = (val) =>
   isRawMap(val) || isRawSet(val) || isRawWeakMap(val) || isRawWeakSet(val);
+
+const isSealedRawSet = (val) => {
+  if (!isRawSet(val) || !weakSetProtoHas.call(SEALED_RAW_SETS, val)) {
+    return false;
+  }
+  if (!Object.isFrozen(val) || Object.isExtensible(val)) {
+    return false;
+  }
+  if (
+    Set.prototype.add !== guardedSetAdd ||
+    Set.prototype.delete !== guardedSetDelete ||
+    Set.prototype.clear !== guardedSetClear ||
+    !Object.isFrozen(Set.prototype)
+  ) {
+    return false;
+  }
+  for (const method of ["add", "delete", "clear"]) {
+    const desc = Object.getOwnPropertyDescriptor(val, method);
+    if (
+      desc === undefined ||
+      !("value" in desc) ||
+      desc.value !== SEALED_SET_MUTATORS[method] ||
+      desc.writable !== false ||
+      desc.configurable !== false
+    ) {
+      return false;
+    }
+  }
+  return true;
+};
+
+const sealReadOnlySet = (setObj, label, frozen, failed) => {
+  if (!isRawSet(setObj)) {
+    failed.push({
+      label,
+      error: `Post-hardening Zod verification failed: ${label} is not a raw Set`,
+    });
+    return;
+  }
+  try {
+    weakSetProtoAdd.call(SEALED_RAW_SETS, setObj);
+    for (const method of ["add", "delete", "clear"]) {
+      const existingDesc = Object.getOwnPropertyDescriptor(setObj, method);
+      if (
+        existingDesc === undefined ||
+        !("value" in existingDesc) ||
+        existingDesc.value !== SEALED_SET_MUTATORS[method] ||
+        existingDesc.writable !== false ||
+        existingDesc.configurable !== false
+      ) {
+        Object.defineProperty(setObj, method, {
+          value: SEALED_SET_MUTATORS[method],
+          writable: false,
+          enumerable: false,
+          configurable: false,
+        });
+      }
+    }
+    Object.freeze(setObj);
+    frozen.push(label);
+  } catch (error) {
+    failed.push({
+      label,
+      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    });
+  }
+};
 
 const isAuthenticCollectionFacade = (val) =>
   val !== null &&
@@ -1986,6 +2134,8 @@ export const collectZodHardeningTargets = () => {
   if (cachedZodHardeningTargets !== null) {
     return [...cachedZodHardeningTargets];
   }
+  // One-time warmup so z.config().memoizer and z.core.util.allowsEval are populated before collection.
+  z.object({ _: z.string() }).safeParse({});
   const samples = [
     z.string(),
     z.number(),
@@ -2081,9 +2231,22 @@ export const collectZodHardeningTargets = () => {
       return;
     }
     if (
+      target === globalThis ||
+      target === globalThis.console ||
+      target === globalThis.process ||
+      target === Error ||
       target === Object.prototype ||
       target === Error.prototype ||
-      target === Function.prototype
+      target === Function.prototype ||
+      NATIVE_BUILTIN_STOP_PROTOTYPES.has(target) ||
+      EPHEMERAL_PROBE_OBJECTS.has(target)
+    ) {
+      return;
+    }
+    if (
+      target instanceof RegExp ||
+      target[Symbol.toStringTag] === "Module" ||
+      hasRawCollectionInternalSlot(target)
     ) {
       return;
     }
@@ -2100,15 +2263,23 @@ export const collectZodHardeningTargets = () => {
       cur !== null &&
       cur !== Object.prototype &&
       cur !== Error.prototype &&
-      cur !== Function.prototype
+      cur !== Function.prototype &&
+      !NATIVE_BUILTIN_STOP_PROTOTYPES.has(cur)
     ) {
-      const ctorName =
-        typeof cur.constructor === "function" && cur.constructor.name
-          ? cur.constructor.name
-          : `${fallbackPrefix}#${String(targets.length)}`;
-      const baseLabel = `zod.${ctorName}.prototype`;
-      const candidateLabel = seenLabels.has(baseLabel) ? `${baseLabel}.super` : baseLabel;
-      recordTarget(candidateLabel, cur, "proto");
+      if (typeof cur === "function") {
+        if (!isNativeFunction(cur)) {
+          const fnName = cur.name || `${fallbackPrefix}#${String(targets.length)}`;
+          recordTarget(`zod.${fnName}`, cur, "ctor");
+        }
+      } else {
+        const ctorName =
+          typeof cur.constructor === "function" && cur.constructor.name
+            ? cur.constructor.name
+            : `${fallbackPrefix}#${String(targets.length)}`;
+        const baseLabel = `zod.${ctorName}.prototype`;
+        const candidateLabel = seenLabels.has(baseLabel) ? `${baseLabel}.super` : baseLabel;
+        recordTarget(candidateLabel, cur, "proto");
+      }
       cur = Object.getPrototypeOf(cur);
     }
   };
@@ -2140,6 +2311,81 @@ export const collectZodHardeningTargets = () => {
         walkProtoChain(`core.${key}`, value.prototype);
       }
     }
+  }
+  const visitedZodGraph = new Set();
+  const walkZodValueGraph = (label, val) => {
+    if (
+      val === null ||
+      val === undefined ||
+      (typeof val !== "object" && typeof val !== "function")
+    ) {
+      return;
+    }
+    if (
+      val === globalThis ||
+      val === globalThis.console ||
+      val === globalThis.process ||
+      val === Error ||
+      val === z.globalRegistry ||
+      NATIVE_BUILTIN_STOP_PROTOTYPES.has(val) ||
+      EPHEMERAL_PROBE_OBJECTS.has(val)
+    ) {
+      return;
+    }
+    if (val instanceof RegExp || hasRawCollectionInternalSlot(val)) {
+      return;
+    }
+    if (val[Symbol.toStringTag] === "Module") {
+      if (visitedZodGraph.has(val)) {
+        return;
+      }
+      visitedZodGraph.add(val);
+      for (const [k, v] of Object.entries(val)) {
+        walkZodValueGraph(`${label}.${k}`, v);
+      }
+      return;
+    }
+    recordTarget(label, val, "value");
+    walkProtoChain(label, val);
+    if (visitedZodGraph.has(val) || isNativeFunction(val)) {
+      return;
+    }
+    visitedZodGraph.add(val);
+    const proto = Object.getPrototypeOf(val);
+    if (
+      proto !== null &&
+      !NATIVE_BUILTIN_STOP_PROTOTYPES.has(proto) &&
+      !EPHEMERAL_PROBE_OBJECTS.has(proto)
+    ) {
+      walkZodValueGraph(`${label}.prototype`, proto);
+    }
+    for (const key of Reflect.ownKeys(val)) {
+      if (
+        typeof val === "function" &&
+        (key === "length" || key === "name" || key === "arguments" || key === "caller")
+      ) {
+        continue;
+      }
+      const desc = Object.getOwnPropertyDescriptor(val, key);
+      if (desc === undefined || !("value" in desc)) {
+        continue;
+      }
+      const child = desc.value;
+      if (
+        child === null ||
+        child === undefined ||
+        (typeof child !== "object" && typeof child !== "function")
+      ) {
+        continue;
+      }
+      const childLabel = `${label}.${typeof key === "symbol" ? String(key) : key}`;
+      walkZodValueGraph(childLabel, child);
+    }
+  };
+  walkZodValueGraph("zod.config", z.config());
+  walkZodValueGraph("zod", z);
+  if (z.core !== null && z.core !== undefined && typeof z.core === "object") {
+    walkZodValueGraph("zod.core", z.core);
   }
   cachedZodHardeningTargets = Object.freeze(targets);
   return [...cachedZodHardeningTargets];
@@ -2310,6 +2556,30 @@ export const hardenZodGlobals = (options = {}) => {
         }
       } else if (value !== null && typeof value === "object") {
         freezeIfPresent(`zod.regexes.${key}`, value, frozen, failed);
+      }
+    }
+  }
+  if (z.core?.util !== null && z.core?.util !== undefined && typeof z.core.util === "object") {
+    sealReadOnlySet(z.core.util.primitiveTypes, "zod.core.util.primitiveTypes", frozen, failed);
+    sealReadOnlySet(
+      z.core.util.propertyKeyTypes,
+      "zod.core.util.propertyKeyTypes",
+      frozen,
+      failed,
+    );
+  }
+  if (z.core !== null && z.core !== undefined && typeof z.core === "object") {
+    for (const [key, value] of Object.entries(z.core)) {
+      if (value instanceof RegExp) {
+        try {
+          Object.preventExtensions(value);
+          sealedRegexes.push(`zod.core.${key}`);
+        } catch (error) {
+          failed.push({
+            label: `zod.core.${key}`,
+            error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+          });
+        }
       }
     }
   }
@@ -4635,13 +4905,166 @@ export const inspectEffectFreezeStatus = (extraTargets = []) => {
   return frozenStatus;
 };
 
+const findUnhardenedReachableZodTargets = () => {
+  const failures = [];
+  const checked = new Set();
+  const isObjectHardened = (obj) => {
+    if (!Object.isFrozen(obj) || Object.isExtensible(obj)) {
+      return false;
+    }
+    for (const key of Reflect.ownKeys(obj)) {
+      const desc = Object.getOwnPropertyDescriptor(obj, key);
+      if (desc === undefined) {
+        continue;
+      }
+      if (desc.configurable === true || ("value" in desc && desc.writable === true)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const walk = (label, val) => {
+    if (
+      val === null ||
+      val === undefined ||
+      (typeof val !== "object" && typeof val !== "function")
+    ) {
+      return;
+    }
+    if (
+      val === globalThis ||
+      val === globalThis.console ||
+      val === globalThis.process ||
+      val === Error ||
+      NATIVE_BUILTIN_STOP_PROTOTYPES.has(val) ||
+      EPHEMERAL_PROBE_OBJECTS.has(val)
+    ) {
+      return;
+    }
+    if (checked.has(val)) {
+      return;
+    }
+    checked.add(val);
+    if (val instanceof RegExp) {
+      if (Object.isExtensible(val)) {
+        failures.push({
+          label,
+          error: `Post-hardening Zod discovery completeness check found extensible RegExp (${label})`,
+        });
+      }
+      return;
+    }
+    if (val[Symbol.toStringTag] === "Module") {
+      if (Object.isExtensible(val)) {
+        failures.push({
+          label,
+          error: `Post-hardening Zod discovery completeness check found extensible module namespace (${label})`,
+        });
+      }
+      for (const [k, v] of Object.entries(val)) {
+        walk(`${label}.${k}`, v);
+      }
+      return;
+    }
+    if (hasRawCollectionInternalSlot(val)) {
+      if (!isSealedRawSet(val)) {
+        failures.push({
+          label,
+          error: `Post-hardening Zod discovery completeness check found unsealed mutable raw collection (${label})`,
+        });
+      }
+      return;
+    }
+    if (!isObjectHardened(val)) {
+      failures.push({
+        label,
+        error: `Post-hardening Zod discovery completeness check found unhardened Zod value (${label})`,
+      });
+    }
+    const proto = Object.getPrototypeOf(val);
+    if (
+      proto !== null &&
+      !NATIVE_BUILTIN_STOP_PROTOTYPES.has(proto) &&
+      !EPHEMERAL_PROBE_OBJECTS.has(proto)
+    ) {
+      walk(`${label}.prototype`, proto);
+    }
+    if (isNativeFunction(val)) {
+      return;
+    }
+    for (const key of Reflect.ownKeys(val)) {
+      if (
+        typeof val === "function" &&
+        (key === "length" || key === "name" || key === "arguments" || key === "caller")
+      ) {
+        continue;
+      }
+      const desc = Object.getOwnPropertyDescriptor(val, key);
+      if (desc === undefined || !("value" in desc)) {
+        continue;
+      }
+      const child = desc.value;
+      if (
+        child === null ||
+        child === undefined ||
+        (typeof child !== "object" && typeof child !== "function")
+      ) {
+        continue;
+      }
+      const childLabel = `${label}.${typeof key === "symbol" ? String(key) : key}`;
+      walk(childLabel, child);
+    }
+  };
+  try {
+    walk("zod.config", z.config());
+  } catch (error) {
+    failures.push({
+      label: "zod.config",
+      error: `Post-hardening Zod discovery completeness check failed reading z.config(): ${error instanceof Error ? error.message : String(error)}`,
+    });
+  }
+  walk("zod", z);
+  if (z.core !== null && z.core !== undefined && typeof z.core === "object") {
+    walk("zod.core", z.core);
+  }
+  return failures;
+};
+
 export const inspectZodFreezeStatus = (extraTargets = []) => {
   const frozenStatus = {};
   try {
-    frozenStatus["zod.config"] = Object.isFrozen(z.config());
+    const cfg = z.config();
+    frozenStatus["zod.config"] = Object.isFrozen(cfg);
+    const memoizer = cfg?.memoizer;
+    frozenStatus["zod.config.memoizer"] =
+      memoizer !== null &&
+      memoizer !== undefined &&
+      typeof memoizer === "object" &&
+      Object.isFrozen(memoizer);
+    for (const fnKey of ["alloc", "guard", "attach"]) {
+      const fn = memoizer?.[fnKey];
+      frozenStatus[`zod.config.memoizer.${fnKey}`] =
+        typeof fn === "function" && Object.isFrozen(fn);
+    }
   } catch {
     frozenStatus["zod.config"] = false;
+    frozenStatus["zod.config.memoizer"] = false;
+    frozenStatus["zod.config.memoizer.alloc"] = false;
+    frozenStatus["zod.config.memoizer.guard"] = false;
+    frozenStatus["zod.config.memoizer.attach"] = false;
   }
+  frozenStatus["Set.prototype.guardedMutators"] =
+    Set.prototype.add === guardedSetAdd &&
+    Set.prototype.delete === guardedSetDelete &&
+    Set.prototype.clear === guardedSetClear &&
+    Object.isFrozen(Set.prototype);
+  frozenStatus["zod.core.util.primitiveTypes"] = isSealedRawSet(z.core?.util?.primitiveTypes);
+  frozenStatus["zod.core.util.propertyKeyTypes"] = isSealedRawSet(z.core?.util?.propertyKeyTypes);
+  frozenStatus["zod.core.util.allowsEval"] =
+    z.core?.util?.allowsEval !== null &&
+    z.core?.util?.allowsEval !== undefined &&
+    typeof z.core.util.allowsEval === "object" &&
+    Object.isFrozen(z.core.util.allowsEval);
   const cfgDesc = Object.getOwnPropertyDescriptor(globalThis, "__zod_globalConfig");
   frozenStatus["globalThis.__zod_globalConfig"] =
     cfgDesc !== undefined && cfgDesc.writable === false && cfgDesc.configurable === false;
@@ -4769,6 +5192,11 @@ export const hardenRuntime = (options = {}) => {
         label,
         error: "Post-hardening Zod freeze inventory check returned false",
       });
+    }
+  }
+  for (const zodDiscoveryFailure of findUnhardenedReachableZodTargets()) {
+    if (!hasReportedFailure(zodDiscoveryFailure.label)) {
+      failed.push(zodDiscoveryFailure);
     }
   }
   if (effectVersionFailure === null) {

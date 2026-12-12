@@ -114,6 +114,7 @@ import {
   probeStructuralEffectHardeningAndDiscovery,
   probeSymbolGlobalThisBindingsLocked,
   probeTightenedUnlockedGlobalsMatrix,
+  probeZodDeepFreezeAndSealedSets,
   probeUniqueInventoryLabels,
   probeUnlockedGlobalsAndSnapshotSemantics,
   probeZodDescribeAndMetaPostHardeningError,
@@ -5245,5 +5246,135 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       `expected depth-14 discovery failure citing __r17_3_depth14Chain and [singleton.valueGraphExtensible], got: ${JSON.stringify(disc.failed)}`,
     ).toBeDefined();
     expect(depth14Failure?.label.endsWith(`.__r17_3_depth14Chain${".next".repeat(13)}`)).toBe(true);
+  }, 60_000);
+
+  it("deep-freezes Zod config/memoizer/constants and seals z.core.util Sets with guarded Set.prototype mutators (R17-4, I-4)", () => {
+    const res = probeZodDeepFreezeAndSealedSets();
+    const AttemptMsgSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+
+    expect(res.main.status, res.main.stderr).toBe(0);
+    const parsed = z
+      .object({
+        setAddUnchangedAtImport: z.boolean(),
+        setAddGuardedAfterHarden: z.boolean(),
+        setProtoMeta: z.object({
+          addName: z.string(),
+          addLength: z.number(),
+          deleteName: z.string(),
+          deleteLength: z.number(),
+          clearName: z.string(),
+          clearLength: z.number(),
+        }),
+        failedCount: z.number(),
+        assignMemoizerAlloc: AttemptMsgSchema,
+        assignMemoizerGuard: AttemptMsgSchema,
+        assignMemoizerAttach: AttemptMsgSchema,
+        mutateAllowsEval: AttemptMsgSchema,
+        allowsEvalValue: z.boolean(),
+        directAddPrimitive: AttemptMsgSchema,
+        borrowedAddPrimitive: AttemptMsgSchema,
+        borrowedDeletePrimitive: AttemptMsgSchema,
+        borrowedClearPrimitive: AttemptMsgSchema,
+        borrowedAddPropKey: AttemptMsgSchema,
+        borrowedDeletePropKey: AttemptMsgSchema,
+        borrowedClearPropKey: AttemptMsgSchema,
+        primitiveHasObject: z.boolean(),
+        primitiveHasString: z.boolean(),
+        propKeyHasObject: z.boolean(),
+        propKeyHasString: z.boolean(),
+        normalSetOk: z.boolean(),
+        validParseSuccess: z.boolean(),
+        invalidParseSuccess: z.boolean(),
+        frozenConstants: z.record(z.string(), z.boolean()),
+        allZodStatusTrue: z.boolean(),
+        zodCounts: z.object({
+          total: z.number(),
+          ctor: z.number(),
+          proto: z.number(),
+          value: z.number(),
+        }),
+      })
+      .parse(JSON.parse(res.main.stdout.trim()));
+
+    // Behavioural assertions FIRST: memoizer assignment and Set.prototype borrowed mutators throw TypeError
+    expect(
+      parsed.assignMemoizerAlloc.threw,
+      "assigning z.config().memoizer.alloc must throw after hardenRuntime()",
+    ).toBe(true);
+    expect(parsed.assignMemoizerAlloc.errorName).toBe("TypeError");
+    expect(parsed.assignMemoizerGuard.threw).toBe(true);
+    expect(parsed.assignMemoizerGuard.errorName).toBe("TypeError");
+    expect(parsed.assignMemoizerAttach.threw).toBe(true);
+    expect(parsed.assignMemoizerAttach.errorName).toBe("TypeError");
+    expect(parsed.mutateAllowsEval.threw).toBe(true);
+    expect(parsed.mutateAllowsEval.errorName).toBe("TypeError");
+    expect(parsed.allowsEvalValue).toBe(false);
+
+    for (const [label, attempt] of [
+      ["z.core.util.primitiveTypes.add", parsed.directAddPrimitive],
+      ["Set.prototype.add.call(primitiveTypes)", parsed.borrowedAddPrimitive],
+      ["Set.prototype.delete.call(primitiveTypes)", parsed.borrowedDeletePrimitive],
+      ["Set.prototype.clear.call(primitiveTypes)", parsed.borrowedClearPrimitive],
+      ["Set.prototype.add.call(propertyKeyTypes)", parsed.borrowedAddPropKey],
+      ["Set.prototype.delete.call(propertyKeyTypes)", parsed.borrowedDeletePropKey],
+      ["Set.prototype.clear.call(propertyKeyTypes)", parsed.borrowedClearPropKey],
+    ] as const) {
+      expect(attempt.threw, `${label} threw`).toBe(true);
+      expect(attempt.errorName, `${label} errorName`).toBe("TypeError");
+      expect(attempt.message, `${label} message`).toContain("Cannot mutate hardened read-only Set");
+    }
+
+    expect(parsed.primitiveHasObject).toBe(false);
+    expect(parsed.primitiveHasString).toBe(true);
+    expect(parsed.propKeyHasObject).toBe(false);
+    expect(parsed.propKeyHasString).toBe(true);
+
+    // Guarded Set.prototype wrappers are NOT installed at module import time, preserve name/length, and keep normal Sets working
+    expect(parsed.setAddUnchangedAtImport).toBe(true);
+    expect(parsed.setAddGuardedAfterHarden).toBe(true);
+    expect(parsed.setProtoMeta).toEqual({
+      addName: "add",
+      addLength: 1,
+      deleteName: "delete",
+      deleteLength: 1,
+      clearName: "clear",
+      clearLength: 0,
+    });
+    expect(parsed.normalSetOk).toBe(true);
+    expect(parsed.validParseSuccess).toBe(true);
+    expect(parsed.invalidParseSuccess).toBe(false);
+
+    for (const [label, isFrozen] of Object.entries(parsed.frozenConstants)) {
+      expect(isFrozen, `${label} frozen`).toBe(true);
+    }
+    expect(parsed.failedCount).toBe(0);
+    expect(parsed.allZodStatusTrue).toBe(true);
+    expect(parsed.zodCounts.total).toBeGreaterThanOrEqual(1700);
+    expect(parsed.zodCounts.value).toBeGreaterThanOrEqual(1000);
+
+    // Post-hardening Zod discovery fails closed on unfrozen objects and unsealed raw Sets
+    expect(res.discovery.status, res.discovery.stderr).toBe(0);
+    const disc = z
+      .object({ failed: z.array(z.object({ label: z.string(), error: z.string() })) })
+      .parse(JSON.parse(res.discovery.stdout.trim()));
+    expect(
+      disc.failed.some(
+        (f) =>
+          f.label.includes("__r17_4_unsealedSet") &&
+          f.error.includes("unsealed mutable raw collection"),
+      ),
+      `expected discovery failure for __r17_4_unsealedSet, got: ${JSON.stringify(disc.failed)}`,
+    ).toBe(true);
+    expect(
+      disc.failed.some(
+        (f) =>
+          f.label.includes("__r17_4_unfrozenObj") && f.error.includes("unhardened Zod value"),
+      ),
+      `expected discovery failure for __r17_4_unfrozenObj, got: ${JSON.stringify(disc.failed)}`,
+    ).toBe(true);
   }, 60_000);
 });

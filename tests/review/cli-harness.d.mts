@@ -329,6 +329,11 @@ export function probeDeepSingletonGraphHardened(): {
   readonly discoveryDepth14: CliResult;
 };
 
+export function probeZodDeepFreezeAndSealedSets(): {
+  readonly main: CliResult;
+  readonly discovery: CliResult;
+};
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

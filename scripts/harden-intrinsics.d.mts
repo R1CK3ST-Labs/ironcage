@@ -138,7 +138,7 @@ export function findUnhardenedReachableEffectPrototypes(): readonly {
 export interface ZodHardeningTarget {
   readonly label: string;
   readonly target: object;
-  readonly kind: "ctor" | "proto";
+  readonly kind: "ctor" | "proto" | "value";
 }
 
 export function collectZodHardeningTargets(): readonly ZodHardeningTarget[];
