@@ -51,7 +51,6 @@ import {
 } from "./fence-policy.mjs";
 import {
   ALLOWED_SRC_EFFECT_IMPORTS,
-  DISCOVERY_EFFECT_NAMESPACE_NAMES,
   EXPLICIT_INTRINSIC_NAMES,
   LOCKED_GLOBAL_CROWN_JEWELS,
   LOCKED_GLOBAL_DENYLIST,
@@ -59,7 +58,7 @@ import {
   UNLOCK_ELIGIBLE_HOST_GLOBALS,
   UNLOCKED_GLOBAL_BINDING_ALLOWLIST,
   VALUE_FREEZE_EXEMPT_GLOBALS,
-} from "./harden-intrinsics.mjs";
+} from "./fence-constants.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -80,8 +79,13 @@ export const LOCK_FILES = [
   "scripts/cli-gate.mjs",
   "scripts/cli-init.mjs",
   "scripts/cli-review.mjs",
+  "scripts/cli-runtime.d.mts",
   "scripts/cli-runtime.mjs",
+  "scripts/effect-containment.d.mts",
+  "scripts/effect-containment.mjs",
   "scripts/eslint-worker.mjs",
+  "scripts/fence-constants.d.mts",
+  "scripts/fence-constants.mjs",
   "scripts/fence-invariants.mjs",
   "scripts/fence-policy.mjs",
   "scripts/ironcage-cli-main.mjs",
@@ -92,6 +96,7 @@ export const LOCK_FILES = [
   "src/shared/type-guards.ts",
   "tests/fence/dist-eval-preload.mjs",
   "tests/fence/singleton-hostile-probe.mjs",
+  "tests/review/cli-harness.d.mts",
   "tests/review/cli-harness.mjs",
   "tsconfig.build.json",
   "tsconfig.json",
@@ -1419,9 +1424,15 @@ export const codegenFlagProblems = (repoRoot = root) => {
       "scripts/bootstrap-codegen.mjs",
       "scripts/bootstrap-harden.mjs",
       "scripts/harden-intrinsics.mjs",
+      "scripts/harden-intrinsics.d.mts",
+      "scripts/fence-constants.mjs",
+      "scripts/fence-constants.d.mts",
+      "scripts/effect-containment.mjs",
+      "scripts/effect-containment.d.mts",
       "scripts/ironcage-cli-main.mjs",
       "scripts/cli-review.mjs",
       "scripts/cli-runtime.mjs",
+      "scripts/cli-runtime.d.mts",
     ]) {
       if (!publishedFiles.includes(requiredFile)) {
         problems.push(`package.json files must include ${requiredFile}`);
@@ -2130,7 +2141,7 @@ export const scriptsContainmentProblems = (repoRoot = root) => {
   const problems = [];
   const checked = listScriptMjsFiles(repoRoot);
   for (const rel of checked) {
-    if (rel === "scripts/cli-runtime.mjs") {
+    if (rel === "scripts/cli-runtime.mjs" || rel === "scripts/effect-containment.mjs") {
       continue;
     }
     const source = readFileSync(path.join(repoRoot, rel), "utf8");
@@ -2786,8 +2797,13 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
     "scripts/bootstrap-codegen.mjs",
     "scripts/bootstrap-harden.mjs",
     "scripts/cli-review.mjs",
+    "scripts/cli-runtime.d.mts",
     "scripts/cli-runtime.mjs",
+    "scripts/effect-containment.d.mts",
+    "scripts/effect-containment.mjs",
     "scripts/eslint-worker.mjs",
+    "scripts/fence-constants.d.mts",
+    "scripts/fence-constants.mjs",
     "scripts/harden-intrinsics.d.mts",
     "scripts/harden-intrinsics.mjs",
     "scripts/ironcage-cli-main.mjs",
@@ -2795,6 +2811,7 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
     "tests/fence/dist-eval-preload.mjs",
     "tests/fence/harden-preload.mjs",
     "tests/fence/singleton-hostile-probe.mjs",
+    "tests/review/cli-harness.d.mts",
   ]) {
     if (!LOCK_FILES.includes(requiredLockFile)) {
       problems.push(`LOCK_FILES must include ${requiredLockFile}`);
@@ -2823,18 +2840,7 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
     !ALLOWED_SRC_EFFECT_IMPORTS.every((name) => EXACT_EFFECT_ALLOWLIST.includes(name))
   ) {
     problems.push(
-      `ALLOWED_SRC_EFFECT_IMPORTS in scripts/harden-intrinsics.mjs must be frozen and match ${EXACT_EFFECT_ALLOWLIST.join(", ")}`,
-    );
-  }
-  if (
-    !Array.isArray(DISCOVERY_EFFECT_NAMESPACE_NAMES) ||
-    !Object.isFrozen(DISCOVERY_EFFECT_NAMESPACE_NAMES) ||
-    !ALLOWED_SRC_PACKAGE_IMPORTS.effect.every((name) =>
-      DISCOVERY_EFFECT_NAMESPACE_NAMES.includes(name),
-    )
-  ) {
-    problems.push(
-      "DISCOVERY_EFFECT_NAMESPACE_NAMES in scripts/harden-intrinsics.mjs must be frozen and cover every entry in ALLOWED_SRC_PACKAGE_IMPORTS.effect",
+      `ALLOWED_SRC_EFFECT_IMPORTS in scripts/fence-constants.mjs must be frozen and match ${EXACT_EFFECT_ALLOWLIST.join(", ")}`,
     );
   }
   const expectedBuiltinHostGlobals = new Set([
@@ -3155,11 +3161,25 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
     let inspectUsesReflectOwnKeys = false;
     let hardenIntrinsicsCallsLockHelper = false;
     let hardenZodCallsLockHelper = false;
+    let discoveryNamespacesSpreadsAllowlist = false;
+    let hardenImportsCliRuntime = false;
     try {
       const { ast: hardenAst } = tseslint.parser.parseForESLint(
         readFileSync(hardenIntrinsicsPath, "utf8"),
         { sourceType: "module" },
       );
+      for (const stmt of hardenAst.body) {
+        if (
+          stmt.type === "ImportDeclaration" ||
+          stmt.type === "ExportAllDeclaration" ||
+          (stmt.type === "ExportNamedDeclaration" && stmt.source !== null)
+        ) {
+          const spec = literalString(stmt.source);
+          if (spec !== null && spec.includes("cli-runtime")) {
+            hardenImportsCliRuntime = true;
+          }
+        }
+      }
       const usesReflectOwnKeysGlobalThis = (fnNode) => {
         let found = false;
         walkAstNodes(fnNode, (node) => {
@@ -3229,6 +3249,7 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
       let hardenIntrinsicsFn = null;
       let hardenZodGlobalsFn = null;
       let inspectIntrinsicFn = null;
+      let discoveryNamespacesInit = null;
       for (const stmt of hardenAst.body) {
         const declList =
           stmt.type === "VariableDeclaration"
@@ -3248,8 +3269,27 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
             hardenZodGlobalsFn = decl.init;
           } else if (decl.id.name === "inspectIntrinsicFreezeStatus") {
             inspectIntrinsicFn = decl.init;
+          } else if (
+            stmt.type === "ExportNamedDeclaration" &&
+            decl.id.name === "DISCOVERY_EFFECT_NAMESPACE_NAMES"
+          ) {
+            discoveryNamespacesInit = decl.init;
           }
         }
+      }
+      if (
+        discoveryNamespacesInit !== null &&
+        isObjectMethodCall(discoveryNamespacesInit, "freeze")
+      ) {
+        walkAstNodes(discoveryNamespacesInit, (node) => {
+          if (
+            node.type === "SpreadElement" &&
+            node.argument?.type === "Identifier" &&
+            node.argument.name === "ALLOWED_SRC_EFFECT_IMPORTS"
+          ) {
+            discoveryNamespacesSpreadsAllowlist = true;
+          }
+        });
       }
       if (lockHelperFn !== null) {
         locksGlobalDescriptors = definesLockedGlobalDescriptor(lockHelperFn);
@@ -3293,6 +3333,58 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
       problems.push(
         "scripts/harden-intrinsics.mjs must enumerate Reflect.ownKeys(globalThis) for provenance-based native intrinsic verification and symbol-keyed binding inspection in hardenIntrinsics and inspectIntrinsicFreezeStatus",
       );
+    }
+    if (!discoveryNamespacesSpreadsAllowlist) {
+      problems.push(
+        "DISCOVERY_EFFECT_NAMESPACE_NAMES in scripts/harden-intrinsics.mjs must be Object.freeze(...) spreading ALLOWED_SRC_EFFECT_IMPORTS",
+      );
+    }
+    if (hardenImportsCliRuntime) {
+      problems.push(
+        "scripts/harden-intrinsics.mjs must not import scripts/cli-runtime.mjs (use registerCliContainmentHook and scripts/effect-containment.mjs)",
+      );
+    }
+  }
+  const fenceConstantsPath = path.join(repoRoot, "scripts/fence-constants.mjs");
+  if (existsSync(fenceConstantsPath)) {
+    const { ast: constantsAst } = tseslint.parser.parseForESLint(
+      readFileSync(fenceConstantsPath, "utf8"),
+      { sourceType: "module" },
+    );
+    for (const stmt of constantsAst.body) {
+      if (
+        stmt.type === "ImportDeclaration" ||
+        stmt.type === "ExportAllDeclaration" ||
+        (stmt.type === "ExportNamedDeclaration" && stmt.source !== null)
+      ) {
+        problems.push(
+          `scripts/fence-constants.mjs must have zero module imports (found '${literalString(stmt.source) ?? "<unknown>"}')`,
+        );
+      }
+    }
+  }
+  for (const leafConsumerRel of ["scripts/fence-policy.mjs", "scripts/fence-invariants.mjs"]) {
+    const leafConsumerPath = path.join(repoRoot, leafConsumerRel);
+    if (!existsSync(leafConsumerPath)) {
+      continue;
+    }
+    const { ast: leafAst } = tseslint.parser.parseForESLint(
+      readFileSync(leafConsumerPath, "utf8"),
+      { sourceType: "module" },
+    );
+    for (const stmt of leafAst.body) {
+      if (
+        stmt.type === "ImportDeclaration" ||
+        stmt.type === "ExportAllDeclaration" ||
+        (stmt.type === "ExportNamedDeclaration" && stmt.source !== null)
+      ) {
+        const spec = literalString(stmt.source);
+        if (spec !== null && spec.includes("harden-intrinsics")) {
+          problems.push(
+            `${leafConsumerRel} must not import scripts/harden-intrinsics.mjs (import shared constants from ./fence-constants.mjs)`,
+          );
+        }
+      }
     }
   }
   for (const [flagName, value] of Object.entries(TS_TYPE_FLAGS)) {

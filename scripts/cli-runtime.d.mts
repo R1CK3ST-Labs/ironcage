@@ -34,11 +34,23 @@ export function isRegisteredCliContainmentGetter(
   getter: unknown,
 ): boolean;
 
+/**
+ * Run `effect` with CLI root defaults contained. Never throws synchronously on hook-ordering
+ * errors: if `hardenRuntime()` ran without a prior `installCliRootContainmentHook()` call (or
+ * custom `cacheKey`/`cacheKeys` target a frozen or non-writable ref property), the returned
+ * `Promise` rejects asynchronously with `"ironcage: CLI containment hook must be installed before hardenRuntime()"`.
+ */
 export function runContainedPromise<A, E>(
   effect: Effect.Effect<A, E, never>,
   deps?: ContainedRuntimeDeps,
 ): Promise<A>;
 
+/**
+ * Run `effect` with CLI root defaults contained and return its `Exit`. Never throws synchronously
+ * on hook-ordering errors: if `hardenRuntime()` ran without a prior `installCliRootContainmentHook()`
+ * call (or custom `cacheKey`/`cacheKeys` target a frozen or non-writable ref property), resolves
+ * asynchronously to `Exit.Failure` carrying `Cause.die(Error("ironcage: CLI containment hook must be installed before hardenRuntime()"))`.
+ */
 export function runContainedPromiseExit<A, E>(
   effect: Effect.Effect<A, E, never>,
   deps?: ContainedRuntimeDeps,

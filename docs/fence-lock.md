@@ -20,8 +20,13 @@ The Ironcage fence is the ESLint configuration in `eslint.config.mjs`, fed by th
    - `scripts/cli-gate.mjs`
    - `scripts/cli-init.mjs`
    - `scripts/cli-review.mjs`
+   - `scripts/cli-runtime.d.mts`
    - `scripts/cli-runtime.mjs`
+   - `scripts/effect-containment.d.mts`
+   - `scripts/effect-containment.mjs`
    - `scripts/eslint-worker.mjs`
+   - `scripts/fence-constants.d.mts`
+   - `scripts/fence-constants.mjs`
    - `scripts/fence-invariants.mjs`
    - `scripts/fence-policy.mjs`
    - `scripts/harden-intrinsics.d.mts`
@@ -35,6 +40,7 @@ The Ironcage fence is the ESLint configuration in `eslint.config.mjs`, fed by th
    - `tests/fence/dist-eval-preload.mjs`
    - `tests/fence/harden-preload.mjs`
    - `tests/fence/singleton-hostile-probe.mjs`
+   - `tests/review/cli-harness.d.mts`
    - `tests/review/cli-harness.mjs`
    - `tsconfig.build.json`
    - `tsconfig.json`

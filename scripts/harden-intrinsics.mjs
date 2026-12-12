@@ -1,14 +1,101 @@
 import * as EffectPkg from "effect";
 import { z } from "zod";
 import { isEvalBlockedByBehavior } from "./bootstrap-codegen.mjs";
+import { runContainedFork, runContainedSync } from "./effect-containment.mjs";
 import {
-  getCliContainmentFallback,
-  isRegisteredCliContainmentDefaultValue,
-  isRegisteredCliContainmentGetter,
-  runContainedFork,
-  runContainedSync,
-  upgradeCliContainmentDefault,
-} from "./cli-runtime.mjs";
+  ALLOWED_SRC_EFFECT_IMPORTS,
+  collectProvenanceNativeGlobals,
+  EAGER_KNOWN_GLOBAL_ACCESSORS,
+  EXPLICIT_INTRINSIC_NAMES,
+  isNativeFunction,
+  isNativePlatformObject,
+  isWebIdlConstructor,
+  KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS,
+  LOCKED_GLOBAL_CROWN_JEWELS,
+  LOCKED_GLOBAL_DENYLIST,
+  LOCKED_HOST_GLOBAL_NAMES,
+  OBJECT_PROTOTYPE_LEGACY_ACCESSORS,
+  REGEXP_LEGACY_STATICS,
+  UNLOCK_ELIGIBLE_HOST_GLOBALS,
+  UNLOCKED_GLOBAL_BINDING_ALLOWLIST,
+  VALUE_FREEZE_EXEMPT_GLOBALS,
+} from "./fence-constants.mjs";
+
+export {
+  ALLOWED_SRC_EFFECT_IMPORTS,
+  EXPLICIT_INTRINSIC_NAMES,
+  KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS,
+  LOCKED_GLOBAL_CROWN_JEWELS,
+  LOCKED_GLOBAL_DENYLIST,
+  LOCKED_HOST_GLOBAL_NAMES,
+  OBJECT_PROTOTYPE_LEGACY_ACCESSORS,
+  REGEXP_LEGACY_STATICS,
+  UNLOCK_ELIGIBLE_HOST_GLOBALS,
+  UNLOCKED_GLOBAL_BINDING_ALLOWLIST,
+  VALUE_FREEZE_EXEMPT_GLOBALS,
+};
+
+let registeredCliContainmentHook = null;
+let hardeningStarted = false;
+
+export const registerCliContainmentHook = (hooks) => {
+  if (hardeningStarted) {
+    throw new Error(
+      "ironcage/harden: registerCliContainmentHook() cannot be called after hardening has started",
+    );
+  }
+  if (registeredCliContainmentHook !== null) {
+    throw new Error("ironcage/harden: registerCliContainmentHook() may only be called once");
+  }
+  if (
+    hooks === null ||
+    hooks === undefined ||
+    typeof hooks !== "object" ||
+    typeof hooks.authenticateGetter !== "function" ||
+    typeof hooks.upgradeCachedDefault !== "function"
+  ) {
+    throw new TypeError(
+      "ironcage/harden: registerCliContainmentHook() requires { authenticateGetter, upgradeCachedDefault } functions",
+    );
+  }
+  if (
+    hooks.authenticateDefaultValue !== undefined &&
+    typeof hooks.authenticateDefaultValue !== "function"
+  ) {
+    throw new TypeError(
+      "ironcage/harden: registerCliContainmentHook() authenticateDefaultValue must be a function",
+    );
+  }
+  if (hooks.getFallback !== undefined && typeof hooks.getFallback !== "function") {
+    throw new TypeError(
+      "ironcage/harden: registerCliContainmentHook() getFallback must be a function",
+    );
+  }
+  registeredCliContainmentHook = Object.freeze({
+    authenticateGetter: hooks.authenticateGetter,
+    upgradeCachedDefault: hooks.upgradeCachedDefault,
+    authenticateDefaultValue: hooks.authenticateDefaultValue ?? (() => false),
+    getFallback: hooks.getFallback ?? (() => null),
+  });
+};
+
+const isRegisteredCliContainmentGetter = (ref, key, getter) =>
+  registeredCliContainmentHook !== null &&
+  registeredCliContainmentHook.authenticateGetter(ref, key, getter) === true;
+
+const isRegisteredCliContainmentDefaultValue = (ref, fn) =>
+  registeredCliContainmentHook !== null &&
+  registeredCliContainmentHook.authenticateDefaultValue(ref, fn) === true;
+
+const getCliContainmentFallback = (ref) =>
+  registeredCliContainmentHook !== null ? registeredCliContainmentHook.getFallback(ref) : null;
+
+const upgradeCliContainmentDefault = (ref, upgrader) => {
+  if (registeredCliContainmentHook === null) {
+    throw new TypeError("ironcage: no CLI containment hook is registered");
+  }
+  return registeredCliContainmentHook.upgradeCachedDefault(ref, upgrader);
+};
 
 const {
   Arbitrary,
@@ -91,17 +178,6 @@ const {
   TxSubscriptionRef,
 } = EffectPkg;
 
-export const ALLOWED_SRC_EFFECT_IMPORTS = Object.freeze([
-  "Cause",
-  "Context",
-  "Data",
-  "Effect",
-  "Layer",
-  "Option",
-  "Schema",
-  "SchemaGetter",
-]);
-
 export const DISCOVERY_EFFECT_NAMESPACE_NAMES = Object.freeze([
   ...new Set([
     ...ALLOWED_SRC_EFFECT_IMPORTS,
@@ -118,7 +194,6 @@ export const DISCOVERY_EFFECT_NAMESPACE_NAMES = Object.freeze([
 ]);
 
 const fnToString = Function.prototype.toString;
-const NATIVE_CODE_RE = /\{\s*\[native code\]\s*\}\s*$/;
 const ES_CLASS_SOURCE_RE = /^class(?:[\s{]|$)/;
 
 const isEsClassConstructor = (fn) => {
@@ -136,86 +211,9 @@ const isEsClassConstructor = (fn) => {
   }
 };
 
-export const VALUE_FREEZE_EXEMPT_GLOBALS = Object.freeze([
-  "process",
-  "console",
-  "globalThis",
-  "global",
-]);
-
 const VALUE_FREEZE_EXEMPT_SET = new Set(VALUE_FREEZE_EXEMPT_GLOBALS);
 
-const isNativeFunction = (value) => {
-  if (typeof value !== "function") {
-    return false;
-  }
-  try {
-    return NATIVE_CODE_RE.test(fnToString.call(value));
-  } catch {
-    return false;
-  }
-};
-
-const isNativePlatformObject = (value) => {
-  if (value === null || typeof value !== "object" || value === globalThis) {
-    return false;
-  }
-  try {
-    const ctor = value.constructor;
-    if (typeof ctor === "function" && ctor !== Object && isNativeFunction(ctor)) {
-      return true;
-    }
-    const tag = value[Symbol.toStringTag];
-    if (typeof tag === "string" && tag.length > 0 && tag !== "Module") {
-      return true;
-    }
-  } catch {
-    return false;
-  }
-  return false;
-};
-
-const isWebIdlConstructor = (value) => {
-  if (typeof value !== "function") {
-    return false;
-  }
-  try {
-    if (
-      !("prototype" in value) ||
-      value.prototype === null ||
-      (typeof value.prototype !== "object" && typeof value.prototype !== "function")
-    ) {
-      return false;
-    }
-    return Object.getOwnPropertyDescriptor(value.prototype, Symbol.toStringTag) !== undefined;
-  } catch {
-    return false;
-  }
-};
-
 const globalKeyLabel = (key) => (typeof key === "symbol" ? String(key) : key);
-
-const collectProvenanceNativeGlobals = () => {
-  const entries = [];
-  for (const key of Reflect.ownKeys(globalThis)) {
-    if (typeof key === "string" && VALUE_FREEZE_EXEMPT_SET.has(key)) {
-      continue;
-    }
-    const desc = Object.getOwnPropertyDescriptor(globalThis, key);
-    if (desc === undefined || !("value" in desc)) {
-      continue;
-    }
-    const value = desc.value;
-    if (isNativeFunction(value)) {
-      entries.push({ key, label: globalKeyLabel(key), value, kind: "native-fn" });
-    } else if (isWebIdlConstructor(value)) {
-      entries.push({ key, label: globalKeyLabel(key), value, kind: "webidl-ctor" });
-    } else if (isNativePlatformObject(value)) {
-      entries.push({ key, label: globalKeyLabel(key), value, kind: "native-obj" });
-    }
-  }
-  return entries;
-};
 
 const collectIntrinsicValueTargets = (unlockedSet = new Set()) => {
   const targets = [];
@@ -305,222 +303,6 @@ const collectIntrinsicValueTargets = (unlockedSet = new Set()) => {
 
   return targets;
 };
-
-export const OBJECT_PROTOTYPE_LEGACY_ACCESSORS = Object.freeze([
-  "__defineGetter__",
-  "__defineSetter__",
-  "__lookupGetter__",
-  "__lookupSetter__",
-]);
-
-export const REGEXP_LEGACY_STATICS = Object.freeze([
-  "input",
-  "$_",
-  "lastMatch",
-  "$&",
-  "lastParen",
-  "$+",
-  "leftContext",
-  "$`",
-  "rightContext",
-  "$'",
-  "$1",
-  "$2",
-  "$3",
-  "$4",
-  "$5",
-  "$6",
-  "$7",
-  "$8",
-  "$9",
-]);
-
-export const EXPLICIT_INTRINSIC_NAMES = Object.freeze([
-  "AggregateError",
-  "Array",
-  "ArrayBuffer",
-  "Atomics",
-  "BigInt",
-  "BigInt64Array",
-  "BigUint64Array",
-  "Boolean",
-  "Buffer",
-  "DataView",
-  "Date",
-  "Error",
-  "EvalError",
-  "FinalizationRegistry",
-  "Float32Array",
-  "Float64Array",
-  "Function",
-  "Int16Array",
-  "Int32Array",
-  "Int8Array",
-  "Intl",
-  "Iterator",
-  "JSON",
-  "Map",
-  "Math",
-  "Number",
-  "Object",
-  "Promise",
-  "Proxy",
-  "RangeError",
-  "ReferenceError",
-  "Reflect",
-  "RegExp",
-  "Set",
-  "SharedArrayBuffer",
-  "String",
-  "Symbol",
-  "SyntaxError",
-  "TypeError",
-  "URIError",
-  "URL",
-  "URLSearchParams",
-  "Uint16Array",
-  "Uint32Array",
-  "Uint8Array",
-  "Uint8ClampedArray",
-  "WeakMap",
-  "WeakRef",
-  "WeakSet",
-  "WebAssembly",
-]);
-
-export const UNLOCKED_GLOBAL_BINDING_ALLOWLIST = Object.freeze(["process"]);
-
-export const KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS = Object.freeze([
-  "AbortController",
-  "AbortSignal",
-  "Blob",
-  "BroadcastChannel",
-  "ByteLengthQueuingStrategy",
-  "CompressionStream",
-  "CountQueuingStrategy",
-  "Crypto",
-  "CryptoKey",
-  "CustomEvent",
-  "DOMException",
-  "DecompressionStream",
-  "Event",
-  "EventTarget",
-  "File",
-  "FormData",
-  "Headers",
-  "MessageChannel",
-  "MessageEvent",
-  "MessagePort",
-  "Navigator",
-  "Performance",
-  "PerformanceEntry",
-  "PerformanceMark",
-  "PerformanceMeasure",
-  "PerformanceObserver",
-  "PerformanceObserverEntryList",
-  "PerformanceResourceTiming",
-  "ReadableByteStreamController",
-  "ReadableStream",
-  "ReadableStreamBYOBReader",
-  "ReadableStreamBYOBRequest",
-  "ReadableStreamDefaultController",
-  "ReadableStreamDefaultReader",
-  "Request",
-  "Response",
-  "SubtleCrypto",
-  "TextDecoder",
-  "TextDecoderStream",
-  "TextEncoder",
-  "TextEncoderStream",
-  "TransformStream",
-  "TransformStreamDefaultController",
-  "WebSocket",
-  "WritableStream",
-  "WritableStreamDefaultController",
-  "WritableStreamDefaultWriter",
-]);
-
-export const UNLOCK_ELIGIBLE_HOST_GLOBALS = Object.freeze([
-  "fetch",
-  "setTimeout",
-  "clearTimeout",
-  "setInterval",
-  "clearInterval",
-]);
-
-export const LOCKED_GLOBAL_CROWN_JEWELS = Object.freeze([
-  "eval",
-  "globalThis",
-  "global",
-  "process",
-  "crypto",
-  "encodeURIComponent",
-  "decodeURIComponent",
-  "encodeURI",
-  "decodeURI",
-  "escape",
-  "unescape",
-  "parseInt",
-  "parseFloat",
-  "isNaN",
-  "isFinite",
-  "structuredClone",
-  "__zod_globalConfig",
-  "__zod_globalRegistry",
-]);
-
-export const LOCKED_HOST_GLOBAL_NAMES = Object.freeze([
-  "crypto",
-  "performance",
-  "navigator",
-  "setTimeout",
-  "clearTimeout",
-  "setInterval",
-  "clearInterval",
-  "setImmediate",
-  "clearImmediate",
-  "queueMicrotask",
-  "encodeURIComponent",
-  "decodeURIComponent",
-  "encodeURI",
-  "decodeURI",
-  "escape",
-  "unescape",
-  "parseInt",
-  "parseFloat",
-  "isNaN",
-  "isFinite",
-  "structuredClone",
-  "atob",
-  "btoa",
-  "fetch",
-  "console",
-  "eval",
-  "globalThis",
-  "global",
-  "__zod_globalConfig",
-  "__zod_globalRegistry",
-]);
-
-export const LOCKED_GLOBAL_DENYLIST = Object.freeze(
-  [
-    ...new Set([
-      ...EXPLICIT_INTRINSIC_NAMES,
-      ...KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS,
-      ...LOCKED_GLOBAL_CROWN_JEWELS,
-      ...LOCKED_HOST_GLOBAL_NAMES.filter(
-        (name) => !UNLOCK_ELIGIBLE_HOST_GLOBALS.includes(name),
-      ),
-      ...collectProvenanceNativeGlobals()
-        .filter(
-          (entry) =>
-            typeof entry.key === "string" &&
-            !UNLOCK_ELIGIBLE_HOST_GLOBALS.includes(entry.key),
-        )
-        .map((entry) => entry.key),
-    ]),
-  ].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)),
-);
 
 const LOCKED_GLOBAL_DENYLIST_SET = new Set(LOCKED_GLOBAL_DENYLIST);
 
@@ -856,7 +638,7 @@ const collectHiddenIntrinsics = (unlockedSet = new Set()) => {
   return hidden;
 };
 
-const EAGER_KNOWN_GLOBAL_ACCESSORS = new Set(["Buffer", "crypto", "performance", "navigator"]);
+const EAGER_KNOWN_GLOBAL_ACCESSOR_SET = new Set(EAGER_KNOWN_GLOBAL_ACCESSORS);
 const EFFECT_CURRENT_FIBER_GLOBAL_KEY = "~effect/Fiber/currentFiber";
 
 const formatGlobalBindingLabel = (key) =>
@@ -879,7 +661,7 @@ const lockGlobalThisBindings = (frozen, failed, unlockedSet = new Set()) => {
       continue;
     }
     const isDataOrEagerKnown =
-      "value" in desc || (typeof key === "string" && EAGER_KNOWN_GLOBAL_ACCESSORS.has(key));
+      "value" in desc || (typeof key === "string" && EAGER_KNOWN_GLOBAL_ACCESSOR_SET.has(key));
     if (!isDataOrEagerKnown) {
       if ("get" in desc && desc.set === undefined && desc.configurable === false) {
         if (!alreadyRecorded.has(label)) {
@@ -1147,6 +929,8 @@ export const hardenIntrinsics = (options = {}) => {
     failed.push(codegenFailure);
   }
 
+  hardeningStarted = true;
+
   hardenErrorConstructor(lockPrepareStackTrace, frozen, failed);
 
   for (const [label, proto] of NATIVE_ERROR_PROTOTYPES) {
@@ -1372,7 +1156,7 @@ export const inspectIntrinsicFreezeStatus = (options = {}) => {
       continue;
     }
     const isDataOrEagerKnown =
-      "value" in desc || (typeof key === "string" && EAGER_KNOWN_GLOBAL_ACCESSORS.has(key));
+      "value" in desc || (typeof key === "string" && EAGER_KNOWN_GLOBAL_ACCESSOR_SET.has(key));
     if (!isDataOrEagerKnown) {
       const locked = "get" in desc && desc.set === undefined && desc.configurable === false;
       frozenStatus[label] = locked;
@@ -3539,6 +3323,7 @@ export const collectEffectHardeningTargets = () => {
 };
 
 export const hardenEffectPrimitives = () => {
+  hardeningStarted = true;
   const frozen = [];
   const failed = [];
   const targets = collectEffectHardeningTargets();
@@ -4474,6 +4259,7 @@ export const hardenRuntime = (options = {}) => {
       error: "--disallow-code-generation-from-strings is not active (EvalError guard inactive)",
     });
   }
+  hardeningStarted = true;
   const intrinsicReport = hardenIntrinsics({
     ...options,
     unlockedGlobals,

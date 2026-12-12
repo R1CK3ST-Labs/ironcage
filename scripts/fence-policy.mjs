@@ -6,7 +6,7 @@ import {
   LOCKED_HOST_GLOBAL_NAMES,
   REGEXP_LEGACY_STATICS,
   UNLOCKED_GLOBAL_BINDING_ALLOWLIST,
-} from "./harden-intrinsics.mjs";
+} from "./fence-constants.mjs";
 
 /**
  * Shared fence policy. eslint.config.mjs applies it, and the verifier

@@ -251,6 +251,8 @@ export function probeCliHookOrderingEnforced(): {
   readonly misorderedHook: CliResult;
   readonly misorderedPromise: CliResult;
   readonly misorderedPromiseExit: CliResult;
+  readonly misorderedPromiseCacheKey: CliResult;
+  readonly misorderedPromiseExitCacheKey: CliResult;
   readonly shippedOrder: CliResult;
 };
 
@@ -268,6 +270,12 @@ export function probeContextReferenceImportSnapshotTamper(): {
 };
 
 export function probeEffectModuleFunctionSingletonsHardened(): CliResult;
+
+export function probeLeafModuleIsolationAndOneShotHookRegistration(): {
+  readonly fencePolicyLoader: CliResult;
+  readonly secondRegister: CliResult;
+  readonly postHardenRegister: CliResult;
+};
 
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,

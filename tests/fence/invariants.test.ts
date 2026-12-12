@@ -48,6 +48,7 @@ import {
 } from "../../scripts/bootstrap-codegen.mjs";
 import {
   allocateUniqueInventoryLabel,
+  DISCOVERY_EFFECT_NAMESPACE_NAMES,
   EXPLICIT_INTRINSIC_NAMES,
   SKIPPED_PROTOTYPES,
 } from "../../scripts/harden-intrinsics.mjs";
@@ -89,6 +90,7 @@ import {
   probeHardenRuntimeUnderThrowDeprecation,
   probeHashMapNodePrototypesHardened,
   probeJsonRebindRedactProtected,
+  probeLeafModuleIsolationAndOneShotHookRegistration,
   probeLegacyObjectAccessorsRemoved,
   probeLockPrepareStackTraceOption,
   probeNativeErrorSubclassesHardened,
@@ -3700,9 +3702,15 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(valParsed.consumerReassign.threw).toBe(false);
     expect(valParsed.consumerCount).toBe(2);
 
-    // I-5 & I-4: scripts/harden-intrinsics.d.mts is locked in LOCK_FILES (32 entries) and docs/fence-lock.md clarifies policy lock
+    // I-5 & I-4: scripts/*.d.mts and tests/review/cli-harness.d.mts are locked in LOCK_FILES (38 entries) and docs/fence-lock.md clarifies policy lock
     expect(LOCK_FILES).toContain("scripts/harden-intrinsics.d.mts");
-    expect(LOCK_FILES.length).toBe(32);
+    expect(LOCK_FILES).toContain("scripts/fence-constants.mjs");
+    expect(LOCK_FILES).toContain("scripts/fence-constants.d.mts");
+    expect(LOCK_FILES).toContain("scripts/effect-containment.mjs");
+    expect(LOCK_FILES).toContain("scripts/effect-containment.d.mts");
+    expect(LOCK_FILES).toContain("scripts/cli-runtime.d.mts");
+    expect(LOCK_FILES).toContain("tests/review/cli-harness.d.mts");
+    expect(LOCK_FILES.length).toBe(38);
     const fenceLockDoc = readRepoText("docs/fence-lock.md");
     expect(fenceLockDoc).toContain("scripts/harden-intrinsics.d.mts");
     expect(fenceLockDoc).toContain("edits to `scripts/fence-policy.mjs` itself are caught by the `fence.lock.json` SHA-256 checksum");
@@ -4437,25 +4445,57 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     }
   }, 60_000);
 
-  it("fails loud when CLI containment hook or contained runners are called after hardenRuntime() without pre-installed hook (R15-6)", () => {
+  it("fails loud when CLI containment hook is called after hardenRuntime() and rejects/returns Exit.Failure asynchronously on contained runners including cacheKey paths (R15-6, I-2)", () => {
     const res = probeCliHookOrderingEnforced();
     const AttemptMsgSchema = z.object({
       threw: z.boolean(),
       errorName: z.string().nullable(),
       message: z.string().nullable(),
     });
+    const AsyncRejectSchema = z.object({
+      syncThrew: z.boolean(),
+      isPromise: z.boolean(),
+      rejected: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+    const AsyncExitSchema = z.object({
+      syncThrew: z.boolean(),
+      isPromise: z.boolean(),
+      resolvedFailure: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
     const expectedMsg = "ironcage: CLI containment hook must be installed before hardenRuntime()";
 
+    expect(res.misorderedHook.status, `misorderedHook stderr: ${res.misorderedHook.stderr}`).toBe(0);
+    const hookParsed = AttemptMsgSchema.parse(JSON.parse(res.misorderedHook.stdout.trim()));
+    expect(hookParsed).toEqual({ threw: true, errorName: "Error", message: expectedMsg });
+
     for (const [caseName, sub] of [
-      ["misorderedHook", res.misorderedHook],
       ["misorderedPromise", res.misorderedPromise],
-      ["misorderedPromiseExit", res.misorderedPromiseExit],
+      ["misorderedPromiseCacheKey", res.misorderedPromiseCacheKey],
     ] as const) {
       expect(sub.status, `${caseName} stderr: ${sub.stderr}`).toBe(0);
-      const parsed = AttemptMsgSchema.parse(JSON.parse(sub.stdout.trim()));
-      expect(parsed.threw, `${caseName} threw`).toBe(true);
+      const parsed = AsyncRejectSchema.parse(JSON.parse(sub.stdout.trim()));
+      expect(parsed.syncThrew, `${caseName} must not throw synchronously`).toBe(false);
+      expect(parsed.isPromise, `${caseName} returns Promise`).toBe(true);
+      expect(parsed.rejected, `${caseName} rejects asynchronously`).toBe(true);
       expect(parsed.errorName, `${caseName} errorName`).toBe("Error");
       expect(parsed.message, `${caseName} message`).toBe(expectedMsg);
+    }
+
+    for (const [caseName, sub] of [
+      ["misorderedPromiseExit", res.misorderedPromiseExit],
+      ["misorderedPromiseExitCacheKey", res.misorderedPromiseExitCacheKey],
+    ] as const) {
+      expect(sub.status, `${caseName} stderr: ${sub.stderr}`).toBe(0);
+      const parsed = AsyncExitSchema.parse(JSON.parse(sub.stdout.trim()));
+      expect(parsed.syncThrew, `${caseName} must not throw synchronously`).toBe(false);
+      expect(parsed.isPromise, `${caseName} returns Promise`).toBe(true);
+      expect(parsed.resolvedFailure, `${caseName} resolves to Exit.Failure`).toBe(true);
+      expect(parsed.errorName, `${caseName} defect errorName`).toBe("Error");
+      expect(parsed.message, `${caseName} defect message`).toBe(expectedMsg);
     }
 
     expect(res.shippedOrder.status, res.shippedOrder.stderr).toBe(0);
@@ -4652,5 +4692,63 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       expect(isFrozen, `${label} frozen`).toBe(true);
     }
     expect(parsed.legitimateOpsOk).toBe(true);
+  }, 60_000);
+
+  it("isolates leaf fence-constants and effect-containment modules from harden-intrinsics/cli-runtime and enforces one-shot registerCliContainmentHook (R16-10, I-5)", async () => {
+    expect(await fenceProblems()).toEqual([]);
+    expect(Object.isFrozen(DISCOVERY_EFFECT_NAMESPACE_NAMES)).toBe(true);
+    const allowedEffectImports = ALLOWED_SRC_PACKAGE_IMPORTS.effect ?? [];
+    expect(allowedEffectImports.length).toBeGreaterThan(0);
+    for (const name of allowedEffectImports) {
+      expect(DISCOVERY_EFFECT_NAMESPACE_NAMES).toContain(name);
+    }
+
+    // Structural source assertions
+    expect(readRepoText("scripts/fence-policy.mjs")).not.toContain("harden-intrinsics");
+    expect(readRepoText("scripts/fence-invariants.mjs")).not.toMatch(
+      /from\s+["']\.\/harden-intrinsics\.mjs["']/,
+    );
+    expect(readRepoText("scripts/harden-intrinsics.mjs")).not.toContain("cli-runtime");
+
+    // Runtime ESM register loader hook proof: importing fence-policy.mjs resolves neither harden-intrinsics.mjs nor effect
+    const res = probeLeafModuleIsolationAndOneShotHookRegistration();
+    expect(res.fencePolicyLoader.status, res.fencePolicyLoader.stderr).toBe(0);
+    const loaderParsed = z
+      .object({
+        resolved: z.array(z.object({ specifier: z.string(), url: z.string() })),
+      })
+      .parse(JSON.parse(res.fencePolicyLoader.stdout.trim()));
+    expect(loaderParsed.resolved.some((r) => r.url.includes("fence-constants.mjs"))).toBe(true);
+    expect(
+      loaderParsed.resolved.some(
+        (r) => r.specifier.includes("harden-intrinsics") || r.url.includes("harden-intrinsics"),
+      ),
+    ).toBe(false);
+    expect(
+      loaderParsed.resolved.some(
+        (r) =>
+          r.specifier === "effect" ||
+          r.specifier.startsWith("effect/") ||
+          r.url.includes("/node_modules/effect/"),
+      ),
+    ).toBe(false);
+
+    // One-shot registerCliContainmentHook enforcement
+    const AttemptMsgSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+    expect(res.secondRegister.status, res.secondRegister.stderr).toBe(0);
+    const secondReg = AttemptMsgSchema.parse(JSON.parse(res.secondRegister.stdout.trim()));
+    expect(secondReg.threw).toBe(true);
+    expect(secondReg.errorName).toBe("Error");
+    expect(secondReg.message).toContain("may only be called once");
+
+    expect(res.postHardenRegister.status, res.postHardenRegister.stderr).toBe(0);
+    const postHardenReg = AttemptMsgSchema.parse(JSON.parse(res.postHardenRegister.stdout.trim()));
+    expect(postHardenReg.threw).toBe(true);
+    expect(postHardenReg.errorName).toBe("Error");
+    expect(postHardenReg.message).toContain("cannot be called after hardening has started");
   }, 60_000);
 });

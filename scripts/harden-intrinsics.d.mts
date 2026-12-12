@@ -147,6 +147,27 @@ export function inspectZodFreezeStatus(
   extraTargets?: ReadonlyArray<readonly [string, unknown]>,
 ): Readonly<Record<string, boolean>>;
 
+/** @internal */
+export interface CliContainmentHookRegistration {
+  readonly authenticateGetter: (ref: unknown, key: string, getter: unknown) => boolean;
+  readonly upgradeCachedDefault: (
+    ref: unknown,
+    upgrader: (
+      cachedValue: unknown,
+      defaultValueFn: () => unknown,
+    ) => { readonly cachedValue: unknown; readonly defaultValueFn: () => unknown },
+  ) => unknown;
+  readonly authenticateDefaultValue?: (ref: unknown, fn: unknown) => boolean;
+  readonly getFallback?: (ref: unknown) => {
+    readonly cachedValue: unknown;
+    readonly defaultValueFn: () => unknown;
+    readonly sealed: boolean;
+  } | null;
+}
+
+/** @internal */
+export function registerCliContainmentHook(hooks: CliContainmentHookRegistration): void;
+
 /**
  * Full fail-closed runtime hardening for library consumers importing `dist/`: freezes built-in
  * intrinsics and `globalThis` bindings, Effect primitives/error bases, and Zod globals.

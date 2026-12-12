@@ -4919,35 +4919,123 @@ export const probeCliHookOrderingEnforced = () => {
     `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
     `import { runContainedPromise } from ${JSON.stringify(cliRuntimeUrl)};`,
     "hardenRuntime();",
-    "let threw = false;",
+    "let syncThrew = false;",
+    "let isPromise = false;",
+    "let rejected = false;",
     "let errorName = null;",
     "let message = null;",
+    "let p;",
     "try {",
-    "  await runContainedPromise(Effect.void);",
+    "  p = runContainedPromise(Effect.void);",
+    "  isPromise = p instanceof Promise;",
     "} catch (e) {",
-    "  threw = true;",
+    "  syncThrew = true;",
     '  errorName = e instanceof Error ? e.name : typeof e;',
     '  message = e instanceof Error ? e.message : String(e);',
     "}",
-    "console.log(JSON.stringify({ threw, errorName, message }));",
+    "if (!syncThrew) {",
+    "  try {",
+    "    await p;",
+    "  } catch (e) {",
+    "    rejected = true;",
+    '    errorName = e instanceof Error ? e.name : typeof e;',
+    '    message = e instanceof Error ? e.message : String(e);',
+    "  }",
+    "}",
+    "console.log(JSON.stringify({ syncThrew, isPromise, rejected, errorName, message }));",
   ].join("\n");
 
   const misorderedPromiseExitScript = [
-    'import { Effect } from "effect";',
+    'import { Cause, Effect, Exit } from "effect";',
     `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
     `import { runContainedPromiseExit } from ${JSON.stringify(cliRuntimeUrl)};`,
     "hardenRuntime();",
-    "let threw = false;",
+    "let syncThrew = false;",
+    "let isPromise = false;",
+    "let resolvedFailure = false;",
     "let errorName = null;",
     "let message = null;",
+    "let p;",
     "try {",
-    "  await runContainedPromiseExit(Effect.void);",
+    "  p = runContainedPromiseExit(Effect.void);",
+    "  isPromise = p instanceof Promise;",
     "} catch (e) {",
-    "  threw = true;",
+    "  syncThrew = true;",
     '  errorName = e instanceof Error ? e.name : typeof e;',
     '  message = e instanceof Error ? e.message : String(e);',
     "}",
-    "console.log(JSON.stringify({ threw, errorName, message }));",
+    "if (!syncThrew) {",
+    "  const exit = await p;",
+    "  resolvedFailure = Exit.isFailure(exit);",
+    "  if (resolvedFailure) {",
+    "    const squashed = Cause.squash(exit.cause);",
+    '    errorName = squashed instanceof Error ? squashed.name : typeof squashed;',
+    '    message = squashed instanceof Error ? squashed.message : String(squashed);',
+    "  }",
+    "}",
+    "console.log(JSON.stringify({ syncThrew, isPromise, resolvedFailure, errorName, message }));",
+  ].join("\n");
+
+  const misorderedPromiseCacheKeyScript = [
+    'import { Effect } from "effect";',
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    `import { runContainedPromise } from ${JSON.stringify(cliRuntimeUrl)};`,
+    "hardenRuntime();",
+    "let syncThrew = false;",
+    "let isPromise = false;",
+    "let rejected = false;",
+    "let errorName = null;",
+    "let message = null;",
+    "let p;",
+    "try {",
+    '  p = runContainedPromise(Effect.void, { cacheKey: "custom" });',
+    "  isPromise = p instanceof Promise;",
+    "} catch (e) {",
+    "  syncThrew = true;",
+    '  errorName = e instanceof Error ? e.name : typeof e;',
+    '  message = e instanceof Error ? e.message : String(e);',
+    "}",
+    "if (!syncThrew) {",
+    "  try {",
+    "    await p;",
+    "  } catch (e) {",
+    "    rejected = true;",
+    '    errorName = e instanceof Error ? e.name : typeof e;',
+    '    message = e instanceof Error ? e.message : String(e);',
+    "  }",
+    "}",
+    "console.log(JSON.stringify({ syncThrew, isPromise, rejected, errorName, message }));",
+  ].join("\n");
+
+  const misorderedPromiseExitCacheKeyScript = [
+    'import { Cause, Effect, Exit } from "effect";',
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    `import { runContainedPromiseExit } from ${JSON.stringify(cliRuntimeUrl)};`,
+    "hardenRuntime();",
+    "let syncThrew = false;",
+    "let isPromise = false;",
+    "let resolvedFailure = false;",
+    "let errorName = null;",
+    "let message = null;",
+    "let p;",
+    "try {",
+    '  p = runContainedPromiseExit(Effect.void, { cacheKey: "custom" });',
+    "  isPromise = p instanceof Promise;",
+    "} catch (e) {",
+    "  syncThrew = true;",
+    '  errorName = e instanceof Error ? e.name : typeof e;',
+    '  message = e instanceof Error ? e.message : String(e);',
+    "}",
+    "if (!syncThrew) {",
+    "  const exit = await p;",
+    "  resolvedFailure = Exit.isFailure(exit);",
+    "  if (resolvedFailure) {",
+    "    const squashed = Cause.squash(exit.cause);",
+    '    errorName = squashed instanceof Error ? squashed.name : typeof squashed;',
+    '    message = squashed instanceof Error ? squashed.message : String(squashed);',
+    "  }",
+    "}",
+    "console.log(JSON.stringify({ syncThrew, isPromise, resolvedFailure, errorName, message }));",
   ].join("\n");
 
   const shippedOrderScript = [
@@ -4966,6 +5054,8 @@ export const probeCliHookOrderingEnforced = () => {
     misorderedHook: runSub(misorderedHookScript),
     misorderedPromise: runSub(misorderedPromiseScript),
     misorderedPromiseExit: runSub(misorderedPromiseExitScript),
+    misorderedPromiseCacheKey: runSub(misorderedPromiseCacheKeyScript),
+    misorderedPromiseExitCacheKey: runSub(misorderedPromiseExitCacheKeyScript),
     shippedOrder: runSub(shippedOrderScript),
   };
 };
@@ -5274,8 +5364,8 @@ export const probeEffectModuleFunctionSingletonsHardened = () => {
     '      decodedEff.name === "Alice" &&',
     '      branded === "id-42" &&',
     '      checked === "ok" &&',
-    '      model.id === "m1" &&',
-    "      model.count === 7,",
+      '      model.id === "m1" &&',
+      "      model.count === 7,",
     "  }),",
     ");",
   ].join("\n");
@@ -5293,5 +5383,83 @@ export const probeEffectModuleFunctionSingletonsHardened = () => {
     status: res.status ?? 1,
     stdout: res.stdout ?? "",
     stderr: res.stderr ?? "",
+  };
+};
+
+export const probeLeafModuleIsolationAndOneShotHookRegistration = () => {
+  const fencePolicyUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "fence-policy.mjs"),
+  ).href;
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const runSub = (code, extraArgs = [CODEGEN_FLAG]) => {
+    const res = spawnSync(
+      process.execPath,
+      [...extraArgs, "--input-type=module", "-e", code],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  };
+
+  const loaderHookScript = [
+    'import { register } from "node:module";',
+    'import { MessageChannel } from "node:worker_threads";',
+    "const { port1, port2 } = new MessageChannel();",
+    "const resolved = [];",
+    'port1.on("message", (msg) => resolved.push(msg));',
+    'const hookSource = "let outPort; export function initialize({ port }) { outPort = port; } export async function resolve(specifier, context, nextResolve) { const res = await nextResolve(specifier, context); outPort.postMessage({ specifier, url: res.url }); return res; }";',
+    'register("data:text/javascript," + encodeURIComponent(hookSource), { parentURL: import.meta.url, data: { port: port2 }, transferList: [port2] });',
+    `await import(${JSON.stringify(fencePolicyUrl)});`,
+    "await new Promise((r) => setImmediate(r));",
+    "port1.close();",
+    "console.log(JSON.stringify({ resolved }));",
+  ].join("\n");
+
+  const secondRegisterScript = [
+    `import { registerCliContainmentHook } from ${JSON.stringify(hardenUrl)};`,
+    "registerCliContainmentHook({ authenticateGetter: () => false, upgradeCachedDefault: () => null });",
+    "let threw = false;",
+    "let errorName = null;",
+    "let message = null;",
+    "try {",
+    "  registerCliContainmentHook({ authenticateGetter: () => false, upgradeCachedDefault: () => null });",
+    "} catch (e) {",
+    "  threw = true;",
+    '  errorName = e instanceof Error ? e.name : typeof e;',
+    '  message = e instanceof Error ? e.message : String(e);',
+    "}",
+    "console.log(JSON.stringify({ threw, errorName, message }));",
+  ].join("\n");
+
+  const postHardenRegisterScript = [
+    `import { hardenRuntime, registerCliContainmentHook } from ${JSON.stringify(hardenUrl)};`,
+    "hardenRuntime();",
+    "let threw = false;",
+    "let errorName = null;",
+    "let message = null;",
+    "try {",
+    "  registerCliContainmentHook({ authenticateGetter: () => false, upgradeCachedDefault: () => null });",
+    "} catch (e) {",
+    "  threw = true;",
+    '  errorName = e instanceof Error ? e.name : typeof e;',
+    '  message = e instanceof Error ? e.message : String(e);',
+    "}",
+    "console.log(JSON.stringify({ threw, errorName, message }));",
+  ].join("\n");
+
+  return {
+    fencePolicyLoader: runSub(loaderHookScript, []),
+    secondRegister: runSub(secondRegisterScript),
+    postHardenRegister: runSub(postHardenRegisterScript),
   };
 };

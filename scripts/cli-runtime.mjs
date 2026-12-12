@@ -1,36 +1,13 @@
-import { ConfigProvider, Console, Context, Effect, Layer, Logger } from "effect";
+import { ConfigProvider, Console, Context, Effect, Logger } from "effect";
+import {
+  CLI_CONTAINMENT_LAYER,
+  runContainedFork,
+  runContainedSync,
+  silentConsole,
+} from "./effect-containment.mjs";
+import { registerCliContainmentHook } from "./harden-intrinsics.mjs";
 
-const noop = () => {};
-
-export const silentConsole = Object.freeze({
-  assert: noop,
-  clear: noop,
-  count: noop,
-  countReset: noop,
-  debug: noop,
-  dir: noop,
-  dirxml: noop,
-  error: noop,
-  group: noop,
-  groupCollapsed: noop,
-  groupEnd: noop,
-  info: noop,
-  log: noop,
-  table: noop,
-  time: noop,
-  timeEnd: noop,
-  timeLog: noop,
-  trace: noop,
-  warn: noop,
-});
-
-export const CLI_CONTAINMENT_LAYER = Object.freeze(
-  Layer.mergeAll(
-    ConfigProvider.layer(ConfigProvider.fromEnvRecord({})),
-    Logger.layer([]),
-    Layer.succeed(Console.Console, silentConsole),
-  ),
-);
+export { CLI_CONTAINMENT_LAYER, runContainedFork, runContainedSync, silentConsole };
 
 const DEFAULT_VALUE_CACHE_KEY = "~effect/Context/defaultValue";
 const SELF_CHECK_STDERR_MSG =
@@ -120,6 +97,12 @@ export const installCliRootContainmentHook = () => {
       throw new Error(CLI_HOOK_ORDERING_ERROR);
     }
   }
+  registerCliContainmentHook({
+    authenticateGetter: isRegisteredCliContainmentGetter,
+    upgradeCachedDefault: upgradeCliContainmentDefault,
+    authenticateDefaultValue: isRegisteredCliContainmentDefaultValue,
+    getFallback: getCliContainmentFallback,
+  });
   for (const [slot, ref] of CLI_CONTAINMENT_REFS) {
     const origDefaultValueFn = ref.defaultValue;
     const origCachedValue = Context.get(Context.empty(), ref);
@@ -179,27 +162,18 @@ const saveAndOverrideRef = (ref, val, cacheKey = DEFAULT_VALUE_CACHE_KEY) => {
   };
 };
 
+const isPropertyUnwritableForRef = (ref, key) => {
+  const desc = Object.getOwnPropertyDescriptor(ref, key);
+  if (desc === undefined) {
+    return !Object.isExtensible(ref);
+  }
+  return "value" in desc ? desc.writable === false : desc.set === undefined;
+};
+
 const withContainedRootDefaults = (effect, deps = {}) => {
   const useCliHook =
     cliHookInstalled && deps.cacheKey === undefined && deps.cacheKeys === undefined;
-  if (!useCliHook && deps.cacheKey === undefined && deps.cacheKeys === undefined) {
-    for (const [, ref] of CLI_CONTAINMENT_REFS) {
-      const defaultValueDesc = Object.getOwnPropertyDescriptor(ref, "defaultValue");
-      if (
-        Object.isFrozen(ref) ||
-        (defaultValueDesc !== undefined &&
-          ("value" in defaultValueDesc
-            ? defaultValueDesc.writable === false
-            : defaultValueDesc.set === undefined))
-      ) {
-        throw new Error(CLI_HOOK_ORDERING_ERROR);
-      }
-    }
-  }
   return Effect.gen(function* () {
-    const loggers = yield* Logger.CurrentLoggers;
-    const con = yield* Console.Console;
-    const cfg = yield* ConfigProvider.ConfigProvider;
     const defaultCacheKey =
       deps.cacheKey !== undefined ? deps.cacheKey : DEFAULT_VALUE_CACHE_KEY;
     const cacheKeys = deps.cacheKeys ?? {};
@@ -209,6 +183,29 @@ const withContainedRootDefaults = (effect, deps = {}) => {
       cacheKeys.console !== undefined ? cacheKeys.console : defaultCacheKey;
     const configCacheKey =
       cacheKeys.config !== undefined ? cacheKeys.config : defaultCacheKey;
+    const slotCacheKeys = {
+      loggers: loggersCacheKey,
+      console: consoleCacheKey,
+      config: configCacheKey,
+    };
+    yield* Effect.sync(() => {
+      if (!useCliHook) {
+        for (const [slot, ref] of CLI_CONTAINMENT_REFS) {
+          const targetCacheKey = slotCacheKeys[slot];
+          const hasCacheKey = typeof targetCacheKey === "string" && targetCacheKey.length > 0;
+          if (
+            Object.isFrozen(ref) ||
+            isPropertyUnwritableForRef(ref, "defaultValue") ||
+            (hasCacheKey && isPropertyUnwritableForRef(ref, targetCacheKey))
+          ) {
+            throw new Error(CLI_HOOK_ORDERING_ERROR);
+          }
+        }
+      }
+    });
+    const loggers = yield* Logger.CurrentLoggers;
+    const con = yield* Console.Console;
+    const cfg = yield* ConfigProvider.ConfigProvider;
     const proc = deps.proc ?? process;
     return yield* Effect.acquireUseRelease(
       Effect.sync(() => {
@@ -274,9 +271,3 @@ export const runContainedPromise = (effect, deps) =>
 
 export const runContainedPromiseExit = (effect, deps) =>
   Effect.runPromiseExit(withContainedRootDefaults(effect, deps));
-
-export const runContainedSync = (effect) =>
-  Effect.runSync(Effect.provide(effect, CLI_CONTAINMENT_LAYER));
-
-export const runContainedFork = (effect) =>
-  Effect.runFork(Effect.provide(effect, CLI_CONTAINMENT_LAYER));
