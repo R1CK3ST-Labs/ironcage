@@ -2,8 +2,8 @@
   "algorithm": "sha256",
   "files": {
     ".github/CODEOWNERS": "4d4777569c0cd7403275edb623e36739c6d3e44ca67ebffc8c01189f7d5a9b33",
-    ".github/workflows/ci.yml": "5f8d293ac48938c450f0a1658131a7e34263ed273020375b0198e175527c8b15",
-    ".github/workflows/review.yml": "84c68c926b8b054b80ff596e5566fb5e16ce764c8ef33ce8e09d1cc19cea7073",
+    ".github/workflows/ci.yml": "69aa65c07229878a47282d66c86310de0d1d3f0243ed0db0e4951e63017e211f",
+    ".github/workflows/review.yml": "4d09f54801252307ca49f0df2cd8a27e65232fca8675506dc774215a88203379",
     ".gitleaks.toml": "6bae9fa80bfcdb396222793c7b5de9966df1230d330fde9d69883fea90d8a0c7",
     ".npmrc": "8cfae409332055fb4f28951c7edcc28541fcd70dc6c393ce45f7d129f5481eeb",
     "eslint.config.mjs": "200c62db545de615967d8bf9758fda748a9f7fd253130a2e376b0e98cdac6941",
