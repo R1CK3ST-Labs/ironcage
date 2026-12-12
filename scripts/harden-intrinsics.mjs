@@ -41,10 +41,67 @@ export {
   VALUE_FREEZE_EXEMPT_GLOBALS,
 };
 
-const SUPPORTED_EFFECT_RANGE = ">=4.1.4 <4.2.0";
+export const SUPPORTED_EFFECT_RANGE = ">=4.1.4 <4.1.7";
 const SUPPORTED_EFFECT_VERSION_RE = /^(\d+)\.(\d+)\.(\d+)(?:\+[0-9A-Za-z.-]+)?$/;
+const SEMVER_COMPARATOR_RE = /^(>=|<=|>|<|=)?(\d+)\.(\d+)\.(\d+)$/;
 
-const isSupportedEffectVersion = (version) => {
+const parseSemverTuple = (majorStr, minorStr, patchStr) => {
+  const major = Number(majorStr);
+  const minor = Number(minorStr);
+  const patch = Number(patchStr);
+  if (
+    !Number.isSafeInteger(major) ||
+    !Number.isSafeInteger(minor) ||
+    !Number.isSafeInteger(patch)
+  ) {
+    return null;
+  }
+  return [major, minor, patch];
+};
+
+const compareSemverTuples = (left, right) => {
+  if (left[0] !== right[0]) {
+    return left[0] - right[0];
+  }
+  if (left[1] !== right[1]) {
+    return left[1] - right[1];
+  }
+  return left[2] - right[2];
+};
+
+const parseSemverRange = (range) => {
+  if (typeof range !== "string" || range.trim().length === 0) {
+    return null;
+  }
+  const rawClauses = range.split("||");
+  const clauses = [];
+  for (const rawClause of rawClauses) {
+    const trimmed = rawClause.trim();
+    if (trimmed.length === 0) {
+      return null;
+    }
+    const tokens = trimmed.split(/\s+/);
+    const comparators = [];
+    for (const token of tokens) {
+      const match = SEMVER_COMPARATOR_RE.exec(token);
+      if (match === null) {
+        return null;
+      }
+      const tuple = parseSemverTuple(match[2], match[3], match[4]);
+      if (tuple === null) {
+        return null;
+      }
+      comparators.push({
+        op: match[1] ?? "=",
+        version: tuple,
+      });
+    }
+    clauses.push(comparators);
+  }
+  return clauses;
+};
+
+export const isSupportedEffectVersion = (version, range = SUPPORTED_EFFECT_RANGE) => {
   if (typeof version !== "string") {
     return false;
   }
@@ -52,10 +109,32 @@ const isSupportedEffectVersion = (version) => {
   if (match === null) {
     return false;
   }
-  const major = Number(match[1]);
-  const minor = Number(match[2]);
-  const patch = Number(match[3]);
-  return major === 4 && minor === 1 && patch >= 4;
+  const parsedVersion = parseSemverTuple(match[1], match[2], match[3]);
+  if (parsedVersion === null) {
+    return false;
+  }
+  const clauses = parseSemverRange(range);
+  if (clauses === null) {
+    return false;
+  }
+  return clauses.some((comparators) =>
+    comparators.every(({ op, version: bound }) => {
+      const cmp = compareSemverTuples(parsedVersion, bound);
+      if (op === ">=") {
+        return cmp >= 0;
+      }
+      if (op === "<=") {
+        return cmp <= 0;
+      }
+      if (op === ">") {
+        return cmp > 0;
+      }
+      if (op === "<") {
+        return cmp < 0;
+      }
+      return cmp === 0;
+    }),
+  );
 };
 
 const normalizeComparablePath = (p) =>
@@ -117,14 +196,18 @@ const CONTEXT_REF_UPGRADE_GUIDANCE = `(installed effect@${OWN_EFFECT_VERSION}, t
 const formatContextRefVerificationError = (detail) =>
   `Post-hardening Context.Reference verification failed: ${detail} ${CONTEXT_REF_UPGRADE_GUIDANCE}`;
 
-const checkEffectPackageIntegrity = () => {
-  const failures = [];
+const checkEffectVersionSupport = () => {
   if (OWN_EFFECT_PKG_META === null || !isSupportedEffectVersion(OWN_EFFECT_VERSION)) {
-    failures.push({
+    return {
       label: "effect.unsupportedVersion",
-      error: `Post-hardening Effect version check failed: installed effect@${OWN_EFFECT_VERSION} at ${OWN_EFFECT_REALPATH} is outside supported peer range ${SUPPORTED_EFFECT_RANGE} (tested against effect@4.1.4; see docs/threat-model.md#upgrading-effect)`,
-    });
+      error: `Post-hardening Effect version check failed: installed effect@${OWN_EFFECT_VERSION} at ${OWN_EFFECT_REALPATH} is outside supported peer range ${SUPPORTED_EFFECT_RANGE}; pin effect within "${SUPPORTED_EFFECT_RANGE}" (tested against effect@4.1.4; see docs/threat-model.md#upgrading-effect)`,
+    };
   }
+  return null;
+};
+
+const checkEffectDuplicateInstances = () => {
+  const failures = [];
   if (OWN_EFFECT_PKG_META !== null) {
     const probeRoots = [];
     try {
@@ -4427,31 +4510,44 @@ export const hardenRuntime = (options = {}) => {
     });
   }
   hardeningStarted = true;
+  const effectVersionFailure = checkEffectVersionSupport();
   const intrinsicReport = hardenIntrinsics({
     ...options,
     unlockedGlobals,
     throwOnFailure: false,
     requireCodegenFlag,
   });
-  const effectReport = hardenEffectPrimitives();
+  let effectReport = { frozen: [], failed: [] };
+  if (effectVersionFailure !== null) {
+    try {
+      effectReport = hardenEffectPrimitives();
+    } catch {
+      // Defense-in-depth prototype freezing when installed Effect is outside SUPPORTED_EFFECT_RANGE
+    }
+  } else {
+    effectReport = hardenEffectPrimitives();
+  }
   const zodReport = hardenZodGlobals({ unlockedGlobals });
-  const pkgIntegrityFailures = checkEffectPackageIntegrity();
+  const duplicateFailures = checkEffectDuplicateInstances();
   const frozen = [...intrinsicReport.frozen, ...effectReport.frozen, ...zodReport.frozen];
   const failed = [
-    ...pkgIntegrityFailures,
+    ...(effectVersionFailure !== null ? [effectVersionFailure] : []),
+    ...duplicateFailures,
     ...intrinsicReport.failed,
-    ...effectReport.failed,
+    ...(effectVersionFailure === null ? effectReport.failed : []),
     ...zodReport.failed,
   ];
   const hasReportedFailure = (label) =>
     failed.some((entry) => entry.label === label || entry.label.startsWith(`${label}.`));
-  const effectStatus = inspectEffectFreezeStatus(options?.extraEffectTargets);
-  for (const [label, ok] of Object.entries(effectStatus)) {
-    if (ok !== true && !hasReportedFailure(label)) {
-      failed.push({
-        label,
-        error: "Post-hardening Effect freeze inventory check returned false",
-      });
+  if (effectVersionFailure === null) {
+    const effectStatus = inspectEffectFreezeStatus(options?.extraEffectTargets);
+    for (const [label, ok] of Object.entries(effectStatus)) {
+      if (ok !== true && !hasReportedFailure(label)) {
+        failed.push({
+          label,
+          error: "Post-hardening Effect freeze inventory check returned false",
+        });
+      }
     }
   }
   const zodStatus = inspectZodFreezeStatus(options?.extraZodTargets);
@@ -4463,9 +4559,11 @@ export const hardenRuntime = (options = {}) => {
       });
     }
   }
-  for (const discoveryFailure of findUnhardenedReachableEffectPrototypes()) {
-    if (!hasReportedFailure(discoveryFailure.label)) {
-      failed.push(discoveryFailure);
+  if (effectVersionFailure === null) {
+    for (const discoveryFailure of findUnhardenedReachableEffectPrototypes()) {
+      if (!hasReportedFailure(discoveryFailure.label)) {
+        failed.push(discoveryFailure);
+      }
     }
   }
   if (throwOnFailure && failed.length > 0) {

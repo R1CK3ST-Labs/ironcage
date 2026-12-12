@@ -5713,3 +5713,146 @@ export const probeContextRefActionableUpgradeError = () => {
     bootstrapHarden: runSub(bootstrapScript),
   };
 };
+
+export const probeEffectVersionRangeFixtures = () =>
+  withTempDir((dir) => {
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    const linkedPaths = [];
+    const realEffectDir = path.join(repoRoot, "node_modules", "effect");
+    const realEffectPkg = JSON.parse(
+      readFileSync(path.join(realEffectDir, "package.json"), "utf8"),
+    );
+
+    const createEffectVersionFixture = (folderName, fakeVersion) => {
+      const fixtureDir = path.join(dir, folderName);
+      const scriptsDir = path.join(fixtureDir, "scripts");
+      const effectDir = path.join(fixtureDir, "node_modules", "effect");
+      const zodDst = path.join(fixtureDir, "node_modules", "zod");
+      mkdirSync(scriptsDir, { recursive: true });
+      mkdirSync(effectDir, { recursive: true });
+      writeFileSync(
+        path.join(fixtureDir, "package.json"),
+        JSON.stringify({ name: `ironcage-r17-1-${folderName}`, private: true, type: "module" }),
+        "utf8",
+      );
+      for (const scriptName of [
+        "harden-intrinsics.mjs",
+        "fence-constants.mjs",
+        "effect-containment.mjs",
+        "bootstrap-codegen.mjs",
+        "bootstrap-harden.mjs",
+        "cli-runtime.mjs",
+      ]) {
+        writeFileSync(
+          path.join(scriptsDir, scriptName),
+          readFileSync(path.join(repoRoot, "scripts", scriptName), "utf8"),
+          "utf8",
+        );
+      }
+      writeFileSync(
+        path.join(effectDir, "package.json"),
+        JSON.stringify({ ...realEffectPkg, version: fakeVersion }, null, 2),
+        "utf8",
+      );
+      for (const entry of readdirSync(realEffectDir, { withFileTypes: true })) {
+        if (entry.name === "package.json") {
+          continue;
+        }
+        const srcEntry = path.join(realEffectDir, entry.name);
+        const dstEntry = path.join(effectDir, entry.name);
+        if (entry.isDirectory()) {
+          symlinkSync(srcEntry, dstEntry, linkType);
+          linkedPaths.push(dstEntry);
+        } else {
+          writeFileSync(dstEntry, readFileSync(srcEntry));
+        }
+      }
+      symlinkSync(path.join(repoRoot, "node_modules", "zod"), zodDst, linkType);
+      linkedPaths.push(zodDst);
+      return {
+        fixtureDir,
+        hardenUrl: pathToFileURL(path.join(scriptsDir, "harden-intrinsics.mjs")).href,
+        bootstrapUrl: pathToFileURL(path.join(scriptsDir, "bootstrap-harden.mjs")).href,
+        effectUrl: pathToFileURL(path.join(effectDir, "dist", "index.js")).href,
+      };
+    };
+
+    const runSub = (code, cwd) => {
+      const res = spawnSync(
+        process.execPath,
+        [CODEGEN_FLAG, "--input-type=module", "-e", code],
+        {
+          cwd,
+          env: cleanEnv({}),
+          encoding: "utf8",
+          shell: false,
+        },
+      );
+      return {
+        status: res.status ?? 1,
+        stdout: res.stdout ?? "",
+        stderr: res.stderr ?? "",
+      };
+    };
+
+    const makeNonThrowScript = (fixture, tamperRef) =>
+      [
+        'import { Effect } from "effect";',
+        'import { z } from "zod";',
+        `import { hardenRuntime } from ${JSON.stringify(fixture.hardenUrl)};`,
+        ...(tamperRef
+          ? [
+              'Object.defineProperty(Effect.spanAnnotations, "~effect/Context/defaultValue", {',
+              "  get() { return {}; },",
+              "  set: undefined,",
+              "  enumerable: true,",
+              "  configurable: false,",
+              "});",
+            ]
+          : []),
+        "const report = hardenRuntime({ throwOnFailure: false });",
+        "console.log(JSON.stringify({",
+        "  failed: report.failed,",
+        "  objectProtoFrozen: Object.isFrozen(Object.prototype),",
+        "  zodConfigFrozen: Object.isFrozen(z.config()),",
+        "}));",
+      ].join("\n");
+
+    const makeCliScript = (fixture, tamperRef) =>
+      [
+        'import { Effect } from "effect";',
+        ...(tamperRef
+          ? [
+              'Object.defineProperty(Effect.spanAnnotations, "~effect/Context/defaultValue", {',
+              "  get() { return {}; },",
+              "  set: undefined,",
+              "  enumerable: true,",
+              "  configurable: false,",
+              "});",
+            ]
+          : []),
+        `await import(${JSON.stringify(fixture.bootstrapUrl)});`,
+      ].join("\n");
+
+    try {
+      const f417 = createEffectVersionFixture("effect-417", "4.1.7");
+      const f420 = createEffectVersionFixture("effect-420", "4.2.0");
+      const f416 = createEffectVersionFixture("effect-416", "4.1.6");
+
+      return {
+        v417NonThrow: runSub(makeNonThrowScript(f417, true), f417.fixtureDir),
+        v417Cli: runSub(makeCliScript(f417, true), f417.fixtureDir),
+        v420NonThrow: runSub(makeNonThrowScript(f420, true), f420.fixtureDir),
+        v420Cli: runSub(makeCliScript(f420, true), f420.fixtureDir),
+        v416NonThrow: runSub(makeNonThrowScript(f416, false), f416.fixtureDir),
+      };
+    } finally {
+      for (const linked of linkedPaths) {
+        try {
+          unlinkSync(linked);
+        } catch {
+          // already removed
+        }
+      }
+    }
+  });

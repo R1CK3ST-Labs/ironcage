@@ -1,6 +1,10 @@
 /** @internal */
 export const ALLOWED_SRC_EFFECT_IMPORTS: readonly string[];
 /** @internal */
+export const SUPPORTED_EFFECT_RANGE: string;
+/** @internal */
+export function isSupportedEffectVersion(version: unknown, range?: string): boolean;
+/** @internal */
 export const DISCOVERY_EFFECT_NAMESPACE_NAMES: readonly string[];
 /** @internal */
 export const VALUE_FREEZE_EXEMPT_GLOBALS: readonly string[];

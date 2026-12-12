@@ -50,7 +50,9 @@ import {
   allocateUniqueInventoryLabel,
   DISCOVERY_EFFECT_NAMESPACE_NAMES,
   EXPLICIT_INTRINSIC_NAMES,
+  isSupportedEffectVersion,
   SKIPPED_PROTOTYPES,
+  SUPPORTED_EFFECT_RANGE,
 } from "../../scripts/harden-intrinsics.mjs";
 import {
   isAllowedHarnessWritePath,
@@ -78,6 +80,7 @@ import {
   probeEffectModuleWalkAndGeneratorClassHardening,
   probeEffectPeerVersionAndDuplicateInstance,
   probeEffectSingletonValuesHardened,
+  probeEffectVersionRangeFixtures,
   probeErrorStackTraceLimitHardening,
   probeGetterSafeImportNoDeprecations,
   probeGlobalUrlRebindBlocked,
@@ -4860,7 +4863,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(postHardenReg.message).toContain("cannot be called after hardening has started");
   }, 60_000);
 
-  it("declares effect as peerDependencies >=4.1.4 <4.2.0 and fails closed on unsupportedVersion and duplicateInstance while allowing single-copy and unrelated dirs (R16-4)", () => {
+  it("declares effect as peerDependencies >=4.1.4 <4.1.7 and fails closed on unsupportedVersion and duplicateInstance while allowing single-copy and unrelated dirs (R16-4)", () => {
     const pkg = z
       .object({
         dependencies: z.record(z.string(), z.string()),
@@ -4869,7 +4872,8 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       })
       .parse(JSON.parse(readRepoText("package.json")));
     expect(pkg.dependencies["effect"]).toBeUndefined();
-    expect(pkg.peerDependencies["effect"]).toBe(">=4.1.4 <4.2.0");
+    expect(pkg.peerDependencies["effect"]).toBe(">=4.1.4 <4.1.7");
+    expect(pkg.peerDependencies["effect"]).toBe(SUPPORTED_EFFECT_RANGE);
     expect(pkg.devDependencies["effect"]).toBe("4.1.4");
 
     const res = probeEffectPeerVersionAndDuplicateInstance();
@@ -4886,7 +4890,8 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(unsupported.errorName).toBe("Error");
     expect(unsupported.message).toContain("ironcage/harden check failed (effect.unsupportedVersion)");
     expect(unsupported.message).toContain("installed effect@4.2.0");
-    expect(unsupported.message).toContain("outside supported peer range >=4.1.4 <4.2.0");
+    expect(unsupported.message).toContain(`outside supported peer range ${SUPPORTED_EFFECT_RANGE}`);
+    expect(unsupported.message).toContain(`pin effect within "${SUPPORTED_EFFECT_RANGE}"`);
     expect(unsupported.message).toContain("docs/threat-model.md#upgrading-effect");
 
     expect(res.duplicateInstance.status, res.duplicateInstance.stderr).toBe(0);
@@ -4914,6 +4919,9 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
   }, 60_000);
 
   it("includes installed/tested effect version and upgrade guidance in Context.Reference verification errors for hardenRuntime and bootstrap-harden CLI (R16-5a)", () => {
+    const installedEffectVersion = z
+      .object({ version: z.string() })
+      .parse(JSON.parse(readRepoText("node_modules/effect/package.json"))).version;
     const res = probeContextRefActionableUpgradeError();
     expect(res.hardenRuntime.status, res.hardenRuntime.stderr).toBe(0);
     const parsed = z
@@ -4928,14 +4936,89 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.message).toContain(
       "ironcage/harden check failed (Effect.spanAnnotations.~effect/Context/defaultValue): Post-hardening Context.Reference verification failed:",
     );
-    expect(parsed.message).toContain("installed effect@4.1.4");
+    expect(parsed.message).toContain(`installed effect@${installedEffectVersion}`);
     expect(parsed.message).toContain("tested effect@4.1.4");
     expect(parsed.message).toContain("docs/threat-model.md#upgrading-effect");
 
     expect(res.bootstrapHarden.status).toBe(1);
     expect(res.bootstrapHarden.stderr).toContain("ironcage: runtime hardening check failed (");
-    expect(res.bootstrapHarden.stderr).toContain("installed effect@4.1.4");
+    expect(res.bootstrapHarden.stderr).toContain(`installed effect@${installedEffectVersion}`);
     expect(res.bootstrapHarden.stderr).toContain("tested effect@4.1.4");
     expect(res.bootstrapHarden.stderr).toContain("docs/threat-model.md#upgrading-effect");
+  }, 60_000);
+
+  it("derives isSupportedEffectVersion dynamically from the range string and exports SUPPORTED_EFFECT_RANGE (R17-1)", () => {
+    expect(isSupportedEffectVersion("4.1.7", ">=4.1.4 <4.1.7")).toBe(false);
+    expect(isSupportedEffectVersion("4.1.7", ">=4.1.4 <4.1.8")).toBe(true);
+    expect(isSupportedEffectVersion("4.1.8", ">=4.1.4 <4.1.8")).toBe(false);
+    expect(isSupportedEffectVersion("4.1.4", ">=4.1.5 <4.1.7")).toBe(false);
+    expect(isSupportedEffectVersion("4.1.5", ">=4.1.5 <4.1.7")).toBe(true);
+
+    expect(SUPPORTED_EFFECT_RANGE).toBe(">=4.1.4 <4.1.7");
+
+    // Default range (>=4.1.4 <4.1.7)
+    expect(isSupportedEffectVersion("4.1.3")).toBe(false);
+    expect(isSupportedEffectVersion("4.1.4")).toBe(true);
+    expect(isSupportedEffectVersion("4.1.5")).toBe(true);
+    expect(isSupportedEffectVersion("4.1.6")).toBe(true);
+    expect(isSupportedEffectVersion("4.1.6+build.1")).toBe(true);
+    expect(isSupportedEffectVersion("4.1.7")).toBe(false);
+    expect(isSupportedEffectVersion("4.2.0")).toBe(false);
+    expect(isSupportedEffectVersion("4.1.4-rc.1")).toBe(false);
+    expect(isSupportedEffectVersion(null)).toBe(false);
+    expect(isSupportedEffectVersion(414)).toBe(false);
+
+    // Additional comparator forms and strict invalid-range rejection
+    expect(isSupportedEffectVersion("4.1.6", "<=4.1.6 >4.1.3")).toBe(true);
+    expect(isSupportedEffectVersion("4.1.3", "<=4.1.6 >4.1.3")).toBe(false);
+    expect(isSupportedEffectVersion("4.1.4", "=4.1.4 || 4.1.6")).toBe(true);
+    expect(isSupportedEffectVersion("4.1.6", "=4.1.4 || 4.1.6")).toBe(true);
+    expect(isSupportedEffectVersion("4.1.5", "=4.1.4 || 4.1.6")).toBe(false);
+    expect(isSupportedEffectVersion("4.1.4", "")).toBe(false);
+    expect(isSupportedEffectVersion("4.1.4", "   ")).toBe(false);
+    expect(isSupportedEffectVersion("4.1.4", ">=4.1.4 || invalid")).toBe(false);
+    expect(isSupportedEffectVersion("4.1.4", "^4.1.4")).toBe(false);
+    expect(isSupportedEffectVersion("4.1.4", ">=4.1.4 || ")).toBe(false);
+  });
+
+  it("emits effect.unsupportedVersion only on fake 4.1.7/4.2.0 fixtures and accepts 4.1.6 fixture (R17-1, I-1)", () => {
+    const NonThrowSchema = z.object({
+      failed: z.array(z.object({ label: z.string(), error: z.string() })),
+      objectProtoFrozen: z.boolean(),
+      zodConfigFrozen: z.boolean(),
+    });
+    const fixtures = probeEffectVersionRangeFixtures();
+
+    for (const [ver, nonThrowRes, cliRes] of [
+      ["4.1.7", fixtures.v417NonThrow, fixtures.v417Cli],
+      ["4.2.0", fixtures.v420NonThrow, fixtures.v420Cli],
+    ] as const) {
+      expect(nonThrowRes.status, nonThrowRes.stderr).toBe(0);
+      const parsed = NonThrowSchema.parse(JSON.parse(nonThrowRes.stdout.trim()));
+      expect(parsed.objectProtoFrozen, `intrinsics hardened on ${ver}`).toBe(true);
+      expect(parsed.zodConfigFrozen, `zod hardened on ${ver}`).toBe(true);
+      expect(
+        parsed.failed.map((f) => f.label),
+        `effect@${ver} must emit effect.unsupportedVersion ONLY`,
+      ).toEqual(["effect.unsupportedVersion"]);
+      expect(parsed.failed[0]?.error).toContain(`installed effect@${ver}`);
+      expect(parsed.failed[0]?.error).toContain(
+        `is outside supported peer range ${SUPPORTED_EFFECT_RANGE}; pin effect within "${SUPPORTED_EFFECT_RANGE}" (tested against effect@4.1.4; see docs/threat-model.md#upgrading-effect)`,
+      );
+
+      expect(cliRes.status, `CLI must exit 1 on effect@${ver}`).toBe(1);
+      expect(cliRes.stderr).toContain("effect.unsupportedVersion");
+      expect(cliRes.stderr).toContain(`installed effect@${ver}`);
+      expect(cliRes.stderr).toContain(`pin effect within "${SUPPORTED_EFFECT_RANGE}"`);
+      expect(cliRes.stderr).not.toContain("Context.Reference");
+      expect(cliRes.stderr).not.toContain("spanAnnotations");
+    }
+
+    // I-1: 4.1.6 fixture passes cleanly with failed: []
+    expect(fixtures.v416NonThrow.status, fixtures.v416NonThrow.stderr).toBe(0);
+    const v416 = NonThrowSchema.parse(JSON.parse(fixtures.v416NonThrow.stdout.trim()));
+    expect(v416.objectProtoFrozen).toBe(true);
+    expect(v416.zodConfigFrozen).toBe(true);
+    expect(v416.failed).toEqual([]);
   }, 60_000);
 });

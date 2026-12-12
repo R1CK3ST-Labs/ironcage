@@ -292,6 +292,14 @@ export function probeContextRefActionableUpgradeError(): {
   readonly bootstrapHarden: CliResult;
 };
 
+export function probeEffectVersionRangeFixtures(): {
+  readonly v417NonThrow: CliResult;
+  readonly v417Cli: CliResult;
+  readonly v420NonThrow: CliResult;
+  readonly v420Cli: CliResult;
+  readonly v416NonThrow: CliResult;
+};
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{
