@@ -5340,7 +5340,7 @@ export const probeContextReferenceImportSnapshotTamper = () => {
 
   return {
     keyCollision: runSub(makeCase('Effect.spanAnnotations.key = "effect/Clock";')),
-    keyRenamed: runSub(makeCase('Effect.spanAnnotations.key = "ironcage/ForgedKey";')),
+    keyRenamed: runSub(makeCase('Effect.spanAnnotations.key = "forged";')),
     defaultValueSwapped: runSub(
       makeCase("Effect.spanAnnotations.defaultValue = () => ({ forged: true });"),
     ),

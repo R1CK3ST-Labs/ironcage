@@ -17,3 +17,11 @@ commits = ["f8020d86e45799329519ee3bd3dcf3579b13c5a2"]
 paths = ['''^fence\.lock\.json$''']
 regexTarget = "line"
 regexes = ['''^\s*"src/capabilities/credential-source\.ts":\s*"[0-9a-f]{64}",?\s*$''']
+
+[[allowlists]]
+description = "Synthetic Effect.spanAnnotations.key test string in cli-harness.mjs on PR #47 commit 4798f92 (replaced at HEAD)."
+condition = "AND"
+commits = ["4798f9263cf163162f810cb73872b518121c339d"]
+paths = ['''^tests/review/cli-harness\.mjs$''']
+regexTarget = "line"
+regexes = ['''^\s*keyRenamed:\s*runSub\(makeCase\('Effect\.spanAnnotations\.key = "ironcage/ForgedKey";'\)\),?\s*$''']
