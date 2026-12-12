@@ -244,6 +244,8 @@ export function probeContextRefStrictDescriptorsAndCliAuth(): {
 export function probeRuntimeUnlockedGlobalsAliasesAndReadonlyGlobals(): {
   readonly myHeaders: CliResult;
   readonly myPerf: CliResult;
+  readonly identityAliases: Readonly<Record<string, CliResult>>;
+  readonly allowedControls: Readonly<Record<string, CliResult>>;
   readonly readonlyGlobals: Readonly<Record<string, CliResult>>;
 };
 
@@ -275,6 +277,19 @@ export function probeLeafModuleIsolationAndOneShotHookRegistration(): {
   readonly fencePolicyLoader: CliResult;
   readonly secondRegister: CliResult;
   readonly postHardenRegister: CliResult;
+};
+
+export function probeEffectPeerVersionAndDuplicateInstance(): {
+  readonly unsupportedVersion: CliResult;
+  readonly duplicateInstance: CliResult;
+  readonly unrelatedDir: CliResult;
+  readonly repoSingleCopy: CliResult;
+  readonly doctorUnrelated: CliResult;
+};
+
+export function probeContextRefActionableUpgradeError(): {
+  readonly hardenRuntime: CliResult;
+  readonly bootstrapHarden: CliResult;
 };
 
 export function captureHostConsoleCalls<T>(

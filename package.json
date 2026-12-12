@@ -85,12 +85,15 @@
     "ironcage": "./scripts/ironcage.mjs"
   },
   "dependencies": {
-    "effect": "4.1.4",
     "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "effect": ">=4.1.4 <4.2.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.6",
+    "effect": "4.1.4",
     "eslint": "^10.14.0",
     "eslint-plugin-ai-guard": "^1.4.3",
     "typescript": "^6.0.3",

@@ -1,3 +1,7 @@
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import * as EffectPkg from "effect";
 import { z } from "zod";
 import { isEvalBlockedByBehavior } from "./bootstrap-codegen.mjs";
@@ -7,6 +11,8 @@ import {
   collectProvenanceNativeGlobals,
   EAGER_KNOWN_GLOBAL_ACCESSORS,
   EXPLICIT_INTRINSIC_NAMES,
+  INITIAL_ELIGIBLE_HOST_GLOBAL_VALUES,
+  INITIAL_GLOBAL_VALUE_SNAPSHOT,
   isNativeFunction,
   isNativePlatformObject,
   isWebIdlConstructor,
@@ -33,6 +39,127 @@ export {
   UNLOCK_ELIGIBLE_HOST_GLOBALS,
   UNLOCKED_GLOBAL_BINDING_ALLOWLIST,
   VALUE_FREEZE_EXEMPT_GLOBALS,
+};
+
+const SUPPORTED_EFFECT_RANGE = ">=4.1.4 <4.2.0";
+const SUPPORTED_EFFECT_VERSION_RE = /^(\d+)\.(\d+)\.(\d+)(?:\+[0-9A-Za-z.-]+)?$/;
+
+const isSupportedEffectVersion = (version) => {
+  if (typeof version !== "string") {
+    return false;
+  }
+  const match = SUPPORTED_EFFECT_VERSION_RE.exec(version);
+  if (match === null) {
+    return false;
+  }
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  return major === 4 && minor === 1 && patch >= 4;
+};
+
+const normalizeComparablePath = (p) =>
+  process.platform === "win32" ? p.toLowerCase() : p;
+
+const sameRealPath = (left, right) =>
+  normalizeComparablePath(left) === normalizeComparablePath(right);
+
+const isPathInsideDir = (candidate, dir) => {
+  const rel = path.relative(normalizeComparablePath(dir), normalizeComparablePath(candidate));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+};
+
+const IRONCAGE_PACKAGE_ROOT = (() => {
+  const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  try {
+    return realpathSync(dir);
+  } catch {
+    return dir;
+  }
+})();
+
+const readEffectPkgMeta = (requireFromPath) => {
+  let pkgPath;
+  try {
+    const req = createRequire(requireFromPath);
+    pkgPath = req.resolve("effect/package.json");
+  } catch (error) {
+    if (
+      error !== null &&
+      typeof error === "object" &&
+      (error.code === "MODULE_NOT_FOUND" || error.code === "ERR_MODULE_NOT_FOUND")
+    ) {
+      return null;
+    }
+    throw error;
+  }
+  const realPath = realpathSync(pkgPath);
+  const parsed = JSON.parse(readFileSync(realPath, "utf8"));
+  const version =
+    parsed !== null && typeof parsed === "object" && typeof parsed.version === "string"
+      ? parsed.version
+      : "unknown";
+  return Object.freeze({ version, realPath });
+};
+
+const OWN_EFFECT_PKG_META = (() => {
+  try {
+    return readEffectPkgMeta(import.meta.url);
+  } catch {
+    return null;
+  }
+})();
+
+const OWN_EFFECT_VERSION = OWN_EFFECT_PKG_META?.version ?? "unknown";
+const OWN_EFFECT_REALPATH = OWN_EFFECT_PKG_META?.realPath ?? "<unresolved>";
+const CONTEXT_REF_UPGRADE_GUIDANCE = `(installed effect@${OWN_EFFECT_VERSION}, tested effect@4.1.4; see docs/threat-model.md#upgrading-effect)`;
+
+const formatContextRefVerificationError = (detail) =>
+  `Post-hardening Context.Reference verification failed: ${detail} ${CONTEXT_REF_UPGRADE_GUIDANCE}`;
+
+const checkEffectPackageIntegrity = () => {
+  const failures = [];
+  if (OWN_EFFECT_PKG_META === null || !isSupportedEffectVersion(OWN_EFFECT_VERSION)) {
+    failures.push({
+      label: "effect.unsupportedVersion",
+      error: `Post-hardening Effect version check failed: installed effect@${OWN_EFFECT_VERSION} at ${OWN_EFFECT_REALPATH} is outside supported peer range ${SUPPORTED_EFFECT_RANGE} (tested against effect@4.1.4; see docs/threat-model.md#upgrading-effect)`,
+    });
+  }
+  if (OWN_EFFECT_PKG_META !== null) {
+    const probeRoots = [];
+    try {
+      probeRoots.push(path.join(process.cwd(), "__ironcage_peer_probe__.cjs"));
+    } catch {
+      // ignore cwd errors
+    }
+    const argv1 = typeof process.argv?.[1] === "string" ? process.argv[1] : null;
+    if (argv1 !== null && argv1.length > 0 && existsSync(argv1)) {
+      try {
+        const argv1Real = realpathSync(path.resolve(argv1));
+        if (!isPathInsideDir(argv1Real, IRONCAGE_PACKAGE_ROOT)) {
+          probeRoots.push(argv1Real);
+        }
+      } catch {
+        // ignore unresolvable argv[1]
+      }
+    }
+    for (const probeFrom of probeRoots) {
+      let otherMeta = null;
+      try {
+        otherMeta = readEffectPkgMeta(probeFrom);
+      } catch {
+        otherMeta = null;
+      }
+      if (otherMeta !== null && !sameRealPath(otherMeta.realPath, OWN_EFFECT_REALPATH)) {
+        failures.push({
+          label: "effect.duplicateInstance",
+          error: `Post-hardening duplicate Effect instance detected: ironcage resolved effect@${OWN_EFFECT_VERSION} at ${OWN_EFFECT_REALPATH}, consumer resolved effect@${otherMeta.version} at ${otherMeta.realPath}; dedupe with 'npm ls effect', 'npm dedupe', or package.json overrides`,
+        });
+        break;
+      }
+    }
+  }
+  return failures;
 };
 
 let registeredCliContainmentHook = null;
@@ -306,6 +433,17 @@ const collectIntrinsicValueTargets = (unlockedSet = new Set()) => {
 
 const LOCKED_GLOBAL_DENYLIST_SET = new Set(LOCKED_GLOBAL_DENYLIST);
 
+const ZOD_IMPORT_GLOBAL_VALUES = new Set(
+  [
+    globalThis.__zod_globalConfig,
+    globalThis.__zod_globalRegistry,
+    z.globalRegistry,
+  ].filter(
+    (value) =>
+      value !== null && value !== undefined && (typeof value === "object" || typeof value === "function"),
+  ),
+);
+
 const validateUnlockedGlobals = (unlockedGlobals) => {
   if (unlockedGlobals === undefined) {
     return [];
@@ -346,6 +484,18 @@ const validateUnlockedGlobals = (unlockedGlobals) => {
       currentValue = desc !== undefined && "value" in desc ? desc.value : globalThis[entry];
     } catch {
       currentValue = undefined;
+    }
+    const isEligibleOriginalHostGlobal =
+      UNLOCK_ELIGIBLE_HOST_GLOBALS.includes(entry) &&
+      Object.is(currentValue, INITIAL_ELIGIBLE_HOST_GLOBAL_VALUES.get(entry));
+    if (
+      !isEligibleOriginalHostGlobal &&
+      (INITIAL_GLOBAL_VALUE_SNAPSHOT.has(currentValue) ||
+        ZOD_IMPORT_GLOBAL_VALUES.has(currentValue))
+    ) {
+      throw new TypeError(
+        `ironcage/harden: global '${entry}' aliases an import-time global value and cannot be left unlocked`,
+      );
     }
     if (
       !UNLOCK_ELIGIBLE_HOST_GLOBALS.includes(entry) &&
@@ -2189,7 +2339,7 @@ const hardenContextReference = (label, ref, frozen, failed) => {
   if (!Context.isReference(ref)) {
     failed.push({
       label,
-      error: "Post-hardening Context.Reference verification failed: Target is not an Effect Context.Reference",
+      error: formatContextRefVerificationError("Target is not an Effect Context.Reference"),
     });
     return;
   }
@@ -2199,8 +2349,9 @@ const hardenContextReference = (label, ref, frozen, failed) => {
     if (snapshot === undefined) {
       failed.push({
         label,
-        error:
-          "Post-hardening Context.Reference verification failed: Context.Reference was not present in import-time baseline snapshot",
+        error: formatContextRefVerificationError(
+          "Context.Reference was not present in import-time baseline snapshot",
+        ),
       });
       return;
     }
@@ -2210,14 +2361,16 @@ const hardenContextReference = (label, ref, frozen, failed) => {
       if (desc === undefined) {
         failed.push({
           label: `${label}.${k}`,
-          error: `Post-hardening Context.Reference verification failed: Missing required Context.Reference property '${k}'`,
+          error: formatContextRefVerificationError(
+            `Missing required Context.Reference property '${k}'`,
+          ),
         });
         return null;
       }
       if (!("value" in desc) || !validate(desc.value)) {
         failed.push({
           label: `${label}.${k}`,
-          error: `Post-hardening Context.Reference verification failed: ${invalidMessage}`,
+          error: formatContextRefVerificationError(invalidMessage),
         });
         return null;
       }
@@ -2232,7 +2385,9 @@ const hardenContextReference = (label, ref, frozen, failed) => {
     if (keyDesc !== null && (snapshot.key === null || keyDesc.value !== snapshot.key)) {
       failed.push({
         label: `${label}.key`,
-        error: `Post-hardening Context.Reference verification failed: Context.Reference property 'key' ('${keyDesc.value}') does not match import-time baseline snapshot ('${String(snapshot.key)}')`,
+        error: formatContextRefVerificationError(
+          `Context.Reference property 'key' ('${keyDesc.value}') does not match import-time baseline snapshot ('${String(snapshot.key)}')`,
+        ),
       });
     }
 
@@ -2274,8 +2429,9 @@ const hardenContextReference = (label, ref, frozen, failed) => {
     ) {
       failed.push({
         label: `${label}.defaultValue`,
-        error:
-          "Post-hardening Context.Reference verification failed: Context.Reference property 'defaultValue' was swapped without authenticated CLI hook registration",
+        error: formatContextRefVerificationError(
+          "Context.Reference property 'defaultValue' was swapped without authenticated CLI hook registration",
+        ),
       });
       return;
     }
@@ -2287,14 +2443,18 @@ const hardenContextReference = (label, ref, frozen, failed) => {
     if (cacheDesc === undefined) {
       failed.push({
         label: `${label}.${cacheKey}`,
-        error: `Post-hardening Context.Reference verification failed: Missing required Context.Reference property '${cacheKey}'`,
+        error: formatContextRefVerificationError(
+          `Missing required Context.Reference property '${cacheKey}'`,
+        ),
       });
       return;
     }
     if (!("value" in cacheDesc) && !hasRegisteredCliHook) {
       failed.push({
         label: `${label}.${cacheKey}`,
-        error: `Post-hardening Context.Reference verification failed: Unauthenticated or writable accessor descriptor on Context.Reference property '${cacheKey}'`,
+        error: formatContextRefVerificationError(
+          `Unauthenticated or writable accessor descriptor on Context.Reference property '${cacheKey}'`,
+        ),
       });
       return;
     }
@@ -2319,8 +2479,9 @@ const hardenContextReference = (label, ref, frozen, failed) => {
         if (defaultVal !== METRIC_REGISTRY_DEFAULT_MAP) {
           failed.push({
             label: `${label}.${cacheKey}`,
-            error:
-              "Post-hardening Context.Reference verification failed: Metric.MetricRegistry default Map does not match import-time baseline",
+            error: formatContextRefVerificationError(
+              "Metric.MetricRegistry default Map does not match import-time baseline",
+            ),
           });
           return;
         }
@@ -2360,7 +2521,9 @@ const hardenContextReference = (label, ref, frozen, failed) => {
       } else if (hasRawCollectionInternalSlot(defaultVal)) {
         failed.push({
           label: `${label}.${cacheKey}`,
-          error: `Post-hardening Context.Reference verification failed: Mutable raw collection default value on Context.Reference (${label})`,
+          error: formatContextRefVerificationError(
+            `Mutable raw collection default value on Context.Reference (${label})`,
+          ),
         });
         return;
       } else {
@@ -3385,7 +3548,9 @@ export const hardenEffectPrimitives = () => {
   for (const dup of findDuplicateContextKeys()) {
     failed.push({
       label: `Context.key[${dup.key}]`,
-      error: `Post-hardening Context.Reference verification failed: Duplicate Context key '${dup.key}' shared across ${dup.labels.join(", ")}`,
+      error: formatContextRefVerificationError(
+        `Duplicate Context key '${dup.key}' shared across ${dup.labels.join(", ")}`,
+      ),
     });
   }
   for (const { label, target, kind } of targets) {
@@ -4099,7 +4264,9 @@ export const findUnhardenedReachableEffectPrototypes = () => {
   for (const dup of findDuplicateContextKeys()) {
     failures.push({
       label: `Context.key[${dup.key}]`,
-      error: `Post-hardening Context.Reference verification failed: Duplicate Context key '${dup.key}' shared across ${dup.labels.join(", ")}`,
+      error: formatContextRefVerificationError(
+        `Duplicate Context key '${dup.key}' shared across ${dup.labels.join(", ")}`,
+      ),
     });
   }
 
@@ -4107,7 +4274,7 @@ export const findUnhardenedReachableEffectPrototypes = () => {
     if (!isContextReferenceHardened(ref)) {
       failures.push({
         label: refLabel,
-        error: `Post-hardening Effect discovery completeness check found unhardened Context.Reference (${refLabel})`,
+        error: `Post-hardening Effect discovery completeness check found unhardened Context.Reference (${refLabel}) ${CONTEXT_REF_UPGRADE_GUIDANCE}`,
       });
     }
     const cacheDesc = Object.getOwnPropertyDescriptor(ref, "~effect/Context/defaultValue");
@@ -4268,8 +4435,14 @@ export const hardenRuntime = (options = {}) => {
   });
   const effectReport = hardenEffectPrimitives();
   const zodReport = hardenZodGlobals({ unlockedGlobals });
+  const pkgIntegrityFailures = checkEffectPackageIntegrity();
   const frozen = [...intrinsicReport.frozen, ...effectReport.frozen, ...zodReport.frozen];
-  const failed = [...intrinsicReport.failed, ...effectReport.failed, ...zodReport.failed];
+  const failed = [
+    ...pkgIntegrityFailures,
+    ...intrinsicReport.failed,
+    ...effectReport.failed,
+    ...zodReport.failed,
+  ];
   const hasReportedFailure = (label) =>
     failed.some((entry) => entry.label === label || entry.label.startsWith(`${label}.`));
   const effectStatus = inspectEffectFreezeStatus(options?.extraEffectTargets);

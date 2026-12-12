@@ -61,6 +61,7 @@ import {
   probeClassifiedEmailIndependentOfZodRegexes,
   probeCliHookOrderingEnforced,
   probeConsumerGlobalStaysMutableAfterHardenRuntime,
+  probeContextRefActionableUpgradeError,
   probeContextRefStrictDescriptorsAndCliAuth,
   probeContextReferenceDefaultsHardened,
   probeContextReferenceImportSnapshotTamper,
@@ -75,6 +76,7 @@ import {
   probeEffectDiscoverySideEffectFreeAndMemoized,
   probeEffectModuleFunctionSingletonsHardened,
   probeEffectModuleWalkAndGeneratorClassHardening,
+  probeEffectPeerVersionAndDuplicateInstance,
   probeEffectSingletonValuesHardened,
   probeErrorStackTraceLimitHardening,
   probeGetterSafeImportNoDeprecations,
@@ -4411,13 +4413,20 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     }
   }, 60_000);
 
-  it("rejects runtime-installed native/WebIDL global aliases and non-writable/non-configurable globals in unlockedGlobals (R15-3, I-2)", () => {
+  it("rejects runtime-installed native/WebIDL and import-time identity global aliases and non-writable/non-configurable globals in unlockedGlobals while accepting controls (R15-3, I-2, R16-6)", () => {
     const res = probeRuntimeUnlockedGlobalsAliasesAndReadonlyGlobals();
     const RejectSchema = z.object({
       threw: z.boolean(),
       errorName: z.string().nullable(),
       message: z.string().nullable(),
       objectProtoExtensible: z.boolean(),
+    });
+    const AllowedSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+      failedCount: z.number(),
+      unlockedGlobals: z.array(z.string()),
     });
 
     for (const [aliasName, sub] of [
@@ -4432,6 +4441,47 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       expect(parsed.objectProtoExtensible, `${aliasName} fail-fast`).toBe(true);
     }
 
+    for (const aliasName of [
+      "MyBuf",
+      "myStructuredClone",
+      "myQueueMicrotask",
+      "myAtob",
+      "myBtoa",
+      "mySetImmediate",
+      "myGlobalThis",
+      "myGlobal",
+      "myFetch",
+      "myZodConfig",
+      "myZodRegistry",
+    ]) {
+      const sub = res.identityAliases[aliasName];
+      expect(sub?.status, `${aliasName} stderr: ${sub?.stderr ?? ""}`).toBe(0);
+      const parsed = RejectSchema.parse(JSON.parse((sub?.stdout ?? "").trim()));
+      expect(parsed.threw, `${aliasName} rejected by identity snapshot`).toBe(true);
+      expect(parsed.errorName, `${aliasName} errorName`).toBe("TypeError");
+      expect(parsed.message, `${aliasName} message`).toContain(
+        `global '${aliasName}' aliases an import-time global value`,
+      );
+      expect(parsed.objectProtoExtensible, `${aliasName} fail-fast`).toBe(true);
+    }
+
+    for (const controlName of [
+      "MyPlainObj",
+      "myConsumerFn",
+      "fetch",
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+    ]) {
+      const sub = res.allowedControls[controlName];
+      expect(sub?.status, `${controlName} stderr: ${sub?.stderr ?? ""}`).toBe(0);
+      const parsed = AllowedSchema.parse(JSON.parse((sub?.stdout ?? "").trim()));
+      expect(parsed.threw, `${controlName} allowed`).toBe(false);
+      expect(parsed.failedCount, `${controlName} failedCount`).toBe(0);
+      expect(parsed.unlockedGlobals, `${controlName} unlockedGlobals`).toEqual([controlName]);
+    }
+
     for (const globalName of ["undefined", "NaN", "Infinity"]) {
       const sub = res.readonlyGlobals[globalName];
       expect(sub?.status, `${globalName} stderr: ${sub?.stderr ?? ""}`).toBe(0);
@@ -4443,7 +4493,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       );
       expect(parsed.objectProtoExtensible, `${globalName} fail-fast`).toBe(true);
     }
-  }, 60_000);
+  }, 120_000);
 
   it("fails loud when CLI containment hook is called after hardenRuntime() and rejects/returns Exit.Failure asynchronously on contained runners including cacheKey paths (R15-6, I-2)", () => {
     const res = probeCliHookOrderingEnforced();
@@ -4750,5 +4800,84 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(postHardenReg.threw).toBe(true);
     expect(postHardenReg.errorName).toBe("Error");
     expect(postHardenReg.message).toContain("cannot be called after hardening has started");
+  }, 60_000);
+
+  it("declares effect as peerDependencies >=4.1.4 <4.2.0 and fails closed on unsupportedVersion and duplicateInstance while allowing single-copy and unrelated dirs (R16-4)", () => {
+    const pkg = z
+      .object({
+        dependencies: z.record(z.string(), z.string()),
+        peerDependencies: z.record(z.string(), z.string()),
+        devDependencies: z.record(z.string(), z.string()),
+      })
+      .parse(JSON.parse(readRepoText("package.json")));
+    expect(pkg.dependencies["effect"]).toBeUndefined();
+    expect(pkg.peerDependencies["effect"]).toBe(">=4.1.4 <4.2.0");
+    expect(pkg.devDependencies["effect"]).toBe("4.1.4");
+
+    const res = probeEffectPeerVersionAndDuplicateInstance();
+    const CheckSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+      failed: z.array(z.object({ label: z.string(), error: z.string() })),
+    });
+
+    expect(res.unsupportedVersion.status, res.unsupportedVersion.stderr).toBe(0);
+    const unsupported = CheckSchema.parse(JSON.parse(res.unsupportedVersion.stdout.trim()));
+    expect(unsupported.threw, "unsupported effect@4.2.0 throws").toBe(true);
+    expect(unsupported.errorName).toBe("Error");
+    expect(unsupported.message).toContain("ironcage/harden check failed (effect.unsupportedVersion)");
+    expect(unsupported.message).toContain("installed effect@4.2.0");
+    expect(unsupported.message).toContain("outside supported peer range >=4.1.4 <4.2.0");
+    expect(unsupported.message).toContain("docs/threat-model.md#upgrading-effect");
+
+    expect(res.duplicateInstance.status, res.duplicateInstance.stderr).toBe(0);
+    const duplicate = CheckSchema.parse(JSON.parse(res.duplicateInstance.stdout.trim()));
+    expect(duplicate.threw, "duplicate effect instance throws").toBe(true);
+    expect(duplicate.errorName).toBe("Error");
+    expect(duplicate.message).toContain("ironcage/harden check failed (effect.duplicateInstance)");
+    expect(duplicate.message).toContain("Post-hardening duplicate Effect instance detected");
+    expect(duplicate.message).toContain("npm ls effect");
+
+    expect(res.unrelatedDir.status, res.unrelatedDir.stderr).toBe(0);
+    const unrelated = CheckSchema.parse(JSON.parse(res.unrelatedDir.stdout.trim()));
+    expect(unrelated.threw).toBe(false);
+    expect(unrelated.failed).toEqual([]);
+
+    expect(res.repoSingleCopy.status, res.repoSingleCopy.stderr).toBe(0);
+    const repoSingle = CheckSchema.parse(JSON.parse(res.repoSingleCopy.stdout.trim()));
+    expect(repoSingle.threw).toBe(false);
+    expect(repoSingle.failed).toEqual([]);
+
+    expect(res.doctorUnrelated.status).toBe(2);
+    expect(res.doctorUnrelated.stderr).not.toContain("runtime hardening check failed");
+    expect(res.doctorUnrelated.stderr).not.toContain("effect.duplicateInstance");
+    expect(res.doctorUnrelated.stderr).not.toContain("effect.unsupportedVersion");
+  }, 60_000);
+
+  it("includes installed/tested effect version and upgrade guidance in Context.Reference verification errors for hardenRuntime and bootstrap-harden CLI (R16-5a)", () => {
+    const res = probeContextRefActionableUpgradeError();
+    expect(res.hardenRuntime.status, res.hardenRuntime.stderr).toBe(0);
+    const parsed = z
+      .object({
+        threw: z.boolean(),
+        errorName: z.string().nullable(),
+        message: z.string().nullable(),
+      })
+      .parse(JSON.parse(res.hardenRuntime.stdout.trim()));
+    expect(parsed.threw).toBe(true);
+    expect(parsed.errorName).toBe("Error");
+    expect(parsed.message).toContain(
+      "ironcage/harden check failed (Effect.spanAnnotations.~effect/Context/defaultValue): Post-hardening Context.Reference verification failed:",
+    );
+    expect(parsed.message).toContain("installed effect@4.1.4");
+    expect(parsed.message).toContain("tested effect@4.1.4");
+    expect(parsed.message).toContain("docs/threat-model.md#upgrading-effect");
+
+    expect(res.bootstrapHarden.status).toBe(1);
+    expect(res.bootstrapHarden.stderr).toContain("ironcage: runtime hardening check failed (");
+    expect(res.bootstrapHarden.stderr).toContain("installed effect@4.1.4");
+    expect(res.bootstrapHarden.stderr).toContain("tested effect@4.1.4");
+    expect(res.bootstrapHarden.stderr).toContain("docs/threat-model.md#upgrading-effect");
   }, 60_000);
 });

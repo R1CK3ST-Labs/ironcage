@@ -51,15 +51,19 @@ export interface HardenOptions {
    * Optional list of non-denylisted own `globalThis` binding names to leave unlocked and unfrozen
    * (both the `globalThis` descriptor and the global's value and prototype remain unfrozen).
    * Only the 5 host globals in {@link UNLOCK_ELIGIBLE_HOST_GLOBALS} (`"fetch"`, `"setTimeout"`,
-   * `"clearTimeout"`, `"setInterval"`, `"clearInterval"`) and consumer-defined non-native,
-   * non-WebIDL own globals are eligible.
+   * `"clearTimeout"`, `"setInterval"`, `"clearInterval"`) retaining their original import-time
+   * identity and consumer-defined non-native, non-WebIDL own globals are eligible.
    * Validated fail-fast before freezing: non-array values, invalid/untrimmed names, names not
    * present as own properties on `globalThis`, any entry on the derived
    * {@link LOCKED_GLOBAL_DENYLIST} (union of `EXPLICIT_INTRINSIC_NAMES`,
    * `KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS`, `LOCKED_GLOBAL_CROWN_JEWELS`, non-eligible
    * `LOCKED_HOST_GLOBAL_NAMES`, and provenance-discovered native functions, native platform
-   * objects, and WebIDL constructors), or any non-eligible own `globalThis` binding resolving at
-   * call time to a native function, native platform object, or WebIDL constructor throw
+   * objects, and WebIDL constructors), any entry whose current value is `Object.is`-identical to
+   * any import-time own `globalThis` object/function value (including `Buffer`, `structuredClone`,
+   * `queueMicrotask`, `atob`, `btoa`, `setImmediate`, `globalThis`, `global`, `fetch`,
+   * `__zod_globalConfig`, and `__zod_globalRegistry`, except the 5 eligible host globals under
+   * their own names with original identity), or any non-eligible own `globalThis` binding resolving
+   * at call time to a native function, native platform object, or WebIDL constructor throw
    * `TypeError`.
    */
   readonly unlockedGlobals?: readonly string[];

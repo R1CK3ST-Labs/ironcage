@@ -4861,9 +4861,56 @@ export const probeRuntimeUnlockedGlobalsAliasesAndReadonlyGlobals = () => {
       "console.log(JSON.stringify({ threw, errorName, message, objectProtoExtensible: Object.isExtensible(Object.prototype) }));",
     ].join("\n");
 
+  const makeAllowedControlScript = (setupLine, entryName) =>
+    [
+      `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+      setupLine,
+      "let threw = false;",
+      "let errorName = null;",
+      "let message = null;",
+      "let failedCount = -1;",
+      "let unlockedGlobals = [];",
+      "try {",
+      `  const report = hardenRuntime({ unlockedGlobals: [${JSON.stringify(entryName)}] });`,
+      "  failedCount = report.failed.length;",
+      "  unlockedGlobals = report.unlockedGlobals;",
+      "} catch (e) {",
+      "  threw = true;",
+      '  errorName = e instanceof Error ? e.name : typeof e;',
+      '  message = e instanceof Error ? e.message : String(e);',
+      "}",
+      "console.log(JSON.stringify({ threw, errorName, message, failedCount, unlockedGlobals }));",
+    ].join("\n");
+
   return {
     myHeaders: runSub(makeAliasScript("MyHeaders", "Headers")),
     myPerf: runSub(makeAliasScript("myPerf", "performance")),
+    identityAliases: {
+      MyBuf: runSub(makeAliasScript("MyBuf", "Buffer")),
+      myStructuredClone: runSub(makeAliasScript("myStructuredClone", "structuredClone")),
+      myQueueMicrotask: runSub(makeAliasScript("myQueueMicrotask", "queueMicrotask")),
+      myAtob: runSub(makeAliasScript("myAtob", "atob")),
+      myBtoa: runSub(makeAliasScript("myBtoa", "btoa")),
+      mySetImmediate: runSub(makeAliasScript("mySetImmediate", "setImmediate")),
+      myGlobalThis: runSub(makeAliasScript("myGlobalThis", "globalThis")),
+      myGlobal: runSub(makeAliasScript("myGlobal", "global")),
+      myFetch: runSub(makeAliasScript("myFetch", "fetch")),
+      myZodConfig: runSub(makeAliasScript("myZodConfig", "globalThis.__zod_globalConfig")),
+      myZodRegistry: runSub(makeAliasScript("myZodRegistry", "globalThis.__zod_globalRegistry")),
+    },
+    allowedControls: {
+      MyPlainObj: runSub(
+        makeAllowedControlScript("globalThis.MyPlainObj = { ok: true };", "MyPlainObj"),
+      ),
+      myConsumerFn: runSub(
+        makeAllowedControlScript("globalThis.myConsumerFn = () => 42;", "myConsumerFn"),
+      ),
+      fetch: runSub(makeAllowedControlScript("", "fetch")),
+      setTimeout: runSub(makeAllowedControlScript("", "setTimeout")),
+      clearTimeout: runSub(makeAllowedControlScript("", "clearTimeout")),
+      setInterval: runSub(makeAllowedControlScript("", "setInterval")),
+      clearInterval: runSub(makeAllowedControlScript("", "clearInterval")),
+    },
     readonlyGlobals: {
       undefined: runSub(makeReadonlyScript("undefined")),
       NaN: runSub(makeReadonlyScript("NaN")),
@@ -5461,5 +5508,208 @@ export const probeLeafModuleIsolationAndOneShotHookRegistration = () => {
     fencePolicyLoader: runSub(loaderHookScript, []),
     secondRegister: runSub(secondRegisterScript),
     postHardenRegister: runSub(postHardenRegisterScript),
+  };
+};
+
+export const probeEffectPeerVersionAndDuplicateInstance = () =>
+  withTempDir((dir) => {
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    const linkedPaths = [];
+    const hardenUrl = pathToFileURL(
+      path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+    ).href;
+
+    // 1. Unsupported Effect version fixture (4.2.0)
+    const unsupportedDir = path.join(dir, "unsupported-420");
+    const unsupportedScriptsDir = path.join(unsupportedDir, "scripts");
+    const unsupportedEffectDir = path.join(unsupportedDir, "node_modules", "effect");
+    const unsupportedZodDst = path.join(unsupportedDir, "node_modules", "zod");
+    mkdirSync(unsupportedScriptsDir, { recursive: true });
+    mkdirSync(unsupportedEffectDir, { recursive: true });
+    writeFileSync(
+      path.join(unsupportedDir, "package.json"),
+      JSON.stringify({ name: "ironcage-r16-4-fixture", private: true, type: "module" }),
+      "utf8",
+    );
+    for (const scriptName of [
+      "harden-intrinsics.mjs",
+      "fence-constants.mjs",
+      "effect-containment.mjs",
+      "bootstrap-codegen.mjs",
+    ]) {
+      writeFileSync(
+        path.join(unsupportedScriptsDir, scriptName),
+        readFileSync(path.join(repoRoot, "scripts", scriptName), "utf8"),
+        "utf8",
+      );
+    }
+    const realEffectDir = path.join(repoRoot, "node_modules", "effect");
+    const realEffectPkg = JSON.parse(
+      readFileSync(path.join(realEffectDir, "package.json"), "utf8"),
+    );
+    writeFileSync(
+      path.join(unsupportedEffectDir, "package.json"),
+      JSON.stringify({ ...realEffectPkg, version: "4.2.0" }, null, 2),
+      "utf8",
+    );
+    for (const entry of readdirSync(realEffectDir, { withFileTypes: true })) {
+      if (entry.name === "package.json") {
+        continue;
+      }
+      const srcEntry = path.join(realEffectDir, entry.name);
+      const dstEntry = path.join(unsupportedEffectDir, entry.name);
+      if (entry.isDirectory()) {
+        symlinkSync(srcEntry, dstEntry, linkType);
+        linkedPaths.push(dstEntry);
+      } else {
+        writeFileSync(dstEntry, readFileSync(srcEntry));
+      }
+    }
+    symlinkSync(path.join(repoRoot, "node_modules", "zod"), unsupportedZodDst, linkType);
+    linkedPaths.push(unsupportedZodDst);
+
+    // 2. Duplicate Effect instance consumer dir (distinct realpath node_modules/effect/package.json)
+    const dupConsumerDir = path.join(dir, "dup-consumer");
+    const dupEffectDir = path.join(dupConsumerDir, "node_modules", "effect");
+    mkdirSync(dupEffectDir, { recursive: true });
+    writeFileSync(
+      path.join(dupConsumerDir, "package.json"),
+      JSON.stringify({ name: "dup-consumer", private: true, type: "module" }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(dupEffectDir, "package.json"),
+      JSON.stringify({ name: "effect", version: "4.1.4" }),
+      "utf8",
+    );
+
+    // 3. Unrelated empty dir (no node_modules/effect)
+    const emptyDir = path.join(dir, "empty-unrelated");
+    mkdirSync(emptyDir, { recursive: true });
+
+    const runSub = (code, cwd) => {
+      const res = spawnSync(
+        process.execPath,
+        [CODEGEN_FLAG, "--input-type=module", "-e", code],
+        {
+          cwd,
+          env: cleanEnv({}),
+          encoding: "utf8",
+          shell: false,
+        },
+      );
+      return {
+        status: res.status ?? 1,
+        stdout: res.stdout ?? "",
+        stderr: res.stderr ?? "",
+      };
+    };
+
+    const makeCheckScript = (targetHardenUrl) =>
+      [
+        `import { hardenRuntime } from ${JSON.stringify(targetHardenUrl)};`,
+        "let threw = false;",
+        "let errorName = null;",
+        "let message = null;",
+        "let failed = [];",
+        "try {",
+        "  const report = hardenRuntime();",
+        "  failed = report.failed;",
+        "} catch (e) {",
+        "  threw = true;",
+        '  errorName = e instanceof Error ? e.name : typeof e;',
+        '  message = e instanceof Error ? e.message : String(e);',
+        "}",
+        "console.log(JSON.stringify({ threw, errorName, message, failed }));",
+      ].join("\n");
+
+    try {
+      const fixtureHardenUrl = pathToFileURL(
+        path.join(unsupportedScriptsDir, "harden-intrinsics.mjs"),
+      ).href;
+      const unsupportedVersion = runSub(makeCheckScript(fixtureHardenUrl), unsupportedDir);
+      const duplicateInstance = runSub(makeCheckScript(hardenUrl), dupConsumerDir);
+      const unrelatedDir = runSub(makeCheckScript(hardenUrl), emptyDir);
+      const repoSingleCopy = runSub(makeCheckScript(hardenUrl), repoRoot);
+      const doctorUnrelated = runIroncage(["doctor"], { cwd: emptyDir });
+      return {
+        unsupportedVersion,
+        duplicateInstance,
+        unrelatedDir,
+        repoSingleCopy,
+        doctorUnrelated,
+      };
+    } finally {
+      for (const linked of linkedPaths) {
+        try {
+          unlinkSync(linked);
+        } catch {
+          // already removed
+        }
+      }
+    }
+  });
+
+export const probeContextRefActionableUpgradeError = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const bootstrapUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "bootstrap-harden.mjs"),
+  ).href;
+  const runSub = (code) => {
+    const res = spawnSync(
+      process.execPath,
+      [CODEGEN_FLAG, "--input-type=module", "-e", code],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  };
+
+  const hardenRuntimeScript = [
+    'import { Effect } from "effect";',
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    'Object.defineProperty(Effect.spanAnnotations, "~effect/Context/defaultValue", {',
+    "  get() { return {}; },",
+    "  set: undefined,",
+    "  enumerable: true,",
+    "  configurable: false,",
+    "});",
+    "let threw = false;",
+    "let errorName = null;",
+    "let message = null;",
+    "try {",
+    "  hardenRuntime();",
+    "} catch (e) {",
+    "  threw = true;",
+    '  errorName = e instanceof Error ? e.name : typeof e;',
+    '  message = e instanceof Error ? e.message : String(e);',
+    "}",
+    "console.log(JSON.stringify({ threw, errorName, message }));",
+  ].join("\n");
+
+  const bootstrapScript = [
+    'import { Effect } from "effect";',
+    'Object.defineProperty(Effect.spanAnnotations, "~effect/Context/defaultValue", {',
+    "  get() { return {}; },",
+    "  set: undefined,",
+    "  enumerable: true,",
+    "  configurable: false,",
+    "});",
+    `await import(${JSON.stringify(bootstrapUrl)});`,
+  ].join("\n");
+
+  return {
+    hardenRuntime: runSub(hardenRuntimeScript),
+    bootstrapHarden: runSub(bootstrapScript),
   };
 };
