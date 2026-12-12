@@ -2,7 +2,7 @@
   "algorithm": "sha256",
   "files": {
     ".github/CODEOWNERS": "4d4777569c0cd7403275edb623e36739c6d3e44ca67ebffc8c01189f7d5a9b33",
-    ".github/workflows/ci.yml": "14ae86530f48c9dcc25e2def641074b14aff326c19e9e93d690559f005e1b8a1",
+    ".github/workflows/ci.yml": "d4210141c43912e4b0d00b47065454c8207a5a9aaf68c23aebd35abb0739d37f",
     ".github/workflows/review.yml": "4d09f54801252307ca49f0df2cd8a27e65232fca8675506dc774215a88203379",
     ".gitleaks.toml": "6bae9fa80bfcdb396222793c7b5de9966df1230d330fde9d69883fea90d8a0c7",
     ".npmrc": "8cfae409332055fb4f28951c7edcc28541fcd70dc6c393ce45f7d129f5481eeb",

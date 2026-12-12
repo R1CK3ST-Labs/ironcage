@@ -162,7 +162,7 @@ jobs:
 
           execFileSync(
             "npm",
-            ["install", "--no-save", "--no-package-lock", `effect@${resolved}`],
+            ["install", "--no-save", `effect@${resolved}`],
             { stdio: "inherit" },
           );
           const ls = spawnSync("npm", ["ls", "effect"], { stdio: "inherit" });
