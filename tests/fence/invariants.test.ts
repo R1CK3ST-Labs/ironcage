@@ -68,6 +68,7 @@ import {
   probeContextReferenceDefaultsHardened,
   probeContextReferenceImportSnapshotTamper,
   probeContextReferencesHardenedAndCliHook,
+  probeDeepSingletonGraphHardened,
   probeDenylistHeadersRejected,
   probeDerivedDenylistAndUnknownUnlockedGlobals,
   probeDiscoveryFailClosedWiring,
@@ -5133,4 +5134,116 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(extRed.message).not.toContain("npm ls effect");
     expect(extRed.message).not.toContain("npm dedupe");
   }, 90_000);
+
+  it("deep-freezes >depth-12 Schema AST arrays/nodes without depth caps on library and bootstrap paths and fails closed on depth-14 discovery (R17-3)", () => {
+    const res = probeDeepSingletonGraphHardened();
+    const AttemptMsgSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+    const BehaviouralSchema = z.object({
+      failedCount: z.number(),
+      splicePropSigs: AttemptMsgSchema,
+      malformedDecode: AttemptMsgSchema,
+      propSigsFrozen: z.boolean(),
+      propSigsLength: z.number(),
+      mutatePropSig0Name: AttemptMsgSchema,
+      definePropSig0Name: AttemptMsgSchema,
+      propSig0Frozen: z.boolean(),
+      propSig0Name: z.string(),
+      spliceIndexSigs: AttemptMsgSchema,
+      pushIndexSigs: AttemptMsgSchema,
+      indexSigsFrozen: z.boolean(),
+      indexSigsLength: z.number(),
+      legitimateOk: z.boolean(),
+      targetCounts: z
+        .object({
+          total: z.number(),
+          tamedProto: z.number(),
+          value: z.number(),
+          contextRef: z.number(),
+        })
+        .nullable(),
+    });
+
+    // (a) Behavioural assertions FIRST for both library and bootstrap-harden CLI paths
+    for (const [mode, childRes] of [
+      ["library", res.library],
+      ["bootstrap", res.bootstrap],
+    ] as const) {
+      expect(childRes.status, `${mode}: ${childRes.stderr}`).toBe(0);
+      const parsed = BehaviouralSchema.parse(JSON.parse(childRes.stdout.trim()));
+
+      expect(
+        parsed.malformedDecode.threw,
+        `${mode}: malformed StandardSchemaV1FailureResult decode must be rejected after splice attempt`,
+      ).toBe(true);
+      expect(
+        parsed.splicePropSigs.threw,
+        `${mode}: splice on >depth-12 propertySignatures array must throw`,
+      ).toBe(true);
+      expect(parsed.splicePropSigs.errorName, `${mode}: splicePropSigs errorName`).toBe(
+        "TypeError",
+      );
+      expect(parsed.propSigsFrozen, `${mode}: propertySignatures frozen`).toBe(true);
+      expect(parsed.propSigsLength, `${mode}: propertySignatures length intact`).toBe(1);
+
+      // Additional >depth-12 node #1: propertySignatures[0]
+      expect(
+        parsed.mutatePropSig0Name.threw,
+        `${mode}: mutating propertySignatures[0].name must throw`,
+      ).toBe(true);
+      expect(parsed.mutatePropSig0Name.errorName).toBe("TypeError");
+      expect(
+        parsed.definePropSig0Name.threw,
+        `${mode}: defineProperty on propertySignatures[0].name must throw`,
+      ).toBe(true);
+      expect(parsed.definePropSig0Name.errorName).toBe("TypeError");
+      expect(parsed.propSig0Frozen, `${mode}: propertySignatures[0] frozen`).toBe(true);
+      expect(parsed.propSig0Name, `${mode}: propertySignatures[0].name intact`).toBe("key");
+
+      // Additional >depth-12 node #2: indexSignatures
+      expect(
+        parsed.spliceIndexSigs.threw,
+        `${mode}: splice on >depth-12 indexSignatures array must throw`,
+      ).toBe(true);
+      expect(parsed.spliceIndexSigs.errorName).toBe("TypeError");
+      expect(
+        parsed.pushIndexSigs.threw,
+        `${mode}: push on >depth-12 indexSignatures array must throw`,
+      ).toBe(true);
+      expect(parsed.pushIndexSigs.errorName).toBe("TypeError");
+      expect(parsed.indexSigsFrozen, `${mode}: indexSignatures frozen`).toBe(true);
+      expect(parsed.indexSigsLength, `${mode}: indexSignatures length intact`).toBe(0);
+
+      // (b) Legitimate Schema usage after hardening
+      expect(parsed.failedCount, `${mode}: failedCount`).toBe(0);
+      expect(parsed.legitimateOk, `${mode}: legitimate Schema APIs work after hardening`).toBe(true);
+      if (mode === "library") {
+        expect(parsed.targetCounts).not.toBeNull();
+        expect(parsed.targetCounts?.total).toBeGreaterThanOrEqual(8500);
+      }
+    }
+
+    // (c) Discovery fails closed on a depth-14 extensible array with [singleton.valueGraphExtensible]
+    expect(res.discoveryDepth14.status, res.discoveryDepth14.stderr).toBe(0);
+    const disc = z
+      .object({
+        failed: z.array(z.object({ label: z.string(), error: z.string() })),
+        leafStillExtensible: z.boolean(),
+      })
+      .parse(JSON.parse(res.discoveryDepth14.stdout.trim()));
+    expect(disc.leafStillExtensible).toBe(true);
+    const depth14Failure = disc.failed.find(
+      (f) =>
+        f.label.includes("__r17_3_depth14Chain") &&
+        f.error.includes("[singleton.valueGraphExtensible]"),
+    );
+    expect(
+      depth14Failure,
+      `expected depth-14 discovery failure citing __r17_3_depth14Chain and [singleton.valueGraphExtensible], got: ${JSON.stringify(disc.failed)}`,
+    ).toBeDefined();
+    expect(depth14Failure?.label.endsWith(`.__r17_3_depth14Chain${".next".repeat(13)}`)).toBe(true);
+  }, 60_000);
 });

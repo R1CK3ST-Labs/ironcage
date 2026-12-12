@@ -6275,3 +6275,142 @@ export const probeEffectDuplicateLoadedCopies = () =>
       }
     }
   });
+
+export const probeDeepSingletonGraphHardened = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+  const bootstrapUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "bootstrap-harden.mjs"),
+  ).href;
+
+  const runSub = (script) => {
+    const res = spawnSync(
+      process.execPath,
+      [CODEGEN_FLAG, "--input-type=module", "-e", script],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  };
+
+  const makeBehaviouralScript = (mode) =>
+    [
+      'import { Effect, Schema } from "effect";',
+      ...(mode === "bootstrap"
+        ? [`import { bootstrapHardeningReport } from ${JSON.stringify(bootstrapUrl)};`]
+        : [
+            `import { collectEffectHardeningTargets, hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+          ]),
+      "const attempt = (fn) => {",
+      "  try { fn(); return { threw: false, errorName: null, message: null }; }",
+      '  catch (e) { return { threw: true, errorName: e instanceof Error ? e.name : typeof e, message: e instanceof Error ? e.message : String(e) }; }',
+      "};",
+      ...(mode === "bootstrap"
+        ? ["const report = bootstrapHardeningReport;"]
+        : ["const report = hardenRuntime();"]),
+      "// Capture deep >depth-12 Schema AST nodes BEFORE any decode of StandardSchemaV1FailureResult",
+      "const failSchema = Schema.StandardSchemaV1FailureResult;",
+      "const pathItemUnion = failSchema.fields.issues.value.fields.path.schema.members[0].value;",
+      "const pathKeyStructAst = pathItemUnion.members[1].ast;",
+      "const propSignatures = pathKeyStructAst.propertySignatures;",
+      "const propSig0 = propSignatures[0];",
+      "const indexSignatures = pathKeyStructAst.indexSignatures;",
+      "",
+      "// Attempt splice/mutation attacks BEFORE decoding StandardSchemaV1FailureResult",
+      "const splicePropSigs = attempt(() => { Array.prototype.splice.call(propSignatures, 0, 1); });",
+      "const malformedDecode = attempt(() => Schema.decodeUnknownSync(failSchema)({ issues: [{ message: 'm', path: [{ notKey: 1 }] }] }));",
+      "const mutatePropSig0Name = attempt(() => { propSig0.name = 'notKey'; });",
+      "const definePropSig0Name = attempt(() => { Object.defineProperty(propSig0, 'name', { value: 'notKey' }); });",
+      "const spliceIndexSigs = attempt(() => { Array.prototype.splice.call(indexSignatures, 0, 0, {}); });",
+      "const pushIndexSigs = attempt(() => { Array.prototype.push.call(indexSignatures, {}); });",
+      "",
+      "// Legitimate Schema operations after hardening",
+      "const Item = Schema.Struct({",
+      "  id: Schema.String,",
+      '  kind: Schema.Union([Schema.Literal("a"), Schema.Literal("b")]),',
+      "  tags: Schema.Array(Schema.String),",
+      "});",
+      'const decodedItem = Schema.decodeUnknownSync(Item)({ id: "1", kind: "a", tags: ["x"] });',
+      "const encodedItem = Schema.encodeSync(Item)(decodedItem);",
+      'const NonEmptyBranded = Schema.String.check(Schema.isMinLength(1)).pipe(Schema.brand("NonEmpty"));',
+      'const brandedVal = Schema.decodeUnknownSync(NonEmptyBranded)("hello");',
+      'const brandRejectEmpty = attempt(() => Schema.decodeUnknownSync(NonEmptyBranded)(""));',
+      'class Person extends Schema.Class("Person")({ name: Schema.String, age: Schema.Number }) {}',
+      'const person = Schema.decodeUnknownSync(Person)({ name: "Ada", age: 36 });',
+      'const effDecoded = Effect.runSync(Schema.decodeUnknownEffect(Item)({ id: "2", kind: "b", tags: [] }));',
+      "const validFailure = Schema.decodeUnknownSync(failSchema)({",
+      '  issues: [{ message: "bad", path: ["a", { key: "b" }, 0] }],',
+      "});",
+      ...(mode === "library"
+        ? [
+            "const targets = collectEffectHardeningTargets();",
+            "const targetCounts = {",
+            "  total: targets.length,",
+            '  tamedProto: targets.filter((t) => t.kind === "tamed-proto").length,',
+            '  value: targets.filter((t) => t.kind === "value").length,',
+            '  contextRef: targets.filter((t) => t.kind === "context-ref").length,',
+            "};",
+          ]
+        : ["const targetCounts = null;"]),
+      "console.log(JSON.stringify({",
+      "  failedCount: report.failed.length,",
+      "  splicePropSigs,",
+      "  malformedDecode,",
+      "  propSigsFrozen: Object.isFrozen(propSignatures),",
+      "  propSigsLength: propSignatures.length,",
+      "  mutatePropSig0Name,",
+      "  definePropSig0Name,",
+      "  propSig0Frozen: Object.isFrozen(propSig0),",
+      "  propSig0Name: propSig0.name,",
+      "  spliceIndexSigs,",
+      "  pushIndexSigs,",
+      "  indexSigsFrozen: Object.isFrozen(indexSignatures),",
+      "  indexSigsLength: indexSignatures.length,",
+      "  legitimateOk:",
+      '    decodedItem.id === "1" &&',
+      '    decodedItem.kind === "a" &&',
+      '    encodedItem.tags[0] === "x" &&',
+      '    brandedVal === "hello" &&',
+      "    brandRejectEmpty.threw === true &&",
+      '    person instanceof Person && person.name === "Ada" && person.age === 36 &&',
+      '    effDecoded.id === "2" && effDecoded.kind === "b" &&',
+      "    validFailure.issues.length === 1,",
+      "  targetCounts,",
+      "}));",
+    ].join("\n");
+
+  const discoveryDepth14Script = [
+    'import { Schema } from "effect";',
+    `import { collectEffectHardeningTargets, hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    "// Pre-populate cachedEffectHardeningTargets BEFORE attaching the depth-14 chain",
+    "collectEffectHardeningTargets();",
+    'const deepLeafArray = ["depth14-extensible-leaf"];',
+    "let cursor = deepLeafArray;",
+    "for (let depth = 13; depth >= 1; depth -= 1) {",
+    "  const wrapper = { next: cursor };",
+    "  Object.freeze(wrapper);",
+    "  cursor = wrapper;",
+    "}",
+    "Schema.String.__r17_3_depth14Chain = cursor;",
+    "const report = hardenRuntime({ throwOnFailure: false });",
+    "console.log(JSON.stringify({",
+    "  failed: report.failed,",
+    "  leafStillExtensible: Object.isExtensible(deepLeafArray),",
+    "}));",
+  ].join("\n");
+
+  return {
+    library: runSub(makeBehaviouralScript("library")),
+    bootstrap: runSub(makeBehaviouralScript("bootstrap")),
+    discoveryDepth14: runSub(discoveryDepth14Script),
+  };
+};

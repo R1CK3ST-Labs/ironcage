@@ -323,6 +323,12 @@ export function probeEffectDuplicateLoadedCopies(): {
   };
 };
 
+export function probeDeepSingletonGraphHardened(): {
+  readonly library: CliResult;
+  readonly bootstrap: CliResult;
+  readonly discoveryDepth14: CliResult;
+};
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

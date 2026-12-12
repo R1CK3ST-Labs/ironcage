@@ -3221,7 +3221,7 @@ export const collectEffectHardeningTargets = () => {
   Hash.hash(HashMap.empty());
 
   const visitedSingletonGraph = new Set();
-  const addSingletonValueGraph = (label, obj, maxDepth = 12) => {
+  const addSingletonValueGraph = (label, obj) => {
     if (
       obj === null ||
       obj === undefined ||
@@ -3245,7 +3245,7 @@ export const collectEffectHardeningTargets = () => {
     }
     addTarget(label, obj, "value");
     addProtoChain(label, obj);
-    if (maxDepth <= 0 || visitedSingletonGraph.has(obj) || isNativeFunction(obj)) {
+    if (visitedSingletonGraph.has(obj) || isNativeFunction(obj)) {
       return;
     }
     visitedSingletonGraph.add(obj);
@@ -3269,7 +3269,7 @@ export const collectEffectHardeningTargets = () => {
         continue;
       }
       const childLabel = `${label}.${typeof key === "symbol" ? String(key) : key}`;
-      addSingletonValueGraph(childLabel, child, maxDepth - 1);
+      addSingletonValueGraph(childLabel, child);
     }
   };
 
@@ -4012,7 +4012,7 @@ export const findUnhardenedReachableEffectPrototypes = () => {
     }
     return true;
   };
-  const checkNoMutableRawCollections = (label, val, maxDepth = 4) => {
+  const checkNoMutableRawCollections = (label, val) => {
     if (
       val === null ||
       val === undefined ||
@@ -4024,6 +4024,7 @@ export const findUnhardenedReachableEffectPrototypes = () => {
       val === globalThis ||
       val === globalThis.console ||
       val === globalThis.process ||
+      val === Error ||
       val === METRIC_REGISTRY_DEFAULT_MAP ||
       NATIVE_BUILTIN_STOP_PROTOTYPES.has(val) ||
       EPHEMERAL_PROBE_OBJECTS.has(val) ||
@@ -4042,7 +4043,7 @@ export const findUnhardenedReachableEffectPrototypes = () => {
       });
       return;
     }
-    if (maxDepth <= 0) {
+    if (isNativeFunction(val)) {
       return;
     }
     for (const key of Reflect.ownKeys(val)) {
@@ -4069,10 +4070,10 @@ export const findUnhardenedReachableEffectPrototypes = () => {
         continue;
       }
       const childLabel = `${label}.${typeof key === "symbol" ? String(key) : key}`;
-      checkNoMutableRawCollections(childLabel, child, maxDepth - 1);
+      checkNoMutableRawCollections(childLabel, child);
     }
   };
-  const checkSingletonValueGraph = (label, val, maxDepth = 8) => {
+  const checkSingletonValueGraph = (label, val) => {
     if (
       val === null ||
       val === undefined ||
@@ -4097,14 +4098,17 @@ export const findUnhardenedReachableEffectPrototypes = () => {
       return;
     }
     checkedSingletons.add(val);
-    checkNoMutableRawCollections(label, val, 4);
+    checkNoMutableRawCollections(label, val);
+    if (hasRawCollectionInternalSlot(val)) {
+      return;
+    }
     if (!isProtoHardened(val)) {
       failures.push({
         label,
-        error: `Post-hardening Effect discovery completeness check found unhardened singleton value (${label})`,
+        error: `Post-hardening Effect discovery completeness check found unhardened singleton value (${label}) [singleton.valueGraphExtensible]`,
       });
     }
-    if (maxDepth <= 0 || isNativeFunction(val)) {
+    if (isNativeFunction(val)) {
       return;
     }
     for (const key of Reflect.ownKeys(val)) {
@@ -4127,7 +4131,7 @@ export const findUnhardenedReachableEffectPrototypes = () => {
         continue;
       }
       const childLabel = `${label}.${typeof key === "symbol" ? String(key) : key}`;
-      checkSingletonValueGraph(childLabel, child, maxDepth - 1);
+      checkSingletonValueGraph(childLabel, child);
     }
   };
   const checkProtoObject = (label, proto) => {
@@ -4525,7 +4529,7 @@ export const findUnhardenedReachableEffectPrototypes = () => {
   }
 
   checkSingletonValueGraph("HashMap.empty()._root", HashMap.empty()._root);
-  checkNoMutableRawCollections("Context.empty()", emptyCtx, 4);
+  checkNoMutableRawCollections("Context.empty()", emptyCtx);
   if (
     !isEmptyContextMapHardened() ||
     emptyCtx.mapUnsafe.size !== 0 ||
@@ -4580,7 +4584,7 @@ export const findUnhardenedReachableEffectPrototypes = () => {
         ? cacheDesc.value
         : undefined;
     if (defaultVal !== undefined && defaultVal !== null) {
-      checkNoMutableRawCollections(`${refLabel}.defaultValue`, defaultVal, 4);
+      checkNoMutableRawCollections(`${refLabel}.defaultValue`, defaultVal);
       if (
         defaultVal !== globalThis.console &&
         defaultVal !== METRIC_REGISTRY_DEFAULT_MAP &&
@@ -4588,7 +4592,7 @@ export const findUnhardenedReachableEffectPrototypes = () => {
         (typeof defaultVal === "object" || typeof defaultVal === "function")
       ) {
         walkProtoChain(`${refLabel}.defaultValue`, defaultVal);
-        checkSingletonValueGraph(`${refLabel}.defaultValue`, defaultVal, 3);
+        checkSingletonValueGraph(`${refLabel}.defaultValue`, defaultVal);
       }
     }
   }
