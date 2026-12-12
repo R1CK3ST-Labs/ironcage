@@ -1769,7 +1769,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(parsed.failedLabel).toBe("unfreezable.proxy");
   }, 60_000);
 
-  it("keeps README.md, docs/threat-model.md, CHANGELOG.md, docs/fence-lock.md, docs/walkthrough.md, and docs/reviewer.md truthful on H1-H10 and Round 13 boundaries and known residuals (H10, R15-4, R15-5, R15-6, I-3, I-4, I-7)", () => {
+  it("keeps README.md, docs/threat-model.md, CHANGELOG.md, docs/fence-lock.md, docs/walkthrough.md, and docs/reviewer.md truthful on H1-H10 and Round 13/14 boundaries and known residuals (H10, R15-4, R15-5, R15-6, R16-4, R16-5, R16-6, R16-8, I-3, I-4, I-6, I-7)", () => {
     const readme = readRepoText("README.md");
     const threatModel = readRepoText("docs/threat-model.md");
     const changelog = readRepoText("CHANGELOG.md");
@@ -1807,25 +1807,26 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
         "29/29",
         "all 29",
         '"effect": "^4.1.2"',
-        "leaf module",
+        "neutered Context.empty().mapUnsafe mutators",
+        "pins `effect` to the exact tested version",
       ]) {
         expect(docText, `${docName} must not contain stale claim: ${bannedClaim}`).not.toContain(
           bannedClaim,
         );
       }
       expect(
-        docText.toLowerCase(),
+        docText,
         `${docName} must not describe harden-intrinsics as a leaf module (I-4)`,
-      ).not.toContain("leaf module");
+      ).not.toMatch(/harden-intrinsics(?:\.mjs)?[^.\n]*leaf module/i);
       expect(
         docText.toLowerCase(),
         `${docName} must not hard-code 'all 29' Context.Reference claims (R15-5)`,
       ).not.toContain("all 29");
     }
 
-    // R15-4 + R15-1 + R15-5: exact synchronized discovery-walk scope wording across all 4 security docs
+    // R16-8: exact byte-identical discovery-walk & hardening scope sentence across all 4 security docs
     const synchronizedDiscoveryWalkWording =
-      "`findUnhardenedReachableEffectPrototypes()` walks all `EffectPkg` module exports (`DISCOVERY_EFFECT_NAMESPACE_NAMES`, derived from canonical `ALLOWED_SRC_EFFECT_IMPORTS` plus every remaining `EffectPkg` `Module` namespace, skipping native built-in stop prototypes and ephemeral probe objects) — including every exported non-Module singleton value and shared zero-argument singleton factory result — and the public `Effect.*` combinator surface (with non-Exit probes, excluding `run*`/`fork*` runners and unexported private factories) plus the seeded synchronous collection/factory samples (including `HashMap` HAMT internal node prototypes `Node`/`EmptyNode`/`LeafNode`/`IndexedNode`/`CollisionNode`/`ArrayNode`, `HashSet`, `Trie`, and `MutableHashMap`; unseeded data-dependent private classes outside that sampled surface are not dynamically synthesized) and every `Context.Reference` export (29 in `effect@4.1.4`), failing closed (`ironcage/harden check failed (...)`) if any prototype, exported or zero-argument factory singleton value, `Context.Reference` descriptor lock, or `~effect/Effect/evaluate` carrier across that walked and sampled surface remains extensible, writable, or configurable.";
+      '`collectEffectHardeningTargets()` builds the 8,497-target Effect hardening inventory (`228` `tamed-proto`, `8,240` `value`, `29` `context-ref` in `effect@4.1.4`) and `findUnhardenedReachableEffectPrototypes()` walks all `EffectPkg` module exports (`DISCOVERY_EFFECT_NAMESPACE_NAMES`, derived from canonical `ALLOWED_SRC_EFFECT_IMPORTS` plus every remaining `EffectPkg` `Module` namespace, skipping native built-in stop prototypes and ephemeral probe objects) — including every exported function and non-Module object singleton value (such as `Schema.String` and nested `.ast`/value graphs) and every dynamically enumerated zero-argument singleton factory result — plus the public `Effect.*` combinator surface (with non-Exit probes, excluding `run*`/`fork*` runners and unexported private factories), the seeded synchronous collection/factory samples (`HashMap` HAMT internal node prototypes `Node`/`EmptyNode`/`LeafNode`/`IndexedNode`/`CollisionNode`/`ArrayNode`, `HashSet`, `Trie`, `MutableHashMap`), and every `Context.Reference` export (29 in `effect@4.1.4`) together with its cached default value (12 frozen object/array/class defaults including `Clock.Clock`/`ClockImpl.prototype` and `References.Scheduler`/`MixedScheduler.prototype`), replacing `Context.empty()` `base`/`_flat`, `z.globalRegistry` `_map`/`_idmap`, `Logger.CurrentLoggers`, and `ErrorReporter.CurrentErrorReporters` with frozen read-only collection facades (plain frozen objects with no `Map`/`Set`/`WeakMap`/`WeakSet` internal slots so borrowed `.call` mutators throw `TypeError`, verified by the post-hardening raw-collection internal-slot check and `Context.empty().mapUnsafe.size === 0`), failing closed (`ironcage/harden check failed (...)`) if any prototype, exported function or singleton value, zero-argument factory singleton value, `Context.Reference` descriptor lock, cached default, or `~effect/Effect/evaluate` carrier across that walked and sampled surface remains extensible, writable, or configurable; explicit accepted residuals are `Metric.MetricRegistry` default `Map` (mutated in place by `Metric` updates; wrapper is non-extensible only and its `Map` entries remain mutable), `Console.Console` (`globalThis.console`, in `VALUE_FREEZE_EXEMPT_GLOBALS`), `Error.stackTraceLimit`, `z.regexes.*` `lastIndex`, `globalThis["~effect/Fiber/currentFiber"]`, and unseeded data-dependent private classes outside the sampled factory surface.';
 
     for (const [docName, docText] of [
       ["README.md", readme],
@@ -1833,8 +1834,17 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       ["docs/threat-model.md", threatModel],
       ["docs/fence-lock.md", fenceLockDoc],
     ] as const) {
-      expect(docText, `${docName} must include exact R15-4 discovery-walk wording`).toContain(
+      expect(docText, `${docName} must include exact R16-8 discovery-walk wording`).toContain(
         synchronizedDiscoveryWalkWording,
+      );
+      expect(docText, `${docName} must document Metric.MetricRegistry residual`).toContain(
+        "Metric.MetricRegistry",
+      );
+      expect(docText, `${docName} must document INITIAL_GLOBAL_VALUE_SNAPSHOT (R16-6)`).toContain(
+        "INITIAL_GLOBAL_VALUE_SNAPSHOT",
+      );
+      expect(docText, `${docName} must document registerCliContainmentHook()`).toContain(
+        "registerCliContainmentHook()",
       );
       // R15-5 + R15-2: every Context.Reference export (29 in effect@4.1.4) locked & frozen, 0 writable for cli-runtime
       expect(
@@ -1872,17 +1882,65 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       );
     }
 
-    // R15-5: exact pinned effect@4.1.4 fail-closed upgrade guidance across README, CHANGELOG, threat-model
-    const upgradeGuidanceWording =
-      '`package.json` pins `effect` to the exact tested version `"4.1.4"`. Because `hardenRuntime()` fails closed on any unhardened prototype, exported or zero-argument factory singleton value, `Context.Reference` descriptor lock, or `~effect/Effect/evaluate` carrier discovered across the walked and sampled Effect surface at startup, bumping or overriding that pin to a newer `effect` `4.x` version may cause `hardenRuntime()` to throw fatally at startup (`ironcage/harden check failed (...)`). Keep `effect` pinned to `4.1.4` or run a staging smoke test of `hardenRuntime()` before rollout when upgrading `effect`.';
-
+    // R16-4 + R16-5(b)/(c): peerDependencies range, fail-closed checks, Dependabot note, and Upgrading effect runbook
     for (const [docName, docText] of [
       ["README.md", readme],
       ["CHANGELOG.md", changelog],
       ["docs/threat-model.md", threatModel],
     ] as const) {
-      expect(docText, `${docName} must include R15-5 effect@4.1.4 pin guidance`).toContain(
-        upgradeGuidanceWording,
+      expect(docText, `${docName} must document effect peerDependencies (R16-4)`).toContain(
+        "peerDependencies",
+      );
+      expect(docText, `${docName} must document supported effect peer range`).toContain(
+        ">=4.1.4 <4.2.0",
+      );
+      expect(docText, `${docName} must document effect.unsupportedVersion`).toContain(
+        "effect.unsupportedVersion",
+      );
+      expect(docText, `${docName} must document effect.duplicateInstance`).toContain(
+        "effect.duplicateInstance",
+      );
+      expect(docText, `${docName} must document Dependabot effect ignore`).toContain(
+        ".github/dependabot.yml",
+      );
+    }
+    expect(readme, "README.md must link to docs/threat-model.md#upgrading-effect").toContain(
+      "docs/threat-model.md#upgrading-effect",
+    );
+    expect(changelog, "CHANGELOG.md must link to docs/threat-model.md#upgrading-effect").toContain(
+      "docs/threat-model.md#upgrading-effect",
+    );
+    expect(threatModel, "docs/threat-model.md must include ### Upgrading effect runbook").toContain(
+      "### Upgrading effect",
+    );
+    expect(threatModel, "docs/threat-model.md runbook must reference SUPPORTED_EFFECT_RANGE").toContain(
+      "SUPPORTED_EFFECT_RANGE",
+    );
+
+    // I-6: discrete Behaviour changes and Compatibility sections in CHANGELOG.md
+    expect(changelog, "CHANGELOG.md must include ### Behaviour changes subsection").toContain(
+      "### Behaviour changes",
+    );
+    expect(changelog, "CHANGELOG.md must include ### Compatibility subsection").toContain(
+      "### Compatibility",
+    );
+
+    // R16-10 + I-5: 38 LOCK_FILES and side-effect-free fence-constants / neutral effect-containment docs
+    expect(fenceLockDoc, "docs/fence-lock.md must document 38 locked files").toContain(
+      "38 locked files (`LOCK_FILES`)",
+    );
+    expect(changelog, "CHANGELOG.md must document 38 locked files").toContain("38 locked files");
+    expect(LOCK_FILES.length).toBe(38);
+    for (const [docName, docText] of [
+      ["docs/fence-lock.md", fenceLockDoc],
+      ["docs/threat-model.md", threatModel],
+      ["CHANGELOG.md", changelog],
+    ] as const) {
+      expect(docText, `${docName} must document scripts/fence-constants.mjs`).toContain(
+        "scripts/fence-constants.mjs",
+      );
+      expect(docText, `${docName} must document scripts/effect-containment.mjs`).toContain(
+        "scripts/effect-containment.mjs",
       );
     }
 
