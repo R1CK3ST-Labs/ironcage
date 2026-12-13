@@ -1,6 +1,7 @@
-import { builtinModules } from "node:module";
+import { builtinModules, createRequire } from "node:module";
 import tseslint from "typescript-eslint";
-import aiGuard from "eslint-plugin-ai-guard";
+const rawAiGuard = createRequire(import.meta.url)("eslint-plugin-ai-guard");
+const aiGuard = rawAiGuard?.default ?? rawAiGuard;
 import {
   AGENT_GLOBAL_NAMES,
   ALLOWED_SRC_PACKAGE_IMPORTS,

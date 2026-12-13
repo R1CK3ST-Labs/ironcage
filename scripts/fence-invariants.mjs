@@ -11,14 +11,16 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ESLint } from "eslint";
-import aiGuard from "eslint-plugin-ai-guard";
 import ts from "typescript";
 import tseslint from "typescript-eslint";
+const rawAiGuard = createRequire(import.meta.url)("eslint-plugin-ai-guard");
+const aiGuard = rawAiGuard?.default ?? rawAiGuard;
 import {
   AGENT_GLOBAL_NAMES,
   ALLOWED_CAPABILITY_HOST_MODULES,
