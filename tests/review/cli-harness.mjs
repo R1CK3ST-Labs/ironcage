@@ -7242,8 +7242,75 @@ export const probeEffectDuplicateRenamedNamelessVendored = () =>
         "utf8",
       );
       const namelessEffectRealPath = realpathSync(path.join(namelessEffectDir, "package.json"));
+      const namelessEffectEntryRealPath = realpathSync(path.join(namelessEffectDir, "index.mjs"));
 
-      // Variant 3: vendored vendor/effect with { "name": "vendored-effect" }
+      // Variant 2b: nested node_modules/pkg-nopkg/node_modules/effect/index.mjs with NO package.json at all
+      const pkgNoPkgDir = path.join(projDir, "node_modules", "pkg-nopkg");
+      const noPkgEffectDir = path.join(pkgNoPkgDir, "node_modules", "effect");
+      mkdirSync(noPkgEffectDir, { recursive: true });
+      writeFileSync(
+        path.join(noPkgEffectDir, "index.mjs"),
+        'process.stdout.write("SECOND_EFFECT_EXECUTED\\n");\nexport const secondCopy = true;\n',
+        "utf8",
+      );
+      writeFileSync(
+        path.join(pkgNoPkgDir, "package.json"),
+        JSON.stringify({
+          name: "pkg-nopkg",
+          version: "1.0.0",
+          type: "module",
+          exports: { ".": "./index.mjs" },
+        }),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(pkgNoPkgDir, "index.mjs"),
+        'import { secondCopy } from "./node_modules/effect/index.mjs";\nexport const val = secondCopy;\n',
+        "utf8",
+      );
+      const noPkgEffectDirRealPath = realpathSync(noPkgEffectDir);
+      const noPkgEffectEntryRealPath = realpathSync(path.join(noPkgEffectDir, "index.mjs"));
+
+      // Variant 3a: nested node_modules/pkg-vendored/node_modules/effect with { "name": "vendored-effect" }
+      const pkgVendoredDir = path.join(projDir, "node_modules", "pkg-vendored");
+      const nmVendoredEffectDir = path.join(pkgVendoredDir, "node_modules", "effect");
+      mkdirSync(nmVendoredEffectDir, { recursive: true });
+      writeFileSync(
+        path.join(nmVendoredEffectDir, "package.json"),
+        JSON.stringify({
+          name: "vendored-effect",
+          version: "4.1.4",
+          type: "module",
+          exports: { ".": "./index.mjs" },
+        }),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(nmVendoredEffectDir, "index.mjs"),
+        'process.stdout.write("SECOND_EFFECT_EXECUTED\\n");\nexport const secondCopy = true;\n',
+        "utf8",
+      );
+      writeFileSync(
+        path.join(pkgVendoredDir, "package.json"),
+        JSON.stringify({
+          name: "pkg-vendored",
+          version: "1.0.0",
+          type: "module",
+          exports: { ".": "./index.mjs" },
+        }),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(pkgVendoredDir, "index.mjs"),
+        'import { secondCopy } from "effect";\nexport const val = secondCopy;\n',
+        "utf8",
+      );
+      const nmVendoredEffectRealPath = realpathSync(path.join(nmVendoredEffectDir, "package.json"));
+      const nmVendoredEffectEntryRealPath = realpathSync(
+        path.join(nmVendoredEffectDir, "index.mjs"),
+      );
+
+      // Variant 3b: vendored vendor/effect with { "name": "vendored-effect" } carrying Effect's real exports signature
       const vendoredEffectDir = path.join(projDir, "vendor", "effect");
       mkdirSync(vendoredEffectDir, { recursive: true });
       writeFileSync(
@@ -7252,6 +7319,12 @@ export const probeEffectDuplicateRenamedNamelessVendored = () =>
           name: "vendored-effect",
           version: "4.1.4",
           type: "module",
+          exports: {
+            ".": "./index.mjs",
+            "./cli": "./dist/cli/index.js",
+            "./schema": "./dist/schema/index.js",
+            "./internal/*": null,
+          },
         }),
         "utf8",
       );
@@ -7261,8 +7334,23 @@ export const probeEffectDuplicateRenamedNamelessVendored = () =>
         "utf8",
       );
       const vendoredEffectRealPath = realpathSync(path.join(vendoredEffectDir, "package.json"));
+      const vendoredEffectEntryRealPath = realpathSync(path.join(vendoredEffectDir, "index.mjs"));
+      const subEffectEntryRealPath = realpathSync(path.join(subEffectDistDir, "index.mjs"));
 
-      // Corrupt ancestor package.json fixture (child has valid package.json so Node loads it, ancestor is corrupt)
+      // In-range corrupt package.json fixture (no named package.json below it -> must FAIL CLOSED)
+      const corruptInRangeDir = path.join(projDir, "corrupt-in-range");
+      const corruptInRangeSubDir = path.join(corruptInRangeDir, "sub");
+      mkdirSync(corruptInRangeSubDir, { recursive: true });
+      const corruptInRangePkgPath = path.join(corruptInRangeDir, "package.json");
+      writeFileSync(corruptInRangePkgPath, "{ broken json", "utf8");
+      writeFileSync(
+        path.join(corruptInRangeSubDir, "index.mjs"),
+        "export const inRange = true;\n",
+        "utf8",
+      );
+      const corruptInRangePkgRealPath = realpathSync(corruptInRangePkgPath);
+
+      // Above-project corrupt package.json fixture (named child package.json below it -> must STAY GREEN)
       const corruptParentDir = path.join(projDir, "corrupt-parent");
       const corruptChildDir = path.join(corruptParentDir, "child");
       mkdirSync(corruptChildDir, { recursive: true });
@@ -7347,6 +7435,16 @@ export const probeEffectDuplicateRenamedNamelessVendored = () =>
         subPkgPost: runNodeScriptFile(writePostScript("sub-post.mjs", "pkg-sub"), projDir),
         namelessPre: runNodeScriptFile(writePreScript("nameless-pre.mjs", "pkg-nameless"), projDir),
         namelessPost: runNodeScriptFile(writePostScript("nameless-post.mjs", "pkg-nameless"), projDir),
+        noPkgPre: runNodeScriptFile(writePreScript("nopkg-pre.mjs", "pkg-nopkg"), projDir),
+        noPkgPost: runNodeScriptFile(writePostScript("nopkg-post.mjs", "pkg-nopkg"), projDir),
+        nmVendoredPre: runNodeScriptFile(
+          writePreScript("nm-vendored-pre.mjs", "pkg-vendored"),
+          projDir,
+        ),
+        nmVendoredPost: runNodeScriptFile(
+          writePostScript("nm-vendored-post.mjs", "pkg-vendored"),
+          projDir,
+        ),
         vendoredPre: runNodeScriptFile(
           writePreScript("vendored-pre.mjs", "./vendor/effect/index.mjs"),
           projDir,
@@ -7355,20 +7453,36 @@ export const probeEffectDuplicateRenamedNamelessVendored = () =>
           writePostScript("vendored-post.mjs", "./vendor/effect/index.mjs"),
           projDir,
         ),
-        corruptAncestorPre: runNodeScriptFile(
-          writePreScript("corrupt-pre.mjs", "./corrupt-parent/child/index.mjs"),
+        corruptInRangePre: runNodeScriptFile(
+          writePreScript("corrupt-in-range-pre.mjs", "./corrupt-in-range/sub/index.mjs"),
           projDir,
         ),
-        corruptAncestorPost: runNodeScriptFile(
-          writePostScript("corrupt-post.mjs", "./corrupt-parent/child/index.mjs"),
+        corruptInRangePost: runNodeScriptFile(
+          writePostScript("corrupt-in-range-post.mjs", "./corrupt-in-range/sub/index.mjs"),
+          projDir,
+        ),
+        corruptAboveProjectPre: runNodeScriptFile(
+          writePreScript("corrupt-above-pre.mjs", "./corrupt-parent/child/index.mjs"),
+          projDir,
+        ),
+        corruptAboveProjectPost: runNodeScriptFile(
+          writePostScript("corrupt-above-post.mjs", "./corrupt-parent/child/index.mjs"),
           projDir,
         ),
         singleControl: runNodeScriptFile(singleControlScript, projDir),
         realPaths: {
           rootEffectRealPath,
           subEffectRealPath,
+          subEffectEntryRealPath,
           namelessEffectRealPath,
+          namelessEffectEntryRealPath,
+          noPkgEffectDirRealPath,
+          noPkgEffectEntryRealPath,
+          nmVendoredEffectRealPath,
+          nmVendoredEffectEntryRealPath,
           vendoredEffectRealPath,
+          vendoredEffectEntryRealPath,
+          corruptInRangePkgRealPath,
         },
       };
     } finally {
@@ -7968,3 +8082,268 @@ export const probeZodSetContentsVerification = () => {
     prePoison: run(prePoisonScript),
   };
 };
+
+export const probeEffectDirectoryFalsePositivesR19 = () =>
+  withTempDir((dir) => {
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    const linkedPaths = [];
+    const hardenUrl = pathToFileURL(
+      path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+    ).href;
+
+    try {
+      // (a1) Consumer app inside <tmp>/a1/effect/app.mjs with NO package.json in <tmp>/a1/effect
+      const noPkgAppDir = path.join(dir, "a1", "effect");
+      mkdirSync(noPkgAppDir, { recursive: true });
+      writeFileSync(path.join(noPkgAppDir, "helper.mjs"), "export const helperOk = 42;\n", "utf8");
+      const noPkgAppScript = path.join(noPkgAppDir, "app.mjs");
+      writeFileSync(
+        noPkgAppScript,
+        [
+          `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+          "const report = hardenRuntime();",
+          'const { helperOk } = await import("./helper.mjs");',
+          "console.log(JSON.stringify({ failed: report.failed, helperOk }));",
+        ].join("\n"),
+        "utf8",
+      );
+
+      // (a2) Consumer app inside project root <tmp>/a2/effect with { "name": "my-effect-app", "type": "module" }
+      const namedAppDir = path.join(dir, "a2", "effect");
+      mkdirSync(namedAppDir, { recursive: true });
+      writeFileSync(
+        path.join(namedAppDir, "package.json"),
+        JSON.stringify({ name: "my-effect-app", private: true, type: "module" }),
+        "utf8",
+      );
+      writeFileSync(path.join(namedAppDir, "helper.mjs"), "export const helperOk = 99;\n", "utf8");
+      const namedAppScript = path.join(namedAppDir, "app.mjs");
+      writeFileSync(
+        namedAppScript,
+        [
+          `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+          "const report = hardenRuntime();",
+          'const { helperOk } = await import("./helper.mjs");',
+          "console.log(JSON.stringify({ failed: report.failed, helperOk }));",
+        ].join("\n"),
+        "utf8",
+      );
+
+      // (b) Dependency node_modules/foo ({ "name": "foo" }) with internal node_modules/foo/lib/effect/index.mjs
+      const depProjDir = path.join(dir, "dep-proj");
+      const depScriptsDir = path.join(depProjDir, "scripts");
+      const depRootEffectDir = path.join(depProjDir, "node_modules", "effect");
+      const depZodDst = path.join(depProjDir, "node_modules", "zod");
+      const fooLibEffectDir = path.join(depProjDir, "node_modules", "foo", "lib", "effect");
+      mkdirSync(fooLibEffectDir, { recursive: true });
+      writeFileSync(
+        path.join(depProjDir, "package.json"),
+        JSON.stringify({ name: "dep-proj", private: true, type: "module" }),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(depProjDir, "node_modules", "foo", "package.json"),
+        JSON.stringify({
+          name: "foo",
+          version: "1.0.0",
+          type: "module",
+          exports: { "./lib/effect": "./lib/effect/index.mjs" },
+        }),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(fooLibEffectDir, "index.mjs"),
+        "export const fooEffectHelper = 'ok';\n",
+        "utf8",
+      );
+      copyIroncageRuntimeScripts(depScriptsDir);
+      materializeEffectPackageCopy(depRootEffectDir, "4.1.4");
+      symlinkSync(path.join(repoRoot, "node_modules", "zod"), depZodDst, linkType);
+      linkedPaths.push(depZodDst);
+
+      const depAppScript = path.join(depProjDir, "app.mjs");
+      writeFileSync(
+        depAppScript,
+        [
+          'import { fooEffectHelper } from "./node_modules/foo/lib/effect/index.mjs";',
+          'import { hardenRuntime } from "./scripts/harden-intrinsics.mjs";',
+          "const report = hardenRuntime();",
+          'const late = await import("./node_modules/foo/lib/effect/index.mjs?late=1");',
+          "console.log(JSON.stringify({ failed: report.failed, preVal: fooEffectHelper, lateVal: late.fooEffectHelper }));",
+        ].join("\n"),
+        "utf8",
+      );
+
+      return {
+        consumerEffectDirNoPkg: runNodeScriptFile(noPkgAppScript, noPkgAppDir),
+        consumerEffectDirNamedPkg: runNodeScriptFile(namedAppScript, namedAppDir),
+        depInternalLibEffectDir: runNodeScriptFile(depAppScript, depProjDir),
+      };
+    } finally {
+      for (const linked of linkedPaths) {
+        try {
+          unlinkSync(linked);
+        } catch {
+          // already removed
+        }
+      }
+    }
+  });
+
+export const probeEffectDuplicateBomAndBoundedWalkR19 = () =>
+  withTempDir((dir) => {
+    const hardenUrl = pathToFileURL(
+      path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+    ).href;
+    const repoRealPath = realpathSync(repoRoot);
+
+    // 1. BOM package.json consumer fixture
+    const bomAppDir = path.join(dir, "bom-app");
+    mkdirSync(bomAppDir, { recursive: true });
+    writeFileSync(
+      path.join(bomAppDir, "package.json"),
+      `\uFEFF${JSON.stringify({ name: "bom-consumer", private: true, type: "module" })}`,
+      "utf8",
+    );
+    const bomScript = path.join(bomAppDir, "app.mjs");
+    writeFileSync(
+      bomScript,
+      [
+        `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+        "const report = hardenRuntime();",
+        "console.log(JSON.stringify({ failed: report.failed }));",
+      ].join("\n"),
+      "utf8",
+    );
+
+    // 2. Least-privilege Node 24 --permission --allow-inspector fixture:
+    //    <permParent>/package.json is corrupt AND outside --allow-fs-read
+    //    <permParent>/app/package.json has { "name": "least-priv-app", "type": "module" }
+    const permParentDir = path.join(dir, "perm-parent");
+    const permAppDir = path.join(permParentDir, "app");
+    mkdirSync(permAppDir, { recursive: true });
+    writeFileSync(path.join(permParentDir, "package.json"), "{ corrupt outside perm", "utf8");
+    writeFileSync(
+      path.join(permAppDir, "package.json"),
+      JSON.stringify({ name: "least-priv-app", private: true, type: "module" }),
+      "utf8",
+    );
+    const permAppScript = path.join(permAppDir, "app.mjs");
+    writeFileSync(
+      permAppScript,
+      [
+        `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+        "const report = hardenRuntime();",
+        "console.log(JSON.stringify({ failed: report.failed }));",
+      ].join("\n"),
+      "utf8",
+    );
+
+    // 3. In-range denied package.json under Node 24 --permission --allow-inspector:
+    //    grant --allow-fs-read=<deniedAppDir>/sub and <repoRealPath>, NOT <deniedAppDir>/package.json
+    const deniedAppDir = path.join(dir, "denied-in-range");
+    const deniedSubDir = path.join(deniedAppDir, "sub");
+    mkdirSync(deniedSubDir, { recursive: true });
+    const deniedPkgPath = path.join(deniedAppDir, "package.json");
+    writeFileSync(
+      deniedPkgPath,
+      JSON.stringify({ name: "denied-parent-pkg", private: true, type: "module" }),
+      "utf8",
+    );
+    const deniedAppScript = path.join(deniedSubDir, "app.mjs");
+    writeFileSync(
+      deniedAppScript,
+      [
+        `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+        "let threw = false;",
+        "let errorName = null;",
+        "let message = null;",
+        "try {",
+        "  hardenRuntime();",
+        "} catch (e) {",
+        "  threw = true;",
+        '  errorName = e instanceof Error ? e.name : typeof e;',
+        '  message = e instanceof Error ? e.message : String(e);',
+        "}",
+        "console.log(JSON.stringify({ threw, errorName, message }));",
+      ].join("\n"),
+      "utf8",
+    );
+
+    // 4. In-range corrupt package.json (runs on all Node versions)
+    const corruptRangeDir = path.join(dir, "corrupt-range");
+    const corruptRangeSubDir = path.join(corruptRangeDir, "sub");
+    mkdirSync(corruptRangeSubDir, { recursive: true });
+    const corruptRangePkgPath = path.join(corruptRangeDir, "package.json");
+    writeFileSync(corruptRangePkgPath, "{ broken json", "utf8");
+    const corruptRangeScript = path.join(corruptRangeSubDir, "app.mjs");
+    writeFileSync(
+      corruptRangeScript,
+      [
+        `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+        "let threw = false;",
+        "let errorName = null;",
+        "let message = null;",
+        "try {",
+        "  hardenRuntime();",
+        "} catch (e) {",
+        "  threw = true;",
+        '  errorName = e instanceof Error ? e.name : typeof e;',
+        '  message = e instanceof Error ? e.message : String(e);',
+        "}",
+        "console.log(JSON.stringify({ threw, errorName, message }));",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const allowInspectorCheck = runNodeWithArgs(
+      ["--permission", "--allow-fs-read=*", "--allow-inspector", "-e", ""],
+      dir,
+    );
+    const supportsAllowInspector = allowInspectorCheck.status === 0;
+
+    const permAppRealDir = realpathSync(permAppDir);
+    const deniedSubRealDir = realpathSync(deniedSubDir);
+    const deniedPkgRealPath = realpathSync(deniedPkgPath);
+    const corruptRangePkgRealPath = realpathSync(corruptRangePkgPath);
+
+    const node24LeastPrivilege = supportsAllowInspector
+      ? runNodeWithArgs(
+          [
+            CODEGEN_FLAG,
+            "--permission",
+            "--allow-inspector",
+            `--allow-fs-read=${permAppRealDir}`,
+            `--allow-fs-read=${repoRealPath}`,
+            permAppScript,
+          ],
+          permAppRealDir,
+        )
+      : null;
+
+    const node24InRangeDeniedPkg = supportsAllowInspector
+      ? runNodeWithArgs(
+          [
+            CODEGEN_FLAG,
+            "--permission",
+            "--allow-inspector",
+            `--allow-fs-read=${deniedSubRealDir}`,
+            `--allow-fs-read=${repoRealPath}`,
+            deniedAppScript,
+          ],
+          deniedSubRealDir,
+        )
+      : null;
+
+    return {
+      supportsAllowInspector,
+      bomConsumer: runNodeScriptFile(bomScript, bomAppDir),
+      corruptInRange: runNodeScriptFile(corruptRangeScript, corruptRangeSubDir),
+      node24LeastPrivilege,
+      node24InRangeDeniedPkg,
+      realPaths: {
+        deniedPkgRealPath,
+        corruptRangePkgRealPath,
+      },
+    };
+  });

@@ -188,19 +188,37 @@ const formatErrorDetail = (error) => {
   return String(error);
 };
 
-const formatDuplicateCheckUnavailableFailure = (
-  leg,
-  detail,
-  includeInspectorRemediation = false,
-) => ({
+const stripUtf8Bom = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+
+const isPlainJsonObject = (value) =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+const formatDuplicateCheckRemediation = (leg, options = {}) => {
+  if (leg === "inspector") {
+    return `; ${INSPECTOR_REMEDIATION}`;
+  }
+  if (
+    leg === "package.json" &&
+    typeof options.pkgJsonPath === "string" &&
+    options.pkgJsonPath.length > 0
+  ) {
+    return `; ensure ${options.pkgJsonPath} is readable valid JSON, or under node --permission ensure --allow-fs-read covers ${options.pkgJsonPath}`;
+  }
+  if (leg === "realpath" && typeof options.fsPath === "string" && options.fsPath.length > 0) {
+    return `; ensure ${options.fsPath} is accessible, or under node --permission ensure --allow-fs-read covers ${options.fsPath}`;
+  }
+  return "";
+};
+
+const formatDuplicateCheckUnavailableFailure = (leg, detail, options = {}) => ({
   label: "effect.duplicateCheckUnavailable",
-  error: `Post-hardening duplicate Effect check unavailable (${leg} leg failed): ${detail}${includeInspectorRemediation ? `; ${INSPECTOR_REMEDIATION}` : ""}`,
+  error: `Post-hardening duplicate Effect check unavailable (${leg} leg failed): ${detail}${formatDuplicateCheckRemediation(leg, options)}`,
 });
 
 const DUPLICATE_CHECK_LEG_ERROR_TAG = Symbol("ironcage.duplicateCheckLegError");
 
-const createDuplicateCheckLegError = (leg, detail, includeInspectorRemediation = false) => {
-  const failure = formatDuplicateCheckUnavailableFailure(leg, detail, includeInspectorRemediation);
+const createDuplicateCheckLegError = (leg, detail, options = {}) => {
+  const failure = formatDuplicateCheckUnavailableFailure(leg, detail, options);
   const err = new Error(failure.error);
   err[DUPLICATE_CHECK_LEG_ERROR_TAG] = failure;
   return err;
@@ -230,9 +248,9 @@ const readEffectPkgMeta = (requireFromPath) => {
     throw error;
   }
   const realPath = realpathSync(pkgPath);
-  const parsed = JSON.parse(readFileSync(realPath, "utf8"));
+  const parsed = JSON.parse(stripUtf8Bom(readFileSync(realPath, "utf8")));
   const version =
-    parsed !== null && typeof parsed === "object" && typeof parsed.version === "string"
+    isPlainJsonObject(parsed) && typeof parsed.version === "string"
       ? parsed.version
       : "unknown";
   return Object.freeze({ version, realPath });
@@ -248,6 +266,8 @@ const OWN_EFFECT_PKG_META = (() => {
 
 const OWN_EFFECT_VERSION = OWN_EFFECT_PKG_META?.version ?? "unknown";
 const OWN_EFFECT_REALPATH = OWN_EFFECT_PKG_META?.realPath ?? "<unresolved>";
+const OWN_EFFECT_DIR_REALPATH =
+  OWN_EFFECT_PKG_META !== null ? path.dirname(OWN_EFFECT_PKG_META.realPath) : "<unresolved>";
 const CONTEXT_REF_UPGRADE_GUIDANCE = `(installed effect@${OWN_EFFECT_VERSION}, tested effect@4.1.4; see docs/threat-model.md#upgrading-effect)`;
 
 const formatContextRefVerificationError = (detail) =>
@@ -273,6 +293,50 @@ const isNodeModulesDirName = (dirPath) => {
   return process.platform === "win32"
     ? base.toLowerCase() === "node_modules"
     : base === "node_modules";
+};
+
+const isNodeModulesEffectPackageRoot = (dirPath) =>
+  isEffectDirName(dirPath) && isNodeModulesDirName(path.dirname(dirPath));
+
+const hasEffectPackageSignature = (parsed) => {
+  if (!isPlainJsonObject(parsed)) {
+    return false;
+  }
+  const { exports: pkgExports, repository } = parsed;
+  if (
+    isPlainJsonObject(pkgExports) &&
+    Object.hasOwn(pkgExports, "./internal/*") &&
+    pkgExports["./internal/*"] === null &&
+    Object.hasOwn(pkgExports, "./schema") &&
+    Object.hasOwn(pkgExports, "./cli")
+  ) {
+    return true;
+  }
+  if (
+    isPlainJsonObject(repository) &&
+    repository.url === "https://github.com/Effect-TS/effect.git" &&
+    repository.directory === "packages/effect"
+  ) {
+    return true;
+  }
+  return false;
+};
+
+const findEnclosingNodeModulesEffectDir = (startDir) => {
+  let cur = path.resolve(startDir);
+  while (true) {
+    if (isNodeModulesDirName(cur)) {
+      return null;
+    }
+    if (isNodeModulesEffectPackageRoot(cur)) {
+      return cur;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) {
+      return null;
+    }
+    cur = parent;
+  }
 };
 
 const resolveCandidateFsPath = (urlOrPath) => {
@@ -304,6 +368,7 @@ const resolveCandidateFsPath = (urlOrPath) => {
     throw createDuplicateCheckLegError(
       "realpath",
       `failed to realpath ${fsPath}: ${formatErrorDetail(error)}`,
+      { fsPath },
     );
   }
 };
@@ -311,7 +376,9 @@ const resolveCandidateFsPath = (urlOrPath) => {
 const dirToEffectPkgMetaCache = new Map();
 
 const findEnclosingEffectPkgMeta = (filePath) => {
-  let cur = path.dirname(path.resolve(filePath));
+  const startDir = path.dirname(path.resolve(filePath));
+  const enclosingNmEffectDir = findEnclosingNodeModulesEffectDir(startDir);
+  let cur = startDir;
   const steps = [];
   let baseValue = null;
   while (true) {
@@ -330,43 +397,64 @@ const findEnclosingEffectPkgMeta = (filePath) => {
     try {
       const raw = readFileSync(pkgJsonPath, "utf8");
       pkgJsonExists = true;
-      parsed = JSON.parse(raw);
+      parsed = JSON.parse(stripUtf8Bom(raw));
     } catch (error) {
       if (!isMissingFsError(error)) {
         throw createDuplicateCheckLegError(
           "package.json",
           `failed to read or parse ${pkgJsonPath}: ${formatErrorDetail(error)}`,
+          { pkgJsonPath },
         );
       }
     }
-    if (pkgJsonExists && (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))) {
+    if (pkgJsonExists && !isPlainJsonObject(parsed)) {
       throw createDuplicateCheckLegError(
         "package.json",
         `invalid JSON object in ${pkgJsonPath}`,
+        { pkgJsonPath },
       );
     }
     let selfMatch = null;
-    const matchesByPkgName = parsed !== null && parsed.name === "effect";
-    const matchesByDirName = isEffectDirName(cur);
-    if (matchesByPkgName || matchesByDirName) {
-      let realPath;
+    const matchesByNmRoot = isNodeModulesEffectPackageRoot(cur);
+    const matchesByPkgName = pkgJsonExists && parsed !== null && parsed.name === "effect";
+    const matchesBySignature = pkgJsonExists && hasEffectPackageSignature(parsed);
+    if (matchesByNmRoot || matchesByPkgName || matchesBySignature) {
+      let pkgDirRealPath;
+      let pkgJsonRealPath = null;
       try {
-        realPath = pkgJsonExists
-          ? realpathSync(pkgJsonPath)
-          : path.join(realpathSync(cur), "package.json");
+        pkgDirRealPath = realpathSync(cur);
+        if (pkgJsonExists) {
+          pkgJsonRealPath = realpathSync(pkgJsonPath);
+        }
       } catch (error) {
+        const failedPath = pkgDirRealPath === undefined ? cur : pkgJsonPath;
         throw createDuplicateCheckLegError(
           "realpath",
-          `failed to resolve ${pkgJsonExists ? pkgJsonPath : cur}: ${formatErrorDetail(error)}`,
+          `failed to resolve ${failedPath}: ${formatErrorDetail(error)}`,
+          { fsPath: failedPath },
         );
       }
       const version =
         parsed !== null && typeof parsed.version === "string" && parsed.version.length > 0
           ? parsed.version
           : "unknown";
-      selfMatch = Object.freeze({ version, realPath });
+      selfMatch = Object.freeze({ version, pkgDirRealPath, pkgJsonRealPath });
     }
     steps.push({ key, selfMatch });
+    if (selfMatch !== null && enclosingNmEffectDir === null) {
+      baseValue = null;
+      break;
+    }
+    if (
+      selfMatch === null &&
+      pkgJsonExists &&
+      typeof parsed?.name === "string" &&
+      parsed.name.trim().length > 0 &&
+      enclosingNmEffectDir === null
+    ) {
+      baseValue = null;
+      break;
+    }
     const parent = path.dirname(cur);
     if (parent === cur) {
       baseValue = null;
@@ -391,10 +479,13 @@ const findEnclosingEffectPkgMetaForCandidate = (urlOrPath) => {
   }
   const byLogical = findEnclosingEffectPkgMeta(resolved.fsPath);
   if (byLogical !== null) {
-    return byLogical;
+    return { meta: byLogical, triggerFilePath: resolved.realFsPath };
   }
   if (!sameRealPath(resolved.fsPath, resolved.realFsPath)) {
-    return findEnclosingEffectPkgMeta(resolved.realFsPath);
+    const byReal = findEnclosingEffectPkgMeta(resolved.realFsPath);
+    if (byReal !== null) {
+      return { meta: byReal, triggerFilePath: resolved.realFsPath };
+    }
   }
   return null;
 };
@@ -451,8 +542,8 @@ const hasWorkspacesPackageJson = (dir) => {
     return false;
   }
   try {
-    const parsed = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    const parsed = JSON.parse(stripUtf8Bom(readFileSync(pkgJsonPath, "utf8")));
+    if (!isPlainJsonObject(parsed)) {
       return false;
     }
     const { workspaces } = parsed;
@@ -489,16 +580,20 @@ const shareCommonAncestorAboveNodeModules = (leftRealPath, rightRealPath) => {
   return false;
 };
 
-const formatDuplicateEffectFailure = (otherMeta) => {
+const formatDuplicateEffectFailure = (otherMeta, triggerFilePath) => {
   const dedupeHint = shareCommonAncestorAboveNodeModules(
     OWN_EFFECT_REALPATH,
-    otherMeta.realPath,
+    otherMeta.pkgJsonRealPath ?? otherMeta.pkgDirRealPath,
   )
     ? "; dedupe with 'npm ls effect', 'npm dedupe', or package.json overrides"
     : "";
+  const loadedDescriptor =
+    otherMeta.pkgJsonRealPath !== null
+      ? `loaded effect@${otherMeta.version} at ${otherMeta.pkgJsonRealPath} (triggered by ${triggerFilePath})`
+      : `loaded effect@${otherMeta.version} from ${otherMeta.pkgDirRealPath} (no package.json; triggered by ${triggerFilePath})`;
   return {
     label: "effect.duplicateInstance",
-    error: `Post-hardening duplicate Effect instance detected: ironcage resolved effect@${OWN_EFFECT_VERSION} at ${OWN_EFFECT_REALPATH}, loaded effect@${otherMeta.version} at ${otherMeta.realPath}${dedupeHint}`,
+    error: `Post-hardening duplicate Effect instance detected: ironcage resolved effect@${OWN_EFFECT_VERSION} at ${OWN_EFFECT_REALPATH}, ${loadedDescriptor}${dedupeHint}`,
   };
 };
 
@@ -509,18 +604,18 @@ const checkLoadedPathForDuplicateEffect = (urlOrPath) => {
   if (OWN_EFFECT_PKG_META === null) {
     return null;
   }
-  let enclosingMeta;
+  let match;
   try {
-    enclosingMeta = findEnclosingEffectPkgMetaForCandidate(urlOrPath);
+    match = findEnclosingEffectPkgMetaForCandidate(urlOrPath);
   } catch (error) {
     return isDuplicateCheckLegError(error)
       ? error[DUPLICATE_CHECK_LEG_ERROR_TAG]
       : formatDuplicateCheckUnavailableFailure("loadHook", formatErrorDetail(error));
   }
-  if (enclosingMeta === null || sameRealPath(enclosingMeta.realPath, OWN_EFFECT_REALPATH)) {
+  if (match === null || sameRealPath(match.meta.pkgDirRealPath, OWN_EFFECT_DIR_REALPATH)) {
     return null;
   }
-  return formatDuplicateEffectFailure(enclosingMeta);
+  return formatDuplicateEffectFailure(match.meta, match.triggerFilePath);
 };
 
 const effectDuplicateLoadHook = (url, context, nextLoad) => {
@@ -560,7 +655,7 @@ const collectInspectorLoadedScriptUrls = (inspectorMod = INSPECTOR_MODULE) => {
         : "node:inspector.Session is unavailable";
     return {
       ok: false,
-      failure: formatDuplicateCheckUnavailableFailure("inspector", detail, true),
+      failure: formatDuplicateCheckUnavailableFailure("inspector", detail),
     };
   }
   const urls = [];
@@ -598,11 +693,7 @@ const collectInspectorLoadedScriptUrls = (inspectorMod = INSPECTOR_MODULE) => {
   } catch (error) {
     return {
       ok: false,
-      failure: formatDuplicateCheckUnavailableFailure(
-        "inspector",
-        formatErrorDetail(error),
-        true,
-      ),
+      failure: formatDuplicateCheckUnavailableFailure("inspector", formatErrorDetail(error)),
     };
   } finally {
     if (session !== null) {
@@ -641,16 +732,13 @@ const checkEffectDuplicateInstancesImpl = (sources = {}) => {
           formatDuplicateCheckUnavailableFailure(
             "inspector",
             "inspector script collector returned invalid result",
-            true,
           ),
       );
     } else {
       inspectorUrls = inspectorResult.urls;
     }
   } catch (error) {
-    failures.push(
-      formatDuplicateCheckUnavailableFailure("inspector", formatErrorDetail(error), true),
-    );
+    failures.push(formatDuplicateCheckUnavailableFailure("inspector", formatErrorDetail(error)));
   }
 
   let requireCacheKeys = [];
@@ -680,12 +768,12 @@ const checkEffectDuplicateInstancesImpl = (sources = {}) => {
     sources.loadedUrls !== undefined ? Array.from(sources.loadedUrls) : [...loadedModuleFileUrls];
 
   const candidates = [...inspectorUrls, ...requireCacheKeys, ...loadedUrls];
-  const seenRealPaths = new Set();
+  const seenDirRealPaths = new Set();
   const seenUnavailableErrors = new Set();
   for (const candidate of candidates) {
-    let enclosingMeta;
+    let match;
     try {
-      enclosingMeta = findEnclosingEffectPkgMetaForCandidate(candidate);
+      match = findEnclosingEffectPkgMetaForCandidate(candidate);
     } catch (error) {
       const failure = isDuplicateCheckLegError(error)
         ? error[DUPLICATE_CHECK_LEG_ERROR_TAG]
@@ -696,15 +784,15 @@ const checkEffectDuplicateInstancesImpl = (sources = {}) => {
       }
       continue;
     }
-    if (enclosingMeta === null || sameRealPath(enclosingMeta.realPath, OWN_EFFECT_REALPATH)) {
+    if (match === null || sameRealPath(match.meta.pkgDirRealPath, OWN_EFFECT_DIR_REALPATH)) {
       continue;
     }
-    const normalizedKey = normalizeComparablePath(enclosingMeta.realPath);
-    if (seenRealPaths.has(normalizedKey)) {
+    const normalizedKey = normalizeComparablePath(match.meta.pkgDirRealPath);
+    if (seenDirRealPaths.has(normalizedKey)) {
       continue;
     }
-    seenRealPaths.add(normalizedKey);
-    failures.push(formatDuplicateEffectFailure(enclosingMeta));
+    seenDirRealPaths.add(normalizedKey);
+    failures.push(formatDuplicateEffectFailure(match.meta, match.triggerFilePath));
   }
   return failures;
 };

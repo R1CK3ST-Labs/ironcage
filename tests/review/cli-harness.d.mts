@@ -342,16 +342,30 @@ export function probeEffectDuplicateRenamedNamelessVendored(): {
   readonly subPkgPost: CliResult;
   readonly namelessPre: CliResult;
   readonly namelessPost: CliResult;
+  readonly noPkgPre: CliResult;
+  readonly noPkgPost: CliResult;
+  readonly nmVendoredPre: CliResult;
+  readonly nmVendoredPost: CliResult;
   readonly vendoredPre: CliResult;
   readonly vendoredPost: CliResult;
-  readonly corruptAncestorPre: CliResult;
-  readonly corruptAncestorPost: CliResult;
+  readonly corruptInRangePre: CliResult;
+  readonly corruptInRangePost: CliResult;
+  readonly corruptAboveProjectPre: CliResult;
+  readonly corruptAboveProjectPost: CliResult;
   readonly singleControl: CliResult;
   readonly realPaths: {
     readonly rootEffectRealPath: string;
     readonly subEffectRealPath: string;
+    readonly subEffectEntryRealPath: string;
     readonly namelessEffectRealPath: string;
+    readonly namelessEffectEntryRealPath: string;
+    readonly noPkgEffectDirRealPath: string;
+    readonly noPkgEffectEntryRealPath: string;
+    readonly nmVendoredEffectRealPath: string;
+    readonly nmVendoredEffectEntryRealPath: string;
     readonly vendoredEffectRealPath: string;
+    readonly vendoredEffectEntryRealPath: string;
+    readonly corruptInRangePkgRealPath: string;
   };
 };
 
@@ -421,6 +435,24 @@ export function probeDeepUnlockedGlobalAliases(): {
 export function probeZodSetContentsVerification(): {
   readonly postPoison: CliResult;
   readonly prePoison: CliResult;
+};
+
+export function probeEffectDirectoryFalsePositivesR19(): {
+  readonly consumerEffectDirNoPkg: CliResult;
+  readonly consumerEffectDirNamedPkg: CliResult;
+  readonly depInternalLibEffectDir: CliResult;
+};
+
+export function probeEffectDuplicateBomAndBoundedWalkR19(): {
+  readonly supportsAllowInspector: boolean;
+  readonly bomConsumer: CliResult;
+  readonly corruptInRange: CliResult;
+  readonly node24LeastPrivilege: CliResult | null;
+  readonly node24InRangeDeniedPkg: CliResult | null;
+  readonly realPaths: {
+    readonly deniedPkgRealPath: string;
+    readonly corruptRangePkgRealPath: string;
+  };
 };
 
 export function captureHostConsoleCalls<T>(
