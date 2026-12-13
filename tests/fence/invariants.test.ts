@@ -131,6 +131,7 @@ import {
   probeUnlockedGlobalsAndSnapshotSemantics,
   probeZodDescribeAndMetaPostHardeningError,
   probeZodRegexesHardened,
+  probeZodSetContentsVerification,
   readRepoText,
   readText,
   runCliEntry,
@@ -5196,7 +5197,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(extRed.message).not.toContain("npm dedupe");
   }, 90_000);
 
-  it("deep-freezes >depth-12 Schema AST arrays/nodes without depth caps on library and bootstrap paths and fails closed on depth-14 discovery (R17-3)", () => {
+  it("deep-freezes >depth-12 Schema AST arrays/nodes without depth caps on library and bootstrap paths, fails closed on depth-14 discovery, and behaviourally freezes Pass-2 function singletons and nested graphs (R17-3, I-1)", () => {
     const res = probeDeepSingletonGraphHardened();
     const AttemptMsgSchema = z.object({
       threw: z.boolean(),
@@ -5228,7 +5229,71 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
         .nullable(),
     });
 
-    // (a) Behavioural assertions FIRST for both library and bootstrap-harden CLI paths
+    // (a) Pass-2 function-singleton behavioural freeze assertions under both hardenEffectPrimitives() and hardenRuntime() (I-1)
+    const FnSingletonSchema = z.object({
+      failedCount: z.number(),
+      pipeAssign: AttemptMsgSchema,
+      pipeDefine: AttemptMsgSchema,
+      effectMapAssign: AttemptMsgSchema,
+      effectMapDefine: AttemptMsgSchema,
+      schemaDecodeAssign: AttemptMsgSchema,
+      schemaDecodeDefine: AttemptMsgSchema,
+      preGraphPush: AttemptMsgSchema,
+      preGraphItemsLength: z.number(),
+    });
+    for (const [mode, childRes] of [
+      ["hardenEffectPrimitives", res.fnSingletonsPrimitives],
+      ["hardenRuntime", res.fnSingletonsRuntime],
+    ] as const) {
+      expect(childRes.status, `${mode}: ${childRes.stderr}`).toBe(0);
+      const fnRes = FnSingletonSchema.parse(JSON.parse(childRes.stdout.trim()));
+      expect(fnRes.failedCount, `${mode}: failedCount`).toBe(0);
+      expect(fnRes.pipeAssign.threw, `${mode}: pipe.__injected = 1 must throw`).toBe(true);
+      expect(fnRes.pipeAssign.errorName, `${mode}: pipeAssign errorName`).toBe("TypeError");
+      expect(
+        fnRes.pipeDefine.threw,
+        `${mode}: Object.defineProperty(pipe, '__injected') must throw`,
+      ).toBe(true);
+      expect(fnRes.pipeDefine.errorName, `${mode}: pipeDefine errorName`).toBe("TypeError");
+      expect(fnRes.effectMapAssign.threw, `${mode}: Effect.map.__injected = 1 must throw`).toBe(
+        true,
+      );
+      expect(fnRes.effectMapAssign.errorName, `${mode}: effectMapAssign errorName`).toBe(
+        "TypeError",
+      );
+      expect(
+        fnRes.effectMapDefine.threw,
+        `${mode}: Object.defineProperty(Effect.map, '__injected') must throw`,
+      ).toBe(true);
+      expect(fnRes.effectMapDefine.errorName, `${mode}: effectMapDefine errorName`).toBe(
+        "TypeError",
+      );
+      expect(
+        fnRes.schemaDecodeAssign.threw,
+        `${mode}: Schema.decodeUnknownSync.__injected = 1 must throw`,
+      ).toBe(true);
+      expect(fnRes.schemaDecodeAssign.errorName, `${mode}: schemaDecodeAssign errorName`).toBe(
+        "TypeError",
+      );
+      expect(
+        fnRes.schemaDecodeDefine.threw,
+        `${mode}: Object.defineProperty(Schema.decodeUnknownSync, '__injected') must throw`,
+      ).toBe(true);
+      expect(fnRes.schemaDecodeDefine.errorName, `${mode}: schemaDecodeDefine errorName`).toBe(
+        "TypeError",
+      );
+      expect(
+        fnRes.preGraphPush.threw,
+        `${mode}: Array.prototype.push on pre-attached Effect.map.__r18PreGraph.items must throw`,
+      ).toBe(true);
+      expect(fnRes.preGraphPush.errorName, `${mode}: preGraphPush errorName`).toBe("TypeError");
+      expect(
+        fnRes.preGraphItemsLength,
+        `${mode}: pre-attached graph items array length must stay 1`,
+      ).toBe(1);
+    }
+
+    // (b) Behavioural assertions for both library and bootstrap-harden CLI paths
     for (const [mode, childRes] of [
       ["library", res.library],
       ["bootstrap", res.bootstrap],
@@ -5306,7 +5371,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       `expected depth-14 discovery failure citing __r17_3_depth14Chain and [singleton.valueGraphExtensible], got: ${JSON.stringify(disc.failed)}`,
     ).toBeDefined();
     expect(depth14Failure?.label.endsWith(`.__r17_3_depth14Chain${".next".repeat(13)}`)).toBe(true);
-  }, 60_000);
+  }, 90_000);
 
   it("deep-freezes Zod config/memoizer/constants and seals z.core.util Sets with guarded Set.prototype mutators (R17-4, I-4)", () => {
     const res = probeZodDeepFreezeAndSealedSets();
@@ -5902,6 +5967,19 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(declaredKeys).toContain("isSupportedEffectVersion");
     expect(declaredKeys).toContain("enumerateEffectZeroAritySingletons");
     expect(declaredKeys).toContain("hasRawCollectionInternalSlot");
+    const lines = dtsText.split(/\r?\n/);
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      const line = lines[idx] ?? "";
+      const match = /^export\s+(?:const|function)\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/.exec(line);
+      if (match === null) {
+        continue;
+      }
+      const prevLine = (lines[idx - 1] ?? "").trim();
+      expect(
+        prevLine.endsWith("*/"),
+        `expected JSDoc comment immediately before export '${match[1] ?? ""}' in scripts/harden-intrinsics.d.mts`,
+      ).toBe(true);
+    }
   });
 
   it("issues one-shot CLI containment capability token, removes setActiveCliContainmentOverrides, and locks upgradeCliContainmentDefault post-hardening (R18-4)", () => {
@@ -6082,5 +6160,45 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       "fetch",
     ]);
     expect(parsedControls.mutatedOk).toBe(true);
+  }, 60_000);
+
+  it("verifies exact import-time Zod Set contents via bound Set.prototype.size/has and detects cross-realm vm poisoning (R18-3(c)(1))", () => {
+    const res = probeZodSetContentsVerification();
+    expect(res.postPoison.status, res.postPoison.stderr).toBe(0);
+    const PostSchema = z.object({
+      failedCount: z.number(),
+      beforePrimitive: z.boolean(),
+      beforePropertyKey: z.boolean(),
+      afterPrimitivePoisonPrimitive: z.boolean(),
+      afterPrimitivePoisonPropertyKey: z.boolean(),
+      afterPropertyKeyPoisonPropertyKey: z.boolean(),
+    });
+    const post = PostSchema.parse(JSON.parse(res.postPoison.stdout.trim()));
+    expect(post.failedCount).toBe(0);
+    expect(post.beforePrimitive).toBe(true);
+    expect(post.beforePropertyKey).toBe(true);
+    expect(
+      post.afterPrimitivePoisonPrimitive,
+      "inspectZodFreezeStatus()['zod.core.util.primitiveTypes'] must flip to false after cross-realm Set.prototype.add poisoning",
+    ).toBe(false);
+    expect(post.afterPrimitivePoisonPropertyKey).toBe(true);
+    expect(
+      post.afterPropertyKeyPoisonPropertyKey,
+      "inspectZodFreezeStatus()['zod.core.util.propertyKeyTypes'] must flip to false after cross-realm Set.prototype.add poisoning",
+    ).toBe(false);
+
+    expect(res.prePoison.status, res.prePoison.stderr).toBe(0);
+    const PreSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+    const pre = PreSchema.parse(JSON.parse(res.prePoison.stdout.trim()));
+    expect(
+      pre.threw,
+      "hardenRuntime() must fail closed when z.core.util.primitiveTypes is poisoned before hardening",
+    ).toBe(true);
+    expect(pre.errorName).toBe("Error");
+    expect(pre.message).toContain("zod.core.util.primitiveTypes");
   }, 60_000);
 });

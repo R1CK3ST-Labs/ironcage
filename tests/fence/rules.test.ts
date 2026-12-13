@@ -2901,6 +2901,74 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
           "",
         ].join("\n"),
       ],
+      [
+        "meta-borrowed Function.prototype.call.call on Array.prototype.splice",
+        [
+          'import { Schema } from "effect";',
+          "const ast = Schema.StandardSchemaV1FailureResult.ast;",
+          "if (ast._tag === 'Objects') {",
+          "  const sigs = ast.propertySignatures;",
+          "  Function.prototype.call.call(Array.prototype.splice, sigs, 0, 1);",
+          "}",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "meta-borrowed Function.prototype.apply.call on Array.prototype.splice",
+        [
+          'import { Schema } from "effect";',
+          "const ast = Schema.StandardSchemaV1FailureResult.ast;",
+          "if (ast._tag === 'Objects') {",
+          "  const sigs = ast.propertySignatures;",
+          "  Function.prototype.apply.call(Array.prototype.splice, sigs, [0, 1]);",
+          "}",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "bound meta-borrow Function.prototype.call.bind(Array.prototype.splice) invoked on imported AST array",
+        [
+          'import { Schema } from "effect";',
+          "const ast = Schema.StandardSchemaV1FailureResult.ast;",
+          "const c = Function.prototype.call.bind(Array.prototype.splice);",
+          "if (ast._tag === 'Objects') {",
+          "  const sigs = ast.propertySignatures;",
+          "  c(sigs, 0, 1);",
+          "}",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "tuple/array spread Array.prototype.splice.call(...args) on imported AST array",
+        [
+          'import { Schema } from "effect";',
+          "const ast = Schema.StandardSchemaV1FailureResult.ast;",
+          "if (ast._tag === 'Objects') {",
+          "  const sigs = ast.propertySignatures;",
+          "  const args: [typeof sigs, number, number] = [sigs, 0, 1];",
+          "  Array.prototype.splice.call(...args);",
+          "}",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
+      [
+        "empty-prefix spread Array.prototype.splice.call(...empty, sigs, 0, 1) on imported AST array",
+        [
+          'import { Schema } from "effect";',
+          "const ast = Schema.StandardSchemaV1FailureResult.ast;",
+          "if (ast._tag === 'Objects') {",
+          "  const sigs = ast.propertySignatures;",
+          "  const empty: [] = [];",
+          "  Array.prototype.splice.call(...empty, sigs, 0, 1);",
+          "}",
+          "export const ok = 1;",
+          "",
+        ].join("\n"),
+      ],
     ];
 
     for (const [label, code] of blockedCases) {
@@ -2920,6 +2988,8 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
       "splice.call(localArr, 0, 1);",
       "const sp = [].push;",
       "sp.apply(localArr, [4]);",
+      "const localArgs: [number[], number, number] = [localArr, 0, 1];",
+      "Array.prototype.splice.call(...localArgs);",
       "export const out = localArr.length;",
       "",
     ].join("\n");

@@ -374,6 +374,8 @@ export function probeDeepSingletonGraphHardened(): {
   readonly library: CliResult;
   readonly bootstrap: CliResult;
   readonly discoveryDepth14: CliResult;
+  readonly fnSingletonsPrimitives: CliResult;
+  readonly fnSingletonsRuntime: CliResult;
 };
 
 export function probeZodDeepFreezeAndSealedSets(): {
@@ -414,6 +416,11 @@ export function probeClosurePrivateSnapshotCollections(): {
 export function probeDeepUnlockedGlobalAliases(): {
   readonly aliases: CliResult;
   readonly controls: CliResult;
+};
+
+export function probeZodSetContentsVerification(): {
+  readonly postPoison: CliResult;
+  readonly prePoison: CliResult;
 };
 
 export function captureHostConsoleCalls<T>(

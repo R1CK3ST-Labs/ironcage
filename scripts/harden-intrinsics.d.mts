@@ -32,11 +32,20 @@ export const REGEXP_LEGACY_STATICS: readonly string[];
 export const EXPLICIT_INTRINSIC_NAMES: readonly string[];
 /** @internal */
 export const KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS: readonly string[];
+/**
+ * Host global names eligible to remain unlocked via `options.unlockedGlobals` when retaining
+ * their original import-time identity (`fetch`, `setTimeout`, `clearTimeout`, `setInterval`,
+ * `clearInterval`).
+ */
 export const UNLOCK_ELIGIBLE_HOST_GLOBALS: readonly string[];
 /** @internal */
 export const LOCKED_GLOBAL_CROWN_JEWELS: readonly string[];
 /** @internal */
 export const UNLOCKED_GLOBAL_BINDING_ALLOWLIST: readonly string[];
+/**
+ * Derived sorted denylist of intrinsic, Web/Node, crown-jewel, and provenance-discovered native
+ * `globalThis` bindings that cannot be left unlocked via `options.unlockedGlobals`.
+ */
 export const LOCKED_GLOBAL_DENYLIST: readonly string[];
 /** @internal */
 export const LOCKED_HOST_GLOBAL_NAMES: readonly string[];
@@ -118,6 +127,7 @@ export type HardenIntrinsicsOptions = HardenOptions;
  */
 export function hardenIntrinsics(options?: HardenOptions): HardenReport;
 
+/** Inspect freeze and descriptor-lock status across built-in intrinsics and `globalThis` bindings. */
 export function inspectIntrinsicFreezeStatus(options?: {
   readonly unlockedGlobals?: readonly string[];
 }): {
@@ -151,14 +161,18 @@ export function enumerateEffectZeroAritySingletons(): ReadonlyArray<readonly [st
 /** @internal */
 export function hasRawCollectionInternalSlot(val: unknown): boolean;
 
+/** Collect the deterministic Effect prototype, singleton-value, and `Context.Reference` hardening inventory. */
 export function collectEffectHardeningTargets(): readonly EffectHardeningTarget[];
 
+/** Harden Effect prototypes, exported singletons, `Context.empty()`, and `Context.Reference` instances. */
 export function hardenEffectPrimitives(): SubHardenReport;
 
+/** Inspect post-hardening freeze and descriptor-lock status across the Effect hardening inventory. */
 export function inspectEffectFreezeStatus(
   extraTargets?: ReadonlyArray<readonly [string, unknown]>,
 ): Readonly<Record<string, boolean>>;
 
+/** Walk reachable Effect namespaces and report any unhardened prototypes or singleton targets. */
 export function findUnhardenedReachableEffectPrototypes(): readonly {
   readonly label: string;
   readonly error: string;
@@ -170,16 +184,19 @@ export interface ZodHardeningTarget {
   readonly kind: "ctor" | "proto" | "value";
 }
 
+/** Collect the deterministic Zod constructor, prototype, and value hardening inventory. */
 export function collectZodHardeningTargets(): readonly ZodHardeningTarget[];
 
 export interface ZodHardenReport extends SubHardenReport {
   readonly sealedRegexes: readonly string[];
 }
 
+/** Freeze Zod config, memoizer, constructors, prototypes, registries, and read-only `z.core.util` sets. */
 export function hardenZodGlobals(options?: {
   readonly unlockedGlobals?: readonly string[];
 }): ZodHardenReport;
 
+/** Inspect post-hardening freeze, guarded `Set.prototype`, and exact `z.core.util` set-content status for Zod. */
 export function inspectZodFreezeStatus(
   extraTargets?: ReadonlyArray<readonly [string, unknown]>,
 ): Readonly<Record<string, boolean>>;

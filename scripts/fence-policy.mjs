@@ -1662,6 +1662,7 @@ export const fencePlugin = deepFreeze({
         const aliasedReflectMutators = new Set();
         const borrowedCollectionMutatorSyms = new Set();
         const borrowedArrayMutatorSyms = new Set();
+        const borrowedFunctionBorrowSyms = new Set();
         const protectedSymbols = new Set();
         const packageDerivedSymbols = new Set();
         const varLinks = [];
@@ -1679,6 +1680,7 @@ export const fencePlugin = deepFreeze({
         const mutationSites = [];
         const borrowedMutatorSites = [];
         const borrowedArrayMutatorCalls = [];
+        const boundArrayMutatorCallerCalls = [];
         const objectIntrospectionSites = [];
 
         const unwrapExpr = (node) => {
@@ -3917,17 +3919,20 @@ export const fencePlugin = deepFreeze({
                 FUNCTION_BORROW_METHODS.has(borrowProp) &&
                 node.arguments.length > 0
               ) {
-                const firstArg = node.arguments[0];
-                if (firstArg !== undefined) {
-                  const receiverArg =
-                    firstArg.type === "SpreadElement" ? firstArg.argument : firstArg;
-                  borrowedArrayMutatorCalls.push({
-                    reportNode: node,
-                    fnExpr: callee.object,
-                    receiverArg,
-                  });
-                }
+                borrowedArrayMutatorCalls.push({
+                  reportNode: node,
+                  fnExpr: callee.object,
+                  borrowProp,
+                  args: node.arguments,
+                });
               }
+            }
+            if (node.arguments.length > 0) {
+              boundArrayMutatorCallerCalls.push({
+                reportNode: node,
+                calleeExpr: callee,
+                args: node.arguments,
+              });
             }
             if (callee.type === "ArrowFunctionExpression" || callee.type === "FunctionExpression") {
               for (const ret of collectFunctionReturns(callee)) {
@@ -4378,6 +4383,184 @@ export const fencePlugin = deepFreeze({
               if (linkedExprs !== undefined) {
                 for (const linked of linkedExprs) {
                   if (isArrayMutatorExpr(linked, seen)) {
+                    return true;
+                  }
+                }
+              }
+            }
+          }
+          return false;
+        };
+
+        const isFunctionPrototypeExpr = (rawExpr) => {
+          const expr = unwrapExpr(rawExpr);
+          if (expr?.type !== "MemberExpression") {
+            return false;
+          }
+          const propName =
+            !expr.computed && expr.property.type === "Identifier"
+              ? expr.property.name
+              : staticStringOf(expr.property);
+          if (propName !== "prototype") {
+            return false;
+          }
+          const ctor = unwrapExpr(expr.object);
+          return ctor?.type === "Identifier" && ctor.name === "Function";
+        };
+
+        const isFunctionReceiverExpr = (rawExpr, seen = new Set()) => {
+          const expr = unwrapExpr(rawExpr);
+          if (expr === null || expr === undefined || seen.has(expr)) {
+            return false;
+          }
+          seen.add(expr);
+          if (
+            isFunctionPrototypeExpr(expr) ||
+            expr.type === "FunctionExpression" ||
+            expr.type === "ArrowFunctionExpression"
+          ) {
+            return true;
+          }
+          if (isArrayMutatorExpr(expr) || isFunctionBorrowMethodExpr(expr, seen)) {
+            return true;
+          }
+          if (checker !== null) {
+            const exprType = getTsType(expr);
+            if ((exprType?.getCallSignatures?.()?.length ?? 0) > 0) {
+              return true;
+            }
+          }
+          return false;
+        };
+
+        const isFunctionBorrowMethodExpr = (rawExpr, seen = new Set()) => {
+          const expr = unwrapExpr(rawExpr);
+          if (expr === null || expr === undefined || seen.has(expr)) {
+            return false;
+          }
+          seen.add(expr);
+          if (expr.type === "MemberExpression") {
+            const propName =
+              !expr.computed && expr.property.type === "Identifier"
+                ? expr.property.name
+                : staticStringOf(expr.property);
+            if (
+              propName !== null &&
+              FUNCTION_BORROW_METHODS.has(propName) &&
+              isFunctionReceiverExpr(expr.object, seen)
+            ) {
+              return true;
+            }
+          }
+          if (expr.type === "Identifier") {
+            const sym = getTsSymbol(expr);
+            if (sym !== undefined) {
+              if (borrowedFunctionBorrowSyms.has(sym)) {
+                return true;
+              }
+              const aliasExpr = fnAliasExprMap.get(sym);
+              if (aliasExpr !== undefined && isFunctionBorrowMethodExpr(aliasExpr, seen)) {
+                return true;
+              }
+              const linkedExprs = fnExprLinksBySym.get(sym);
+              if (linkedExprs !== undefined) {
+                for (const linked of linkedExprs) {
+                  if (isFunctionBorrowMethodExpr(linked, seen)) {
+                    return true;
+                  }
+                }
+              }
+            }
+          }
+          return false;
+        };
+
+        const containsArrayMutatorExpr = (rawExpr, seen = new Set()) => {
+          const expr = unwrapExpr(rawExpr);
+          if (expr === null || expr === undefined || seen.has(expr)) {
+            return false;
+          }
+          seen.add(expr);
+          if (isArrayMutatorExpr(expr)) {
+            return true;
+          }
+          if (expr.type === "ArrayExpression") {
+            return expr.elements.some((elem) => {
+              if (elem === null || elem === undefined) {
+                return false;
+              }
+              return containsArrayMutatorExpr(
+                elem.type === "SpreadElement" ? elem.argument : elem,
+                seen,
+              );
+            });
+          }
+          if (expr.type === "Identifier") {
+            const sym = getTsSymbol(expr);
+            if (sym !== undefined) {
+              const aliasExpr = fnAliasExprMap.get(sym);
+              if (aliasExpr !== undefined && containsArrayMutatorExpr(aliasExpr, seen)) {
+                return true;
+              }
+              const linkedExprs = fnExprLinksBySym.get(sym);
+              if (linkedExprs !== undefined) {
+                for (const linked of linkedExprs) {
+                  if (containsArrayMutatorExpr(linked, seen)) {
+                    return true;
+                  }
+                }
+              }
+            }
+          }
+          return false;
+        };
+
+        const isBoundArrayMutatorCallerExpr = (rawExpr, seen = new Set()) => {
+          const expr = unwrapExpr(rawExpr);
+          if (expr === null || expr === undefined || seen.has(expr)) {
+            return false;
+          }
+          seen.add(expr);
+          if (expr.type === "CallExpression") {
+            const callee = unwrapExpr(expr.callee);
+            if (callee?.type === "MemberExpression") {
+              const propName =
+                !callee.computed && callee.property.type === "Identifier"
+                  ? callee.property.name
+                  : staticStringOf(callee.property);
+              if (
+                propName === "bind" &&
+                isFunctionBorrowMethodExpr(callee.object) &&
+                expr.arguments.length >= 1
+              ) {
+                const firstArg = expr.arguments[0];
+                if (firstArg?.type === "SpreadElement") {
+                  if (
+                    expr.arguments.some((arg) =>
+                      containsArrayMutatorExpr(
+                        arg.type === "SpreadElement" ? arg.argument : arg,
+                      ),
+                    )
+                  ) {
+                    return true;
+                  }
+                } else if (firstArg !== undefined && isArrayMutatorExpr(firstArg)) {
+                  return true;
+                }
+              }
+            }
+          }
+          if (expr.type === "Identifier") {
+            const sym = getTsSymbol(expr);
+            if (sym !== undefined) {
+              const aliasExpr = fnAliasExprMap.get(sym);
+              if (aliasExpr !== undefined && isBoundArrayMutatorCallerExpr(aliasExpr, seen)) {
+                return true;
+              }
+              const linkedExprs = fnExprLinksBySym.get(sym);
+              if (linkedExprs !== undefined) {
+                for (const linked of linkedExprs) {
+                  if (isBoundArrayMutatorCallerExpr(linked, seen)) {
                     return true;
                   }
                 }
@@ -4879,6 +5062,34 @@ export const fencePlugin = deepFreeze({
                 }
               }
             }
+            if (node.id.type === "ObjectPattern" && isFunctionPrototypeExpr(init)) {
+              for (const prop of node.id.properties) {
+                if (prop.type !== "Property") {
+                  continue;
+                }
+                const keyName =
+                  !prop.computed && prop.key.type === "Identifier"
+                    ? prop.key.name
+                    : staticStringOf(prop.key);
+                const bindingId =
+                  prop.value.type === "Identifier"
+                    ? prop.value
+                    : prop.value.type === "AssignmentPattern" &&
+                        prop.value.left?.type === "Identifier"
+                      ? prop.value.left
+                      : null;
+                if (
+                  bindingId !== null &&
+                  keyName !== null &&
+                  FUNCTION_BORROW_METHODS.has(keyName)
+                ) {
+                  const valSym = getTsSymbol(bindingId);
+                  if (valSym !== undefined) {
+                    borrowedFunctionBorrowSyms.add(valSym);
+                  }
+                }
+              }
+            }
             if (
               node.id.type === "Identifier" &&
               init?.type === "CallExpression" &&
@@ -5100,17 +5311,20 @@ export const fencePlugin = deepFreeze({
                 FUNCTION_BORROW_METHODS.has(borrowProp) &&
                 node.arguments.length > 0
               ) {
-                const firstArg = node.arguments[0];
-                if (firstArg !== undefined) {
-                  const receiverArg =
-                    firstArg.type === "SpreadElement" ? firstArg.argument : firstArg;
-                  borrowedArrayMutatorCalls.push({
-                    reportNode: node,
-                    fnExpr: callee.object,
-                    receiverArg,
-                  });
-                }
+                borrowedArrayMutatorCalls.push({
+                  reportNode: node,
+                  fnExpr: callee.object,
+                  borrowProp,
+                  args: node.arguments,
+                });
               }
+            }
+            if (node.arguments.length > 0) {
+              boundArrayMutatorCallerCalls.push({
+                reportNode: node,
+                calleeExpr: callee,
+                args: node.arguments,
+              });
             }
             const callInfo = extractCallTargetAndArgs(node);
             if (callInfo !== null) {
@@ -5676,13 +5890,72 @@ export const fencePlugin = deepFreeze({
                 });
               }
             }
+            const isReceiverArgProtected = (args, targetIndex) => {
+              let firstSpreadIdx = -1;
+              for (let i = 0; i <= targetIndex && i < args.length; i += 1) {
+                if (args[i]?.type === "SpreadElement") {
+                  firstSpreadIdx = i;
+                  break;
+                }
+              }
+              if (firstSpreadIdx !== -1) {
+                for (let i = firstSpreadIdx; i < args.length; i += 1) {
+                  const arg = args[i];
+                  if (arg === undefined) {
+                    continue;
+                  }
+                  const rawArg = arg.type === "SpreadElement" ? arg.argument : arg;
+                  if (isProtectedExpr(rawArg)) {
+                    return true;
+                  }
+                }
+                return false;
+              }
+              const targetArg = args[targetIndex];
+              return targetArg !== undefined && isProtectedExpr(targetArg);
+            };
+            const reportedBorrowedArrayCallNodes = new Set();
+            const reportBorrowedArrayMutatorCall = (reportNode) => {
+              if (reportedBorrowedArrayCallNodes.has(reportNode)) {
+                return;
+              }
+              reportedBorrowedArrayCallNodes.add(reportNode);
+              context.report({
+                node: reportNode,
+                message:
+                  "Borrowing Array mutators via .call/.apply/.bind on imported bindings or Context service values is banned in src/.",
+              });
+            };
             for (const site of borrowedArrayMutatorCalls) {
-              if (isArrayMutatorExpr(site.fnExpr) && isProtectedExpr(site.receiverArg)) {
-                context.report({
-                  node: site.reportNode,
-                  message:
-                    "Borrowing Array mutators via .call/.apply/.bind on imported bindings or Context service values is banned in src/.",
-                });
+              if (isArrayMutatorExpr(site.fnExpr) && isReceiverArgProtected(site.args, 0)) {
+                reportBorrowedArrayMutatorCall(site.reportNode);
+                continue;
+              }
+              if (isFunctionBorrowMethodExpr(site.fnExpr)) {
+                const firstArg = site.args[0];
+                const hasMutator =
+                  firstArg?.type === "SpreadElement"
+                    ? site.args.some((arg) =>
+                        containsArrayMutatorExpr(
+                          arg.type === "SpreadElement" ? arg.argument : arg,
+                        ),
+                      )
+                    : firstArg !== undefined && isArrayMutatorExpr(firstArg);
+                const receiverProtected =
+                  firstArg?.type === "SpreadElement"
+                    ? isReceiverArgProtected(site.args, 0)
+                    : isReceiverArgProtected(site.args, 1);
+                if (hasMutator && receiverProtected) {
+                  reportBorrowedArrayMutatorCall(site.reportNode);
+                }
+              }
+            }
+            for (const site of boundArrayMutatorCallerCalls) {
+              if (
+                isBoundArrayMutatorCallerExpr(site.calleeExpr) &&
+                isReceiverArgProtected(site.args, 0)
+              ) {
+                reportBorrowedArrayMutatorCall(site.reportNode);
               }
             }
             for (const site of objectIntrospectionSites) {

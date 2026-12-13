@@ -6402,10 +6402,44 @@ export const probeDeepSingletonGraphHardened = () => {
     "}));",
   ].join("\n");
 
+  const makeFunctionSingletonScript = (mode) =>
+    [
+      'import { Effect, Schema, pipe } from "effect";',
+      `import { ${mode === "primitives" ? "hardenEffectPrimitives" : "hardenRuntime"} } from ${JSON.stringify(hardenUrl)};`,
+      "const attempt = (fn) => {",
+      "  try { fn(); return { threw: false, errorName: null, message: null }; }",
+      '  catch (e) { return { threw: true, errorName: e instanceof Error ? e.name : typeof e, message: e instanceof Error ? e.message : String(e) }; }',
+      "};",
+      'Effect.map.__r18PreGraph = { items: ["ok"] };',
+      mode === "primitives"
+        ? "const report = hardenEffectPrimitives();"
+        : "const report = hardenRuntime();",
+      "const pipeAssign = attempt(() => { pipe.__injected = 1; });",
+      'const pipeDefine = attempt(() => { Object.defineProperty(pipe, "__injected", { value: 1 }); });',
+      "const effectMapAssign = attempt(() => { Effect.map.__injected = 1; });",
+      'const effectMapDefine = attempt(() => { Object.defineProperty(Effect.map, "__injected", { value: 1 }); });',
+      "const schemaDecodeAssign = attempt(() => { Schema.decodeUnknownSync.__injected = 1; });",
+      'const schemaDecodeDefine = attempt(() => { Object.defineProperty(Schema.decodeUnknownSync, "__injected", { value: 1 }); });',
+      'const preGraphPush = attempt(() => { Array.prototype.push.call(Effect.map.__r18PreGraph.items, "x"); });',
+      "console.log(JSON.stringify({",
+      "  failedCount: report.failed.length,",
+      "  pipeAssign,",
+      "  pipeDefine,",
+      "  effectMapAssign,",
+      "  effectMapDefine,",
+      "  schemaDecodeAssign,",
+      "  schemaDecodeDefine,",
+      "  preGraphPush,",
+      "  preGraphItemsLength: Effect.map.__r18PreGraph.items.length,",
+      "}));",
+    ].join("\n");
+
   return {
     library: runSub(makeBehaviouralScript("library")),
     bootstrap: runSub(makeBehaviouralScript("bootstrap")),
     discoveryDepth14: runSub(discoveryDepth14Script),
+    fnSingletonsPrimitives: runSub(makeFunctionSingletonScript("primitives")),
+    fnSingletonsRuntime: runSub(makeFunctionSingletonScript("runtime")),
   };
 };
 
@@ -7865,5 +7899,72 @@ export const probeDeepUnlockedGlobalAliases = () => {
   return {
     aliases: run(aliasesScript),
     controls: run(controlsScript),
+  };
+};
+
+export const probeZodSetContentsVerification = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+
+  const postPoisonScript = [
+    'import vm from "node:vm";',
+    'import { z } from "zod";',
+    `import { hardenRuntime, inspectZodFreezeStatus } from ${JSON.stringify(hardenUrl)};`,
+    "const report = hardenRuntime();",
+    "const beforeStatus = inspectZodFreezeStatus();",
+    'vm.runInNewContext("Set.prototype.add").call(z.core.util.primitiveTypes, "__poisoned");',
+    "const afterPrimitivePoison = inspectZodFreezeStatus();",
+    'vm.runInNewContext("Set.prototype.add").call(z.core.util.propertyKeyTypes, "__poisoned");',
+    "const afterPropertyKeyPoison = inspectZodFreezeStatus();",
+    "console.log(JSON.stringify({",
+    "  failedCount: report.failed.length,",
+    '  beforePrimitive: beforeStatus["zod.core.util.primitiveTypes"],',
+    '  beforePropertyKey: beforeStatus["zod.core.util.propertyKeyTypes"],',
+    '  afterPrimitivePoisonPrimitive: afterPrimitivePoison["zod.core.util.primitiveTypes"],',
+    '  afterPrimitivePoisonPropertyKey: afterPrimitivePoison["zod.core.util.propertyKeyTypes"],',
+    '  afterPropertyKeyPoisonPropertyKey: afterPropertyKeyPoison["zod.core.util.propertyKeyTypes"],',
+    "}));",
+  ].join("\n");
+
+  const prePoisonScript = [
+    'import vm from "node:vm";',
+    'import { z } from "zod";',
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    'vm.runInNewContext("Set.prototype.add").call(z.core.util.primitiveTypes, "__poisoned");',
+    "let threw = false;",
+    "let errorName = null;",
+    "let message = null;",
+    "try {",
+    "  hardenRuntime();",
+    "} catch (e) {",
+    "  threw = true;",
+    '  errorName = e instanceof Error ? e.name : typeof e;',
+    '  message = e instanceof Error ? e.message : String(e);',
+    "}",
+    "console.log(JSON.stringify({ threw, errorName, message }));",
+  ].join("\n");
+
+  const run = (script) => {
+    const res = spawnSync(
+      process.execPath,
+      [CODEGEN_FLAG, "--input-type=module", "-e", script],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  };
+
+  return {
+    postPoison: run(postPoisonScript),
+    prePoison: run(prePoisonScript),
   };
 };

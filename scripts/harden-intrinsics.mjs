@@ -2157,6 +2157,10 @@ const AUTHENTIC_SET_FACADE_DEFAULT_FNS = new WeakMap();
 
 const mapProtoHas = Map.prototype.has;
 const setProtoHas = Set.prototype.has;
+const setProtoSizeGetter = Object.getOwnPropertyDescriptor(Set.prototype, "size")?.get;
+const setProtoValues = Set.prototype.values;
+const boundSetSize = (setObj) =>
+  typeof setProtoSizeGetter === "function" ? setProtoSizeGetter.call(setObj) : -1;
 const weakMapProtoHas = WeakMap.prototype.has;
 const weakSetProtoHas = WeakSet.prototype.has;
 const weakSetProtoAdd = WeakSet.prototype.add;
@@ -2299,11 +2303,47 @@ const isSealedRawSet = (val) => {
   return true;
 };
 
-const sealReadOnlySet = (setObj, label, frozen, failed) => {
+const snapshotRawSetContents = (setObj) => {
+  if (!isRawSet(setObj)) {
+    return null;
+  }
+  try {
+    return Object.freeze(Array.from(setProtoValues.call(setObj)));
+  } catch {
+    return null;
+  }
+};
+
+const ZOD_PRIMITIVE_TYPES_BASELINE = snapshotRawSetContents(z.core?.util?.primitiveTypes);
+const ZOD_PROPERTY_KEY_TYPES_BASELINE = snapshotRawSetContents(z.core?.util?.propertyKeyTypes);
+
+const hasExactRawSetContents = (setObj, expectedMembers) => {
+  if (expectedMembers === null || !isRawSet(setObj)) {
+    return false;
+  }
+  if (boundSetSize(setObj) !== expectedMembers.length) {
+    return false;
+  }
+  for (const member of expectedMembers) {
+    if (!setProtoHas.call(setObj, member)) {
+      return false;
+    }
+  }
+  return true;
+};
+
+const sealReadOnlySet = (setObj, label, frozen, failed, expectedMembers = null) => {
   if (!isRawSet(setObj)) {
     failed.push({
       label,
       error: `Post-hardening Zod verification failed: ${label} is not a raw Set`,
+    });
+    return;
+  }
+  if (expectedMembers !== null && !hasExactRawSetContents(setObj, expectedMembers)) {
+    failed.push({
+      label,
+      error: `Post-hardening Zod verification failed: ${label} contents differ from import-time baseline`,
     });
     return;
   }
@@ -3011,12 +3051,19 @@ export const hardenZodGlobals = (options = {}) => {
     }
   }
   if (z.core?.util !== null && z.core?.util !== undefined && typeof z.core.util === "object") {
-    sealReadOnlySet(z.core.util.primitiveTypes, "zod.core.util.primitiveTypes", frozen, failed);
+    sealReadOnlySet(
+      z.core.util.primitiveTypes,
+      "zod.core.util.primitiveTypes",
+      frozen,
+      failed,
+      ZOD_PRIMITIVE_TYPES_BASELINE,
+    );
     sealReadOnlySet(
       z.core.util.propertyKeyTypes,
       "zod.core.util.propertyKeyTypes",
       frozen,
       failed,
+      ZOD_PROPERTY_KEY_TYPES_BASELINE,
     );
   }
   if (z.core !== null && z.core !== undefined && typeof z.core === "object") {
@@ -5528,8 +5575,12 @@ export const inspectZodFreezeStatus = (extraTargets = []) => {
     Set.prototype.delete === guardedSetDelete &&
     Set.prototype.clear === guardedSetClear &&
     Object.isFrozen(Set.prototype);
-  frozenStatus["zod.core.util.primitiveTypes"] = isSealedRawSet(z.core?.util?.primitiveTypes);
-  frozenStatus["zod.core.util.propertyKeyTypes"] = isSealedRawSet(z.core?.util?.propertyKeyTypes);
+  frozenStatus["zod.core.util.primitiveTypes"] =
+    isSealedRawSet(z.core?.util?.primitiveTypes) &&
+    hasExactRawSetContents(z.core?.util?.primitiveTypes, ZOD_PRIMITIVE_TYPES_BASELINE);
+  frozenStatus["zod.core.util.propertyKeyTypes"] =
+    isSealedRawSet(z.core?.util?.propertyKeyTypes) &&
+    hasExactRawSetContents(z.core?.util?.propertyKeyTypes, ZOD_PROPERTY_KEY_TYPES_BASELINE);
   frozenStatus["zod.core.util.allowsEval"] =
     z.core?.util?.allowsEval !== null &&
     z.core?.util?.allowsEval !== undefined &&
