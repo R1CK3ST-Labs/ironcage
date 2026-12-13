@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Quality gate for AI-written TypeScript: a locked AST fence, classified data, and an independent BYOK reviewer.",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.15.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

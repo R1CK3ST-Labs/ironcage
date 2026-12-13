@@ -51,6 +51,7 @@ import {
   allocateUniqueInventoryLabel,
   DISCOVERY_EFFECT_NAMESPACE_NAMES,
   EXPLICIT_INTRINSIC_NAMES,
+  installEffectDuplicateLoadHook,
   isSupportedEffectVersion,
   SKIPPED_PROTOTYPES,
   SUPPORTED_EFFECT_RANGE,
@@ -5627,6 +5628,25 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(res.throwDeprecation.status, res.throwDeprecation.stderr).toBe(0);
     expect(res.throwDeprecation.stderr).toBe("");
   }, 120_000);
+
+  it("fails closed in installEffectDuplicateLoadHook when node:module.registerHooks is unavailable and registers load hook when present (R18-1)", () => {
+    const dummyHook = (): unknown => undefined;
+    expect(() => installEffectDuplicateLoadHook({}, dummyHook)).toThrow(Error);
+    expect(() => installEffectDuplicateLoadHook({}, dummyHook)).toThrow(/Node\.js >=22\.15\.0/);
+    expect(() => installEffectDuplicateLoadHook({}, dummyHook)).toThrow(/registerHooks/);
+
+    let receivedHooks: unknown = null;
+    const sentinelHandle = { deregister: (): void => undefined };
+    const stubMod = {
+      registerHooks: (hooks: unknown): unknown => {
+        receivedHooks = hooks;
+        return sentinelHandle;
+      },
+    };
+    const returned = installEffectDuplicateLoadHook(stubMod, dummyHook);
+    expect(returned).toBe(sentinelHandle);
+    expect(receivedHooks).toEqual({ load: dummyHook });
+  });
 
   it("reconciles scripts/harden-intrinsics.d.mts runtime value exports 1-to-1 with scripts/harden-intrinsics.mjs (I-3)", () => {
     const runtimeKeys = Object.keys(hardenIntrinsicsModule).sort((a, b) =>

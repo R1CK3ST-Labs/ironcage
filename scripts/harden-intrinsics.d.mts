@@ -5,6 +5,11 @@ export const SUPPORTED_EFFECT_RANGE: string;
 /** @internal */
 export function isSupportedEffectVersion(version: unknown, range?: string): boolean;
 /** @internal */
+export function installEffectDuplicateLoadHook(
+  mod?: { readonly registerHooks?: unknown },
+  hookFn?: (...args: readonly unknown[]) => unknown,
+): unknown;
+/** @internal */
 export const DISCOVERY_EFFECT_NAMESPACE_NAMES: readonly string[];
 /** @internal */
 export const VALUE_FREEZE_EXEMPT_GLOBALS: readonly string[];

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { createRequire, registerHooks } from "node:module";
+import * as nodeModule from "node:module";
+const { createRequire } = nodeModule;
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as EffectPkg from "effect";
@@ -386,24 +387,34 @@ const checkLoadedPathForDuplicateEffect = (urlOrPath) => {
   return formatDuplicateEffectFailure(enclosingMeta);
 };
 
-if (typeof registerHooks === "function") {
-  registerHooks({
-    load(url, context, nextLoad) {
-      if (typeof url === "string" && url.startsWith("file://")) {
-        if (hardeningCompleted) {
-          const duplicateFailure = checkLoadedPathForDuplicateEffect(url);
-          if (duplicateFailure !== null) {
-            throw formatHardenFailureError(duplicateFailure);
-          }
-        }
-        const loaded = nextLoad(url, context);
-        loadedModuleFileUrls.add(url);
-        return loaded;
+const effectDuplicateLoadHook = (url, context, nextLoad) => {
+  if (typeof url === "string" && url.startsWith("file://")) {
+    if (hardeningCompleted) {
+      const duplicateFailure = checkLoadedPathForDuplicateEffect(url);
+      if (duplicateFailure !== null) {
+        throw formatHardenFailureError(duplicateFailure);
       }
-      return nextLoad(url, context);
-    },
-  });
-}
+    }
+    const loaded = nextLoad(url, context);
+    loadedModuleFileUrls.add(url);
+    return loaded;
+  }
+  return nextLoad(url, context);
+};
+
+export const installEffectDuplicateLoadHook = (
+  mod = nodeModule,
+  hookFn = effectDuplicateLoadHook,
+) => {
+  if (typeof mod?.registerHooks !== "function") {
+    throw new Error(
+      `ironcage/harden requires Node.js >=22.15.0 (node:module.registerHooks is unavailable on ${process.version})`,
+    );
+  }
+  return mod.registerHooks({ load: hookFn });
+};
+
+installEffectDuplicateLoadHook();
 
 const collectInspectorLoadedScriptUrls = () => {
   const urls = [];
