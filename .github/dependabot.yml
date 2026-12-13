@@ -10,12 +10,13 @@ updates:
       # A major bump fails npm ci until that peer range moves.
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
-      # Majors track Node majors. engines and CI stay on Node 22.
+      # Majors track Node majors; engines require Node 22.15.0 or newer, CI verify runs Node 22.15.0, 22 and 24, and review.yml and effect-newest-in-range run Node 22.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
       # Runtime hardening is coupled to effect internals; the supported range is
       # ">=4.1.4 <4.1.7" (package.json peerDependencies and SUPPORTED_EFFECT_RANGE).
       # Bumps outside this range fail closed and require docs/threat-model.md#upgrading-effect.
+      # Note: this ignore also suppresses Dependabot security update PRs for effect >= 4.1.7; watch GitHub security alerts and npm audit manually.
       - dependency-name: "effect"
         versions: [">= 4.1.7"]
   - package-ecosystem: github-actions
