@@ -4,7 +4,7 @@ Thanks for working on Ironcage. The project is a quality gate for AI-written Typ
 
 ## Setup
 
-Node.js 22 or newer.
+Node.js 22.15.0 or newer.
 
 ```bash
 git clone https://github.com/THE-R1CK3ST-RICK/ironcage.git
@@ -51,7 +51,7 @@ Commit the updated lock with the change. Do not add a switch that skips the chec
 - Run `npm run ci` before you push.
 - Do not commit `.env` files, keys, tokens, or `ironcage.author.json` values that belong to a private session you did not mean to publish. The manifest format is public; a real session id is your choice to commit.
 - Describe the user-visible change and how you tested it.
-- Merges into `main` are **squash-merge only** (preserving commit-pinned `.gitleaks.toml` allowlist entries such as `4798f92` and `f8020d8`, since rebase-merge or history-rewriting reverts would invalidate pinned commit hashes).
+- Merges into `main` are **squash-merge only**: a squash commit carries only the final tree onto `main`, so intermediate commits (such as commit-pinned `.gitleaks.toml` allowlist entries like `4798f92`) never enter `main` history and remain inert on `main`, keeping `gitleaks` on `main` green; reverting the single squash commit is safe because `.gitleaks.toml` and the final tree revert together (whereas a plain merge commit followed by `git revert -m 1` would revert `.gitleaks.toml` while leaving the intermediate commit in `main` history, turning `gitleaks` red).
 - `@THE-R1CK3ST-RICK` is the code owner in `.github/CODEOWNERS`. Maintainer branch protection on `main` must require a pull request, the CI checks, and a review from code owners so `.github/CODEOWNERS` blocks a merge (`.gitleaks.toml` is read from the pull request checkout in CI, so code-owner review is what protects it). Until branch protection is turned on, request code-owner review anyway.
 
 ### Citadel Sentinel Standard v2.0.1 (Pilot)

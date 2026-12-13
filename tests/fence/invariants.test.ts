@@ -1833,6 +1833,12 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
         "pins `effect` to the exact tested version",
         "registerCliContainmentHook()",
         ">=4.1.4 <4.2.0",
+        "22 or newer",
+        "derived dynamically from SUPPORTED_EFFECT_RANGE",
+        "one-time process startup",
+        "INITIAL_GLOBAL_VALUE_SNAPSHOT",
+        "INITIAL_ELIGIBLE_HOST_GLOBAL_VALUES",
+        "unbounded nested",
       ]) {
         expect(docText, `${docName} must not contain stale claim: ${bannedClaim}`).not.toContain(
           bannedClaim,
@@ -1848,9 +1854,30 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       ).not.toContain("all 29");
     }
 
-    // R16-8 / R17-8(a): exact byte-identical discovery-walk & hardening scope sentence across all 4 security docs
+    // R18-1(4): Node.js 22.15.0 or newer floor across install/check docs
+    for (const [docName, docText] of [
+      ["README.md", readme],
+      ["CONTRIBUTING.md", contributing],
+      ["docs/walkthrough.md", walkthrough],
+    ] as const) {
+      expect(docText, `${docName} must state Node.js 22.15.0 or newer (R18-1)`).toContain(
+        "Node.js 22.15.0 or newer",
+      );
+      expect(docText, `${docName} must not state Node.js 22 or newer (R18-1)`).not.toContain(
+        "22 or newer",
+      );
+    }
+    expect(changelog, "CHANGELOG.md must document >=22.15.0 floor and CI matrix leg (R18-1)").toContain(
+      "lint, typecheck, test, fence lock (22.15.0)",
+    );
+
+    // R16-8 / R17-8(a) / R18-3(a) / I-5: exact byte-identical discovery-walk & hardening scope sentence across all 4 security docs
     const synchronizedDiscoveryWalkWording =
-      '`collectEffectHardeningTargets()` builds the 8,509-target Effect hardening inventory (`228` `tamed-proto`, `8,252` `value`, `29` `context-ref` in `effect@4.1.4`, with unbounded singleton and `Schema` `.ast` value-graph freezing plus deep-frozen `CLI_CONTAINMENT_LAYER` / `CONTAINED_CONFIG_PROVIDER` / `CONTAINED_LOGGER_LAYER` / `silentConsole`) and `collectZodHardeningTargets()` builds the 1,792-target Zod hardening inventory (`185` `ctor`, `187` `proto`, `1,420` `value`, including deep-frozen `z.config()` `memoizer`/`alloc`/`guard`/`attach`/`localeError`, `z.core.util.allowsEval`, `BIGINT_FORMAT_RANGES`, `NUMBER_FORMAT_RANGES`, `z.TimePrecision`, `z.ZodFirstPartyTypeKind`, `z.ZodIssueCode`, `z.core.version`, and sealed `z.core.util.primitiveTypes` & `z.core.util.propertyKeyTypes` via guarded `Set.prototype.{add,delete,clear}` backed by `SEALED_RAW_SETS`), while `findUnhardenedReachableEffectPrototypes()` walks all `EffectPkg` module exports (`DISCOVERY_EFFECT_NAMESPACE_NAMES`, derived from canonical `ALLOWED_SRC_EFFECT_IMPORTS` plus every remaining `EffectPkg` `Module` namespace, skipping native built-in stop prototypes and ephemeral probe objects) — including every exported function and non-Module object singleton value (such as `Schema.String` and unbounded nested `.ast`/value graphs) and every dynamically enumerated zero-argument singleton factory result — plus the public `Effect.*` combinator surface (with non-Exit probes, excluding `run*`/`fork*` runners and unexported private factories), the seeded synchronous collection/factory samples (`HashMap` HAMT internal node prototypes `Node`/`EmptyNode`/`LeafNode`/`IndexedNode`/`CollisionNode`/`ArrayNode`, `HashSet`, `Trie`, `MutableHashMap`), and every `Context.Reference` export (29 in `effect@4.1.4`) together with its cached default value (12 frozen object/array/class defaults including `Clock.Clock`/`ClockImpl.prototype` and `References.Scheduler`/`MixedScheduler.prototype`), replacing `Context.empty()` `base`/`_flat`, `z.globalRegistry` `_map`/`_idmap`, `Logger.CurrentLoggers`, and `ErrorReporter.CurrentErrorReporters` with frozen read-only collection facades (plain frozen objects with no `Map`/`Set`/`WeakMap`/`WeakSet` internal slots so borrowed `.call` mutators throw `TypeError`, verified by the post-hardening raw-collection internal-slot check and `Context.empty().mapUnsafe.size === 0`), failing closed (`ironcage/harden check failed (...)`) if any prototype, exported function or singleton value, zero-argument factory singleton value, `Context.Reference` descriptor lock, cached default, or `~effect/Effect/evaluate` carrier across that walked and sampled surface remains extensible, writable, or configurable; explicit accepted residuals are `Metric.MetricRegistry` default `Map` (mutated in place by `Metric` updates; wrapper is non-extensible only and its `Map` entries remain mutable), `Console.Console` (`globalThis.console`, in `VALUE_FREEZE_EXEMPT_GLOBALS`), `Error.stackTraceLimit`, `z.regexes.*` `lastIndex`, `globalThis["~effect/Fiber/currentFiber"]`, and unseeded data-dependent private classes outside the sampled factory surface.';
+      '`collectEffectHardeningTargets()` builds the 8,509-target Effect hardening inventory (`228` `tamed-proto`, `8,252` `value`, `29` `context-ref` in `effect@4.1.4`, walking own data-property graphs via `Reflect.ownKeys` data descriptors across exported singletons and `Schema` `.ast` value graphs plus deep-frozen `CLI_CONTAINMENT_LAYER` / `CONTAINED_CONFIG_PROVIDER` / `CONTAINED_LOGGER_LAYER` / `silentConsole`) and `collectZodHardeningTargets()` builds the 1,792-target Zod hardening inventory (`185` `ctor`, `187` `proto`, `1,420` `value`, including deep-frozen `z.config()` `memoizer`/`alloc`/`guard`/`attach`/`localeError`, `z.core.util.allowsEval`, `BIGINT_FORMAT_RANGES`, `NUMBER_FORMAT_RANGES`, `z.TimePrecision`, `z.ZodFirstPartyTypeKind`, `z.ZodIssueCode`, `z.core.version`, and sealed `z.core.util.primitiveTypes` & `z.core.util.propertyKeyTypes` via guarded `Set.prototype.{add,delete,clear}` backed by `SEALED_RAW_SETS` with exact membership contents verified by `inspectZodFreezeStatus()`), while `findUnhardenedReachableEffectPrototypes()` walks own data-property graphs (`Reflect.ownKeys` data descriptors) across all `EffectPkg` module exports (`DISCOVERY_EFFECT_NAMESPACE_NAMES`, derived from canonical `ALLOWED_SRC_EFFECT_IMPORTS` plus every remaining `EffectPkg` `Module` namespace, skipping native built-in stop prototypes and ephemeral probe objects) — including every exported function and non-Module object singleton value (such as `Schema.String` and own data-property `.ast`/value graphs) and every dynamically enumerated zero-argument singleton factory result — plus the public `Effect.*` combinator surface (with non-Exit probes, excluding `run*`/`fork*` runners and unexported private factories), the seeded synchronous collection/factory samples (`HashMap` HAMT internal node prototypes `Node`/`EmptyNode`/`LeafNode`/`IndexedNode`/`CollisionNode`/`ArrayNode`, `HashSet`, `Trie`, `MutableHashMap`), and every `Context.Reference` export (29 in `effect@4.1.4`) together with its cached default value (12 frozen object/array/class defaults including `Clock.Clock`/`ClockImpl.prototype` and `References.Scheduler`/`MixedScheduler.prototype`), replacing `Context.empty()` `base`/`_flat`, `z.globalRegistry` `_map`/`_idmap`, `Logger.CurrentLoggers`, and `ErrorReporter.CurrentErrorReporters` with frozen read-only collection facades (plain frozen objects with no `Map`/`Set`/`WeakMap`/`WeakSet` internal slots so borrowed `.call` mutators throw `TypeError`, verified by the post-hardening raw-collection internal-slot check and `Context.empty().mapUnsafe.size === 0`), failing closed (`ironcage/harden check failed (...)`) if any walked own data-property prototype, exported function or singleton value, zero-argument factory singleton value, `Context.Reference` descriptor lock, cached default, or `~effect/Effect/evaluate` carrier across that walked and sampled surface remains extensible, writable, or configurable; explicit accepted residuals are `Metric.MetricRegistry` default `Map` (mutated in place by `Metric` updates; wrapper is non-extensible only and its `Map` entries remain mutable), `Console.Console` (`globalThis.console`, in `VALUE_FREEZE_EXEMPT_GLOBALS`), host intrinsics in `VALUE_FREEZE_EXEMPT_GLOBALS` / `UNLOCKED_GLOBAL_BINDING_ALLOWLIST`, `Context.Reference` `.prototype` objects, prototype member functions on `"tamed-proto"` targets, accessor-reached lazy graphs (such as `Terminal.QuitError` static fields and `.ast`), `Error.stackTraceLimit`, `z.regexes.*` `lastIndex`, `globalThis["~effect/Fiber/currentFiber"]`, unseeded data-dependent private classes outside the sampled factory surface, recursive walk depth versus V8 call-stack limit and breadth cost on pathologically deep/wide chains, cross-realm (`node:vm`) or pre-import-captured `Set.prototype` mutators (noting `inspectZodFreezeStatus()` verifies exact `z.core.util.primitiveTypes` and `z.core.util.propertyKeyTypes` membership contents post-hardening), and cross-module / arbitrary higher-order parameter indirection on borrowed `Array` mutators in static lint (backed at runtime by `hardenRuntime()` deep-freezing Effect/Zod arrays).';
+
+    // R18-2(4) / R18-3(b) / R18-3(f): exact byte-identical duplicate-check fail-closed & blind-spots wording across all 4 security docs
+    const synchronizedDuplicateCheckWording =
+      '`hardenRuntime()` fails closed on `effect.unsupportedVersion` (outside `>=4.1.4 <4.1.7`, emitted before/without `Context.Reference` errors), `effect.duplicateInstance` (loaded-only detection of a second resolved `effect` copy via V8 `node:inspector` `Debugger.scriptParsed`, CJS `require.cache`, and `module.registerHooks` `load` guard — identifying both `package.json` `name === "effect"` and enclosing `effect` directories including missing, nameless, or renamed `package.json` copies, with no `cwd`/`argv[1]` disk probing and showing the dedupe hint only when both realpaths share the same outermost `node_modules` parent or a common npm workspace root), or `effect.duplicateCheckUnavailable` (with zero opt-out flag, option, or environment variable) whenever `node:inspector` or any duplicate-check leg is unavailable or denied — including `node --permission` without `--allow-inspector` (empirically, Node 22.x `--permission` has no `--allow-inspector` flag, whereas Node 24+ supports `--allow-inspector`) and custom `--without-inspector` Node builds; the only remaining blind spots are (i) `node:worker_threads` workers (which run in separate isolates and do not inherit synchronous `module.registerHooks` unless each worker imports and runs `ironcage/harden` itself), and (ii) single-file pre-bundled/inlined copies executed from a non-`effect` path with no `effect` directory or `effect` `package.json` metadata on disk.';
 
     for (const [docName, docText] of [
       ["README.md", readme],
@@ -1858,15 +1885,23 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       ["docs/threat-model.md", threatModel],
       ["docs/fence-lock.md", fenceLockDoc],
     ] as const) {
-      expect(docText, `${docName} must include exact R17-8(a) discovery-walk wording`).toContain(
+      expect(docText, `${docName} must include exact R18-3(a) discovery-walk wording`).toContain(
         synchronizedDiscoveryWalkWording,
+      );
+      expect(docText, `${docName} must include exact R18-2(4)/R18-3(b) duplicate-check wording`).toContain(
+        synchronizedDuplicateCheckWording,
       );
       expect(docText, `${docName} must document Metric.MetricRegistry residual`).toContain(
         "Metric.MetricRegistry",
       );
-      expect(docText, `${docName} must document INITIAL_GLOBAL_VALUE_SNAPSHOT (R16-6)`).toContain(
-        "INITIAL_GLOBAL_VALUE_SNAPSHOT",
-      );
+      expect(
+        docText,
+        `${docName} must document closure-private isInitialGlobalSnapshotValue predicate (R18-5)`,
+      ).toContain("isInitialGlobalSnapshotValue");
+      expect(
+        docText,
+        `${docName} must document closure-private getInitialEligibleHostGlobalValue predicate (R18-5)`,
+      ).toContain("getInitialEligibleHostGlobalValue");
       expect(docText, `${docName} must document ZOD_IMPORT_GLOBAL_VALUES (R17-7)`).toContain(
         "ZOD_IMPORT_GLOBAL_VALUES",
       );
@@ -1874,12 +1909,20 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
         docText,
         `${docName} must document internalized scripts/effect-containment.mjs private WeakMap containment registry (R17-5)`,
       ).toContain("internalized `scripts/effect-containment.mjs` private `WeakMap` containment registry");
+      expect(
+        docText,
+        `${docName} must document one-shot CLI containment capability token (R18-4)`,
+      ).toContain("one-shot capability token");
       expect(docText, `${docName} must document SEALED_RAW_SETS (R17-4)`).toContain(
         "SEALED_RAW_SETS",
       );
       expect(docText, `${docName} must document Debugger.scriptParsed duplicate detection (R17-2)`).toContain(
         "Debugger.scriptParsed",
       );
+      expect(
+        docText,
+        `${docName} must document kept identical to SUPPORTED_EFFECT_RANGE (R18-3(e))`,
+      ).toContain("kept identical to `SUPPORTED_EFFECT_RANGE` and enforced by `tests/fence/invariants.test.ts`");
       // R15-5 + R15-2: every Context.Reference export (29 in effect@4.1.4) locked & frozen, 0 writable for cli-runtime
       expect(
         docText,
@@ -1934,6 +1977,9 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       expect(docText, `${docName} must document effect.duplicateInstance`).toContain(
         "effect.duplicateInstance",
       );
+      expect(docText, `${docName} must document effect.duplicateCheckUnavailable (R18-2)`).toContain(
+        "effect.duplicateCheckUnavailable",
+      );
       expect(docText, `${docName} must document Dependabot effect ignore`).toContain(
         ".github/dependabot.yml",
       );
@@ -1951,7 +1997,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       "SUPPORTED_EFFECT_RANGE",
     );
 
-    // I-6 + R17-8(b): discrete Behaviour changes, Compatibility, and Startup cost sections
+    // I-6 + R17-8(b) + R18-3(c): discrete Behaviour changes, Compatibility, and same-machine Startup & Set.add tables
     expect(changelog, "CHANGELOG.md must include ### Behaviour changes subsection").toContain(
       "### Behaviour changes",
     );
@@ -1959,21 +2005,34 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       "### Compatibility",
     );
     for (const [docName, docText] of [
+      ["README.md", readme],
       ["CHANGELOG.md", changelog],
       ["docs/threat-model.md", threatModel],
     ] as const) {
-      expect(docText, `${docName} must include R17-8(b) Startup cost note`).toContain(
-        "**Startup cost:**",
+      expect(docText, `${docName} must include same-machine v22.15.0 measurement (R18-3(c))`).toContain(
+        "v22.15.0",
       );
-      expect(docText, `${docName} Startup cost note must include Node v22.22.3 measurement`).toContain(
-        "v22.22.3",
+      expect(docText, `${docName} must include same-machine v22.24.0 measurement (R18-3(c))`).toContain(
+        "v22.24.0",
       );
-      expect(docText, `${docName} Startup cost note must include Node v26.7.0 measurement`).toContain(
-        "v26.7.0",
+      expect(docText, `${docName} must include same-machine v24.24.0 measurement (R18-3(c))`).toContain(
+        "v24.24.0",
+      );
+      expect(docText, `${docName} must include abd73585 comparison baseline (R18-3(c))`).toContain(
+        "abd73585",
+      );
+      expect(docText, `${docName} must document Set.prototype.add.toString() side effect (R18-3(c))`).toContain(
+        "Set.prototype.add.toString()",
       );
     }
+    for (const [docName, docText] of [
+      ["CHANGELOG.md", changelog],
+      ["docs/threat-model.md", threatModel],
+    ] as const) {
+      expect(docText, `${docName} must include Startup cost note`).toContain("**Startup cost:**");
+    }
 
-    // R17-12: squash-merge only + CODEOWNERS branch protection maintainer policy
+    // R17-12 / R18-7: squash-merge only + CODEOWNERS branch protection maintainer policy
     for (const [docName, docText] of [
       ["docs/launch-checklist.md", launchChecklist],
       ["CONTRIBUTING.md", contributing],
@@ -1989,6 +2048,25 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       expect(docText, `${docName} must reference .gitleaks.toml commit pinning (R17-12)`).toContain(
         ".gitleaks.toml",
       );
+      expect(docText, `${docName} must not cite unrelated f8020d8 in squash-merge rationale (R18-7)`).not.toContain(
+        "f8020d8",
+      );
+      expect(docText, `${docName} must explain git revert -m 1 merge-commit rollback hazard (R18-7)`).toContain(
+        "git revert -m 1",
+      );
+    }
+    for (const checkName of [
+      "lint, typecheck, test, fence lock (22.15.0)",
+      "lint, typecheck, test, fence lock (22)",
+      "lint, typecheck, test, fence lock (24)",
+      "effect newest in-range",
+      "gitleaks",
+      "semgrep",
+    ]) {
+      expect(
+        launchChecklist,
+        `docs/launch-checklist.md must list required check name ${checkName} (R18-7)`,
+      ).toContain(checkName);
     }
 
     // R16-10 + I-5: 38 LOCK_FILES and side-effect-free fence-constants / neutral effect-containment docs
