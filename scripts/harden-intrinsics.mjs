@@ -11,10 +11,12 @@ import {
   CONTAINED_CONFIG_PROVIDER,
   CONTAINED_LOGGER_LAYER,
   getCliContainmentFallback,
+  installEffectDuplicateLoadHook,
   isRegisteredCliContainmentDefaultValue,
   isRegisteredCliContainmentGetter,
   notifyHardeningCompleted,
   notifyHardeningStarted,
+  registerDuplicateCheckTestHooks,
   runContainedFork,
   runContainedSync,
   silentConsole,
@@ -373,7 +375,21 @@ const resolveCandidateFsPath = (urlOrPath) => {
   }
 };
 
+const MAX_DIR_EFFECT_META_CACHE_ENTRIES = 256;
 const dirToEffectPkgMetaCache = new Map();
+
+const setDirEffectPkgMetaCache = (key, value) => {
+  if (
+    !dirToEffectPkgMetaCache.has(key) &&
+    dirToEffectPkgMetaCache.size >= MAX_DIR_EFFECT_META_CACHE_ENTRIES
+  ) {
+    const oldestKey = dirToEffectPkgMetaCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      dirToEffectPkgMetaCache.delete(oldestKey);
+    }
+  }
+  dirToEffectPkgMetaCache.set(key, value);
+};
 
 const findEnclosingEffectPkgMeta = (filePath) => {
   const startDir = path.dirname(path.resolve(filePath));
@@ -467,7 +483,7 @@ const findEnclosingEffectPkgMeta = (filePath) => {
     if (topMatch === null && steps[i].selfMatch !== null) {
       topMatch = steps[i].selfMatch;
     }
-    dirToEffectPkgMetaCache.set(steps[i].key, topMatch);
+    setDirEffectPkgMetaCache(steps[i].key, topMatch);
   }
   return topMatch;
 };
@@ -627,25 +643,15 @@ const effectDuplicateLoadHook = (url, context, nextLoad) => {
       }
     }
     const loaded = nextLoad(url, context);
-    loadedModuleFileUrls.add(url);
+    if (!hardeningCompleted) {
+      loadedModuleFileUrls.add(url);
+    }
     return loaded;
   }
   return nextLoad(url, context);
 };
 
-export const installEffectDuplicateLoadHook = (
-  mod = nodeModule,
-  hookFn = effectDuplicateLoadHook,
-) => {
-  if (typeof mod?.registerHooks !== "function") {
-    throw new Error(
-      `ironcage/harden requires Node.js >=22.15.0 (node:module.registerHooks is unavailable on ${process.version})`,
-    );
-  }
-  return mod.registerHooks({ load: hookFn });
-};
-
-installEffectDuplicateLoadHook();
+installEffectDuplicateLoadHook(nodeModule, effectDuplicateLoadHook);
 
 const collectInspectorLoadedScriptUrls = (inspectorMod = INSPECTOR_MODULE) => {
   if (typeof inspectorMod?.Session !== "function") {
@@ -799,7 +805,7 @@ const checkEffectDuplicateInstancesImpl = (sources = {}) => {
 
 const checkEffectDuplicateInstances = () => checkEffectDuplicateInstancesImpl();
 
-export const checkEffectDuplicateInstancesForTest = (overrides = {}) => {
+const checkEffectDuplicateInstancesForTestInternal = (overrides = {}) => {
   const allowed = {};
   if (overrides !== null && typeof overrides === "object") {
     if ("collectInspectorUrls" in overrides) {
@@ -814,6 +820,17 @@ export const checkEffectDuplicateInstancesForTest = (overrides = {}) => {
   }
   return checkEffectDuplicateInstancesImpl(allowed);
 };
+
+const inspectDuplicateEffectHookStateForTestInternal = () =>
+  Object.freeze({
+    loadedModuleFileUrlsSize: loadedModuleFileUrls.size,
+    dirToEffectPkgMetaCacheSize: dirToEffectPkgMetaCache.size,
+  });
+
+registerDuplicateCheckTestHooks({
+  checkForTest: checkEffectDuplicateInstancesForTestInternal,
+  inspectHookState: inspectDuplicateEffectHookStateForTestInternal,
+});
 
 const {
   Arbitrary,
@@ -5816,6 +5833,8 @@ export const hardenRuntime = (options = {}) => {
     }
   }
   hardeningCompleted = true;
+  loadedModuleFileUrls.clear();
+  dirToEffectPkgMetaCache.clear();
   notifyHardeningCompleted();
   if (throwOnFailure && failed.length > 0) {
     throw formatHardenFailureError(failed[0]);

@@ -7548,7 +7548,8 @@ export const probeEffectDuplicateIsolatedLegs = () =>
         [
           'import { pkgXCjs } from "pkg-x/cjs";',
           "void pkgXCjs;",
-          'const { checkEffectDuplicateInstancesForTest } = await import("./scripts/harden-intrinsics.mjs");',
+          'await import("./scripts/harden-intrinsics.mjs");',
+          'const { checkEffectDuplicateInstancesForTest } = await import("./scripts/effect-containment.mjs");',
           "const isolatedFailures = checkEffectDuplicateInstancesForTest({",
           "  collectInspectorUrls: () => ({ ok: true, urls: [] }),",
           "  loadedUrls: [],",
@@ -7568,7 +7569,8 @@ export const probeEffectDuplicateIsolatedLegs = () =>
       writeFileSync(
         loadedUrlsLegScript,
         [
-          'import { checkEffectDuplicateInstancesForTest } from "./scripts/harden-intrinsics.mjs";',
+          'import "./scripts/harden-intrinsics.mjs";',
+          'import { checkEffectDuplicateInstancesForTest } from "./scripts/effect-containment.mjs";',
           'const pkgX = await import("pkg-x");',
           "void pkgX;",
           "const isolatedFailures = checkEffectDuplicateInstancesForTest({",
@@ -8346,4 +8348,57 @@ export const probeEffectDuplicateBomAndBoundedWalkR19 = () =>
         corruptRangePkgRealPath,
       },
     };
+  });
+
+export const probeEffectDuplicateHookMemoryBoundedR19 = () =>
+  withTempDir((dir) => {
+    const hardenUrl = pathToFileURL(
+      path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+    ).href;
+    const containmentUrl = pathToFileURL(
+      path.join(repoRoot, "scripts", "effect-containment.mjs"),
+    ).href;
+
+    const appDir = path.join(dir, "r19-3-app");
+    mkdirSync(appDir, { recursive: true });
+    writeFileSync(
+      path.join(appDir, "package.json"),
+      JSON.stringify({ name: "r19-3-app", private: true, type: "module" }),
+      "utf8",
+    );
+    writeFileSync(path.join(appDir, "tiny.mjs"), "export const v = 1;\n", "utf8");
+
+    const subdirCount = 270;
+    for (let i = 0; i < subdirCount; i += 1) {
+      const subDir = path.join(appDir, "subs", `d${String(i).padStart(3, "0")}`);
+      mkdirSync(subDir, { recursive: true });
+      writeFileSync(path.join(subDir, "m.mjs"), `export const n = ${String(i)};\n`, "utf8");
+    }
+
+    const appScript = path.join(appDir, "run.mjs");
+    writeFileSync(
+      appScript,
+      [
+        `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+        `import { inspectDuplicateEffectHookStateForTest } from ${JSON.stringify(containmentUrl)};`,
+        "const report = hardenRuntime();",
+        "const afterHarden = inspectDuplicateEffectHookStateForTest();",
+        "let bustSum = 0;",
+        "for (let i = 0; i < 64; i += 1) {",
+        '  const mod = await import(`./tiny.mjs?bust=${String(i)}`);',
+        "  bustSum += mod.v;",
+        "}",
+        "const afterBust64 = inspectDuplicateEffectHookStateForTest();",
+        "let subdirSum = 0;",
+        `for (let i = 0; i < ${String(subdirCount)}; i += 1) {`,
+        '  const mod = await import(`./subs/d${String(i).padStart(3, "0")}/m.mjs`);',
+        "  subdirSum += mod.n;",
+        "}",
+        "const afterSubdirs = inspectDuplicateEffectHookStateForTest();",
+        "console.log(JSON.stringify({ failedCount: report.failed.length, bustSum, subdirSum, afterHarden, afterBust64, afterSubdirs }));",
+      ].join("\n"),
+      "utf8",
+    );
+
+    return runNodeScriptFile(appScript, appDir);
   });

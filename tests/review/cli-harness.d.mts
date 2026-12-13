@@ -455,6 +455,8 @@ export function probeEffectDuplicateBomAndBoundedWalkR19(): {
   };
 };
 
+export function probeEffectDuplicateHookMemoryBoundedR19(): CliResult;
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

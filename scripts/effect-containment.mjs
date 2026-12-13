@@ -182,3 +182,53 @@ export const runContainedSync = (effect) =>
 
 export const runContainedFork = (effect) =>
   Effect.runFork(Effect.provide(effect, CLI_CONTAINMENT_LAYER));
+
+export const installEffectDuplicateLoadHook = (mod, hookFn) => {
+  if (typeof mod?.registerHooks !== "function") {
+    throw new Error(
+      `ironcage/harden requires Node.js >=22.15.0 (node:module.registerHooks is unavailable on ${process.version})`,
+    );
+  }
+  return mod.registerHooks({ load: hookFn });
+};
+
+let duplicateCheckTestHooks = null;
+
+export const registerDuplicateCheckTestHooks = (hooks) => {
+  if (duplicateCheckTestHooks !== null) {
+    throw new Error("ironcage: duplicate-check test hooks have already been registered");
+  }
+  if (
+    hooks === null ||
+    hooks === undefined ||
+    typeof hooks !== "object" ||
+    typeof hooks.checkForTest !== "function" ||
+    typeof hooks.inspectHookState !== "function"
+  ) {
+    throw new TypeError(
+      "ironcage: duplicate-check test hooks must provide checkForTest and inspectHookState",
+    );
+  }
+  duplicateCheckTestHooks = Object.freeze({
+    checkForTest: hooks.checkForTest,
+    inspectHookState: hooks.inspectHookState,
+  });
+};
+
+export const checkEffectDuplicateInstancesForTest = (overrides = {}) => {
+  if (duplicateCheckTestHooks === null) {
+    throw new Error(
+      "ironcage: harden-intrinsics must be imported before calling checkEffectDuplicateInstancesForTest()",
+    );
+  }
+  return duplicateCheckTestHooks.checkForTest(overrides);
+};
+
+export const inspectDuplicateEffectHookStateForTest = () => {
+  if (duplicateCheckTestHooks === null) {
+    throw new Error(
+      "ironcage: harden-intrinsics must be imported before calling inspectDuplicateEffectHookStateForTest()",
+    );
+  }
+  return duplicateCheckTestHooks.inspectHookState();
+};

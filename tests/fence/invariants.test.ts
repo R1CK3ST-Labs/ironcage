@@ -46,12 +46,12 @@ import {
   runCodegenBootstrap,
   stripCodegenFlags,
 } from "../../scripts/bootstrap-codegen.mjs";
+import { installEffectDuplicateLoadHook } from "../../scripts/effect-containment.mjs";
 import * as hardenIntrinsicsModule from "../../scripts/harden-intrinsics.mjs";
 import {
   allocateUniqueInventoryLabel,
   DISCOVERY_EFFECT_NAMESPACE_NAMES,
   EXPLICIT_INTRINSIC_NAMES,
-  installEffectDuplicateLoadHook,
   isSupportedEffectVersion,
   SKIPPED_PROTOTYPES,
   SUPPORTED_EFFECT_RANGE,
@@ -87,6 +87,7 @@ import {
   probeEffectDirectoryFalsePositivesR19,
   probeEffectDuplicateBomAndBoundedWalkR19,
   probeEffectDuplicateFailClosedInspector,
+  probeEffectDuplicateHookMemoryBoundedR19,
   probeEffectDuplicateIsolatedLegs,
   probeEffectDuplicateLoadedCopies,
   probeEffectDuplicateNoFalsePositives,
@@ -5782,7 +5783,9 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(res.throwDeprecation.status, res.throwDeprecation.stderr).toBe(0);
     expect(res.throwDeprecation.stderr).toBe("");
   }, 120_000);
+});
 
+describe("duplicate-Effect detection, bounded package.json walk, and CLI containment hardening (R18, R19)", () => {
   it("fails closed in installEffectDuplicateLoadHook when node:module.registerHooks is unavailable and registers load hook when present (R18-1)", () => {
     const dummyHook = (): unknown => undefined;
     expect(() => installEffectDuplicateLoadHook({}, dummyHook)).toThrow(Error);
@@ -6234,7 +6237,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     );
   }, 90_000);
 
-  it("reconciles scripts/harden-intrinsics.d.mts runtime value exports 1-to-1 with scripts/harden-intrinsics.mjs (I-3)", () => {
+  it("reconciles scripts/harden-intrinsics.d.mts runtime value exports 1-to-1 with scripts/harden-intrinsics.mjs and removes moved test seams (I-3, I-1)", () => {
     const runtimeKeys = Object.keys(hardenIntrinsicsModule).sort((a, b) =>
       a < b ? -1 : a > b ? 1 : 0,
     );
@@ -6246,6 +6249,8 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
 
     expect(declaredKeys).toEqual(runtimeKeys);
     expect(runtimeKeys).not.toContain("registerCliContainmentHook");
+    expect(runtimeKeys).not.toContain("installEffectDuplicateLoadHook");
+    expect(runtimeKeys).not.toContain("checkEffectDuplicateInstancesForTest");
     expect(declaredKeys).toContain("SUPPORTED_EFFECT_RANGE");
     expect(declaredKeys).toContain("isSupportedEffectVersion");
     expect(declaredKeys).toContain("enumerateEffectZeroAritySingletons");
@@ -6484,4 +6489,49 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(pre.errorName).toBe("Error");
     expect(pre.message).toContain("zod.core.util.primitiveTypes");
   }, 60_000);
+
+  it("stops recording loadedModuleFileUrls after hardening and bounds dirToEffectPkgMetaCache across repeated dynamic imports (R19-3, I-1)", () => {
+    const res = probeEffectDuplicateHookMemoryBoundedR19();
+    expect(res.status, res.stderr).toBe(0);
+    const HookStateSchema = z.object({
+      loadedModuleFileUrlsSize: z.number(),
+      dirToEffectPkgMetaCacheSize: z.number(),
+    });
+    const ParsedSchema = z.object({
+      failedCount: z.number(),
+      bustSum: z.number(),
+      subdirSum: z.number(),
+      afterHarden: HookStateSchema,
+      afterBust64: HookStateSchema,
+      afterSubdirs: HookStateSchema,
+    });
+    const parsed = ParsedSchema.parse(JSON.parse(res.stdout.trim()));
+    expect(parsed.failedCount).toBe(0);
+    expect(parsed.bustSum).toBe(64);
+    expect(parsed.subdirSum).toBe((270 * 269) / 2);
+
+    // After hardening + 64 ?bust=<i> imports + 270 subdir imports, loadedModuleFileUrlsSize stays 0
+    // and both collections are cleared on hardening completion
+    expect(
+      {
+        afterHardenLoaded: parsed.afterHarden.loadedModuleFileUrlsSize,
+        afterHardenCache: parsed.afterHarden.dirToEffectPkgMetaCacheSize,
+        afterBust64Loaded: parsed.afterBust64.loadedModuleFileUrlsSize,
+        afterSubdirsLoaded: parsed.afterSubdirs.loadedModuleFileUrlsSize,
+      },
+      "loadedModuleFileUrls must clear on hardenRuntime() and stay 0 across post-hardening dynamic imports",
+    ).toEqual({
+      afterHardenLoaded: 0,
+      afterHardenCache: 0,
+      afterBust64Loaded: 0,
+      afterSubdirsLoaded: 0,
+    });
+
+    // After 64 unique ?bust=<i> query-string dynamic imports of the same file, cache holds <= 2 entries
+    expect(parsed.afterBust64.dirToEffectPkgMetaCacheSize).toBeLessThanOrEqual(2);
+
+    // After 270 unique subdirectory dynamic imports, dirToEffectPkgMetaCacheSize is capped at <= 256
+    expect(parsed.afterSubdirs.dirToEffectPkgMetaCacheSize).toBeGreaterThan(10);
+    expect(parsed.afterSubdirs.dirToEffectPkgMetaCacheSize).toBeLessThanOrEqual(256);
+  }, 90_000);
 });

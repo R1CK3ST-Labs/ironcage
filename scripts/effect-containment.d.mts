@@ -65,3 +65,46 @@ export function getCliContainmentFallback(ref: unknown): CliContainmentFallback 
 export function runContainedSync<A, E>(effect: Effect.Effect<A, E, never>): A;
 
 export function runContainedFork<A, E>(effect: Effect.Effect<A, E, never>): Fiber.Fiber<A, E>;
+
+/** @internal */
+export interface DuplicateCheckTestOverrides {
+  readonly collectInspectorUrls?: () =>
+    | { readonly ok: true; readonly urls: readonly string[] }
+    | {
+        readonly ok: false;
+        readonly failure: { readonly label: string; readonly error: string };
+      };
+  readonly requireCacheKeys?: Iterable<string>;
+  readonly loadedUrls?: Iterable<string>;
+}
+
+/** @internal */
+export interface DuplicateCheckTestHooks {
+  readonly checkForTest: (
+    overrides?: DuplicateCheckTestOverrides,
+  ) => readonly { readonly label: string; readonly error: string }[];
+  readonly inspectHookState: () => {
+    readonly loadedModuleFileUrlsSize: number;
+    readonly dirToEffectPkgMetaCacheSize: number;
+  };
+}
+
+/** @internal */
+export function installEffectDuplicateLoadHook(
+  mod: { readonly registerHooks?: unknown },
+  hookFn: (...args: readonly unknown[]) => unknown,
+): unknown;
+
+/** @internal */
+export function registerDuplicateCheckTestHooks(hooks: DuplicateCheckTestHooks): void;
+
+/** @internal */
+export function checkEffectDuplicateInstancesForTest(
+  overrides?: DuplicateCheckTestOverrides,
+): readonly { readonly label: string; readonly error: string }[];
+
+/** @internal */
+export function inspectDuplicateEffectHookStateForTest(): {
+  readonly loadedModuleFileUrlsSize: number;
+  readonly dirToEffectPkgMetaCacheSize: number;
+};
