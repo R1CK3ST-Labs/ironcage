@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import * as nodeModule from "node:module";
 const { createRequire } = nodeModule;
 import path from "node:path";
@@ -324,20 +324,11 @@ const hasEffectPackageSignature = (parsed) => {
   return false;
 };
 
-const findEnclosingNodeModulesEffectDir = (startDir) => {
-  let cur = path.resolve(startDir);
-  while (true) {
-    if (isNodeModulesDirName(cur)) {
-      return null;
-    }
-    if (isNodeModulesEffectPackageRoot(cur)) {
-      return cur;
-    }
-    const parent = path.dirname(cur);
-    if (parent === cur) {
-      return null;
-    }
-    cur = parent;
+const hasNodeModulesSubdir = (dirPath) => {
+  try {
+    return statSync(path.join(dirPath, "node_modules")).isDirectory();
+  } catch {
+    return false;
   }
 };
 
@@ -393,10 +384,10 @@ const setDirEffectPkgMetaCache = (key, value) => {
 
 const findEnclosingEffectPkgMeta = (filePath) => {
   const startDir = path.dirname(path.resolve(filePath));
-  const enclosingNmEffectDir = findEnclosingNodeModulesEffectDir(startDir);
   let cur = startDir;
   const steps = [];
   let baseValue = null;
+  let seenBoundary = false;
   while (true) {
     if (isNodeModulesDirName(cur)) {
       baseValue = null;
@@ -407,33 +398,49 @@ const findEnclosingEffectPkgMeta = (filePath) => {
       baseValue = dirToEffectPkgMetaCache.get(key) ?? null;
       break;
     }
+    const matchesByNmRoot = isNodeModulesEffectPackageRoot(cur);
     const pkgJsonPath = path.join(cur, "package.json");
     let pkgJsonExists = false;
     let parsed = null;
+    let hadSkippedPkgError = false;
     try {
       const raw = readFileSync(pkgJsonPath, "utf8");
       pkgJsonExists = true;
       parsed = JSON.parse(stripUtf8Bom(raw));
+      if (!isPlainJsonObject(parsed)) {
+        throw createDuplicateCheckLegError(
+          "package.json",
+          `invalid JSON object in ${pkgJsonPath}`,
+          { pkgJsonPath },
+        );
+      }
     } catch (error) {
-      if (!isMissingFsError(error)) {
+      if (isMissingFsError(error)) {
+        pkgJsonExists = false;
+      } else if (!seenBoundary || matchesByNmRoot) {
+        if (isDuplicateCheckLegError(error)) {
+          throw error;
+        }
         throw createDuplicateCheckLegError(
           "package.json",
           `failed to read or parse ${pkgJsonPath}: ${formatErrorDetail(error)}`,
           { pkgJsonPath },
         );
+      } else {
+        hadSkippedPkgError = true;
+        pkgJsonExists = false;
+        parsed = null;
       }
     }
-    if (pkgJsonExists && !isPlainJsonObject(parsed)) {
-      throw createDuplicateCheckLegError(
-        "package.json",
-        `invalid JSON object in ${pkgJsonPath}`,
-        { pkgJsonPath },
-      );
-    }
+    const rawPkgName =
+      pkgJsonExists && typeof parsed.name === "string" ? parsed.name.trim() : "";
+    const hasOtherPkgName = rawPkgName.length > 0 && rawPkgName !== "effect";
+    const matchesByPkgName = rawPkgName === "effect";
+    const matchesBySignature =
+      pkgJsonExists &&
+      hasEffectPackageSignature(parsed) &&
+      (!hasOtherPkgName || existsSync(path.join(cur, "dist", "Effect.js")));
     let selfMatch = null;
-    const matchesByNmRoot = isNodeModulesEffectPackageRoot(cur);
-    const matchesByPkgName = pkgJsonExists && parsed !== null && parsed.name === "effect";
-    const matchesBySignature = pkgJsonExists && hasEffectPackageSignature(parsed);
     if (matchesByNmRoot || matchesByPkgName || matchesBySignature) {
       let pkgDirRealPath;
       let pkgJsonRealPath = null;
@@ -454,23 +461,17 @@ const findEnclosingEffectPkgMeta = (filePath) => {
         parsed !== null && typeof parsed.version === "string" && parsed.version.length > 0
           ? parsed.version
           : "unknown";
-      selfMatch = Object.freeze({ version, pkgDirRealPath, pkgJsonRealPath });
+      selfMatch = Object.freeze({
+        pkgName: rawPkgName.length > 0 ? rawPkgName : null,
+        version,
+        pkgDirRealPath,
+        pkgJsonRealPath,
+      });
     }
-    steps.push({ key, selfMatch });
-    if (selfMatch !== null && enclosingNmEffectDir === null) {
-      baseValue = null;
-      break;
+    if (pkgJsonExists || hasNodeModulesSubdir(cur)) {
+      seenBoundary = true;
     }
-    if (
-      selfMatch === null &&
-      pkgJsonExists &&
-      typeof parsed?.name === "string" &&
-      parsed.name.trim().length > 0 &&
-      enclosingNmEffectDir === null
-    ) {
-      baseValue = null;
-      break;
-    }
+    steps.push({ key, selfMatch, hadSkippedPkgError });
     const parent = path.dirname(cur);
     if (parent === cur) {
       baseValue = null;
@@ -479,11 +480,17 @@ const findEnclosingEffectPkgMeta = (filePath) => {
     cur = parent;
   }
   let topMatch = baseValue;
+  let anySkippedErrorAbove = false;
   for (let i = steps.length - 1; i >= 0; i -= 1) {
+    if (steps[i].hadSkippedPkgError) {
+      anySkippedErrorAbove = true;
+    }
     if (topMatch === null && steps[i].selfMatch !== null) {
       topMatch = steps[i].selfMatch;
     }
-    setDirEffectPkgMetaCache(steps[i].key, topMatch);
+    if (!anySkippedErrorAbove) {
+      setDirEffectPkgMetaCache(steps[i].key, topMatch);
+    }
   }
   return topMatch;
 };
@@ -603,10 +610,14 @@ const formatDuplicateEffectFailure = (otherMeta, triggerFilePath) => {
   )
     ? "; dedupe with 'npm ls effect', 'npm dedupe', or package.json overrides"
     : "";
+  const loadedPkgLabel =
+    otherMeta.pkgName !== null && otherMeta.pkgName !== "effect"
+      ? `${otherMeta.pkgName}@${otherMeta.version}`
+      : `effect@${otherMeta.version}`;
   const loadedDescriptor =
     otherMeta.pkgJsonRealPath !== null
-      ? `loaded effect@${otherMeta.version} at ${otherMeta.pkgJsonRealPath} (triggered by ${triggerFilePath})`
-      : `loaded effect@${otherMeta.version} from ${otherMeta.pkgDirRealPath} (no package.json; triggered by ${triggerFilePath})`;
+      ? `loaded ${loadedPkgLabel} at ${otherMeta.pkgJsonRealPath} (triggered by ${triggerFilePath})`
+      : `loaded ${loadedPkgLabel} from ${otherMeta.pkgDirRealPath} (no package.json; triggered by ${triggerFilePath})`;
   return {
     label: "effect.duplicateInstance",
     error: `Post-hardening duplicate Effect instance detected: ironcage resolved effect@${OWN_EFFECT_VERSION} at ${OWN_EFFECT_REALPATH}, ${loadedDescriptor}${dedupeHint}`,

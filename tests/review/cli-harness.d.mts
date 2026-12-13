@@ -382,6 +382,7 @@ export function probeEffectDuplicateWorkspaceDedupeHint(): {
   readonly plainAncestorPkg: CliResult;
   readonly workspacesArrayAncestorPkg: CliResult;
   readonly workspacesObjectAncestorPkg: CliResult;
+  readonly workspacesBomAncestorPkg: CliResult;
 };
 
 export function probeDeepSingletonGraphHardened(): {
@@ -456,6 +457,33 @@ export function probeEffectDuplicateBomAndBoundedWalkR19(): {
 };
 
 export function probeEffectDuplicateHookMemoryBoundedR19(): CliResult;
+
+export interface PrePostCliResult {
+  readonly pre: CliResult;
+  readonly post: CliResult;
+}
+
+export function probeEffectDuplicateR20(
+  section?: "all" | "r20-1" | "r20-2" | "r20-3" | "r20-5",
+): {
+  readonly supportsAllowInspector: boolean;
+  readonly r20_1_vendorEffect?: PrePostCliResult;
+  readonly r20_1_nmEvilVendor?: PrePostCliResult;
+  readonly r20_1_nmEvilNmFx?: PrePostCliResult;
+  readonly r20_2_aliasMutantD?: PrePostCliResult;
+  readonly r20_2_repoMutantA?: PrePostCliResult;
+  readonly r20_2_sameJunctionGreen?: PrePostCliResult;
+  readonly r20_2_storeJunctionMutantE?: PrePostCliResult;
+  readonly r20_2_outerEffectMutantF?: PrePostCliResult;
+  readonly r20_2_bomEffectMutantQ?: CliResult;
+  readonly r20_3_namelessMalformedParent?: CliResult;
+  readonly r20_3_noPkgMalformedParent?: CliResult;
+  readonly r20_3_namedMalformedParent?: CliResult;
+  readonly r20_3_inRangeCorrupt?: CliResult;
+  readonly r20_3_permNameless?: CliResult | null;
+  readonly r20_3_permNoPkg?: CliResult | null;
+  readonly r20_5_myToolAndMyDep?: PrePostCliResult;
+};
 
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,

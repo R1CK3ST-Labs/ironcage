@@ -91,6 +91,7 @@ import {
   probeEffectDuplicateIsolatedLegs,
   probeEffectDuplicateLoadedCopies,
   probeEffectDuplicateNoFalsePositives,
+  probeEffectDuplicateR20,
   probeEffectDuplicateRenamedNamelessVendored,
   probeEffectDuplicateWorkspaceDedupeHint,
   probeEffectModuleFunctionSingletonsHardened,
@@ -5995,6 +5996,12 @@ describe("duplicate-Effect detection, bounded package.json walk, and CLI contain
       expect(post.message).toContain(res.realPaths.rootEffectRealPath);
       expect(post.message).toContain(expectedRealPath);
       expect(post.message).toContain(`(triggered by ${expectedTriggerPath})`);
+      if (label.startsWith("nmVendored") || label.startsWith("vendored")) {
+        expect(pre.message).toContain("loaded vendored-effect@4.1.4 at ");
+        expect(pre.message).not.toContain("loaded effect@4.1.4 at ");
+        expect(post.message).toContain("loaded vendored-effect@4.1.4 at ");
+        expect(post.message).not.toContain("loaded effect@4.1.4 at ");
+      }
     }
 
     // Variant 2b: node_modules/pkg-nopkg/node_modules/effect/index.mjs with NO package.json at all
@@ -6245,6 +6252,14 @@ describe("duplicate-Effect detection, bounded package.json walk, and CLI contain
     expect(wsObj.threw).toBe(true);
     expect(wsObj.message).toContain("ironcage/harden check failed (effect.duplicateInstance)");
     expect(wsObj.message).toContain(
+      "dedupe with 'npm ls effect', 'npm dedupe', or package.json overrides",
+    );
+
+    expect(res.workspacesBomAncestorPkg.status, res.workspacesBomAncestorPkg.stderr).toBe(0);
+    const wsBom = HintSchema.parse(JSON.parse(res.workspacesBomAncestorPkg.stdout.trim()));
+    expect(wsBom.threw).toBe(true);
+    expect(wsBom.message).toContain("ironcage/harden check failed (effect.duplicateInstance)");
+    expect(wsBom.message).toContain(
       "dedupe with 'npm ls effect', 'npm dedupe', or package.json overrides",
     );
   }, 90_000);
@@ -6514,6 +6529,7 @@ describe("duplicate-Effect detection, bounded package.json walk, and CLI contain
       bustSum: z.number(),
       subdirSum: z.number(),
       afterHarden: HookStateSchema,
+      afterBust1: HookStateSchema,
       afterBust64: HookStateSchema,
       afterSubdirs: HookStateSchema,
     });
@@ -6539,11 +6555,148 @@ describe("duplicate-Effect detection, bounded package.json walk, and CLI contain
       afterSubdirsLoaded: 0,
     });
 
-    // After 64 unique ?bust=<i> query-string dynamic imports of the same file, cache holds <= 2 entries
-    expect(parsed.afterBust64.dirToEffectPkgMetaCacheSize).toBeLessThanOrEqual(2);
+    // After 64 unique ?bust=<i> query-string dynamic imports of the same file, cache stays constant after the first import
+    expect(parsed.afterBust64.dirToEffectPkgMetaCacheSize).toBe(
+      parsed.afterBust1.dirToEffectPkgMetaCacheSize,
+    );
+    expect(parsed.afterBust64.dirToEffectPkgMetaCacheSize).toBeLessThanOrEqual(32);
 
     // After 270 unique subdirectory dynamic imports, dirToEffectPkgMetaCacheSize is capped at <= 256
     expect(parsed.afterSubdirs.dirToEffectPkgMetaCacheSize).toBeGreaterThan(10);
     expect(parsed.afterSubdirs.dirToEffectPkgMetaCacheSize).toBeLessThanOrEqual(256);
+  }, 90_000);
+
+  const R20PreSchema = z.object({
+    threw: z.boolean(),
+    message: z.string().nullable(),
+    failed: z.array(z.object({ label: z.string(), error: z.string() })),
+  });
+  const R20PostSchema = z.object({
+    initialFailed: z.number(),
+    threw: z.boolean(),
+    message: z.string().nullable(),
+  });
+  const parseLastJson = (stdout: string): unknown => {
+    const lines = stdout.trim().split(/\r?\n/);
+    return JSON.parse(lines[lines.length - 1] ?? "");
+  };
+  type R20RunResult = { status: number; stdout: string; stderr: string };
+  const expectR20Duplicate = (
+    label: string,
+    pair: { pre: R20RunResult; post: R20RunResult } | undefined,
+    expectedPkgLabel?: string,
+  ): void => {
+    expect(pair, `${label} result missing`).toBeDefined();
+    if (pair === undefined) return;
+    expect(pair.pre.status, `${label} pre stderr: ${pair.pre.stderr}`).toBe(0);
+    const pre = R20PreSchema.parse(parseLastJson(pair.pre.stdout));
+    expect(pre.threw, `${label} pre must fail closed`).toBe(true);
+    expect(pre.message).toContain("ironcage/harden check failed (effect.duplicateInstance)");
+    expect(pair.post.status, `${label} post stderr: ${pair.post.stderr}`).toBe(0);
+    expect(pair.post.stdout, `${label} post must block before exec`).not.toContain(
+      "SECOND_EFFECT_EXECUTED",
+    );
+    const post = R20PostSchema.parse(parseLastJson(pair.post.stdout));
+    expect(post.initialFailed).toBe(0);
+    expect(post.threw, `${label} post must fail closed`).toBe(true);
+    expect(post.message).toContain("ironcage/harden check failed (effect.duplicateInstance)");
+    if (expectedPkgLabel !== undefined) {
+      expect(pre.message).toContain(`loaded ${expectedPkgLabel} at `);
+      expect(pre.message).not.toContain("loaded effect@4.1.4 at ");
+      expect(post.message).toContain(`loaded ${expectedPkgLabel} at `);
+      expect(post.message).not.toContain("loaded effect@4.1.4 at ");
+    }
+  };
+  const expectR20Green = (
+    label: string,
+    pair: { pre: R20RunResult; post: R20RunResult } | undefined,
+  ): void => {
+    expect(pair, `${label} result missing`).toBeDefined();
+    if (pair === undefined) return;
+    expect(pair.pre.status, `${label} pre stderr: ${pair.pre.stderr}`).toBe(0);
+    const pre = R20PreSchema.parse(parseLastJson(pair.pre.stdout));
+    expect(pre.threw, `${label} pre must stay green: ${String(pre.message)}`).toBe(false);
+    expect(pre.failed).toEqual([]);
+    expect(pair.post.status, `${label} post stderr: ${pair.post.stderr}`).toBe(0);
+    const post = R20PostSchema.parse(parseLastJson(pair.post.stdout));
+    expect(post.initialFailed).toBe(0);
+    expect(post.threw, `${label} post must stay green: ${String(post.message)}`).toBe(false);
+  };
+
+  it("walks unbroken past planted dist/package.json at vendor, evil/vendor, and evil/nm/fx (R20-1)", () => {
+    const res = probeEffectDuplicateR20("r20-1");
+    expectR20Duplicate("R20-1 vendor/effect", res.r20_1_vendorEffect);
+    expectR20Duplicate("R20-1 nm/evil/vendor/effect", res.r20_1_nmEvilVendor);
+    expectR20Duplicate("R20-1 nm/evil/nm/fx", res.r20_1_nmEvilNmFx);
+  }, 120_000);
+
+  it("enforces per-rule name/repository matching, realpath fallback, node_modules boundary, and BOM effect/package.json (R20-2)", () => {
+    const res = probeEffectDuplicateR20("r20-2");
+    expectR20Duplicate("R20-2 alias (Mutant D)", res.r20_2_aliasMutantD);
+    expectR20Duplicate(
+      "R20-2 repo signature (Mutant A + R20-5)",
+      res.r20_2_repoMutantA,
+      "fx-repo@4.1.4",
+    );
+    expectR20Green("R20-2 same junction control", res.r20_2_sameJunctionGreen);
+    expectR20Duplicate("R20-2 store junction (Mutant E)", res.r20_2_storeJunctionMutantE);
+    expectR20Green(
+      "R20-2 outer effect above node_modules (Mutant F)",
+      res.r20_2_outerEffectMutantF,
+    );
+    expect(res.r20_2_bomEffectMutantQ).toBeDefined();
+    if (res.r20_2_bomEffectMutantQ !== undefined) {
+      expect(res.r20_2_bomEffectMutantQ.status, res.r20_2_bomEffectMutantQ.stderr).toBe(0);
+      expect(
+        z
+          .object({ failed: z.array(z.unknown()) })
+          .parse(parseLastJson(res.r20_2_bomEffectMutantQ.stdout)).failed,
+        "BOM effect/package.json must resolve cleanly (Mutant Q)",
+      ).toEqual([]);
+    }
+  }, 150_000);
+
+  it("skips parent package.json errors above nameless and no-package.json boundaries while failing closed in-range (R20-3)", () => {
+    const res = probeEffectDuplicateR20("r20-3");
+    for (const [label, r] of [
+      ["R20-3 nameless malformed parent", res.r20_3_namelessMalformedParent],
+      ["R20-3 no-pkg malformed parent", res.r20_3_noPkgMalformedParent],
+      ["R20-3 named malformed parent", res.r20_3_namedMalformedParent],
+    ] as const) {
+      expect(r, `${label} missing`).toBeDefined();
+      if (r !== undefined) {
+        expect(r.status, `${label} stderr: ${r.stderr}`).toBe(0);
+        const parsed = R20PreSchema.parse(parseLastJson(r.stdout));
+        expect(parsed.threw, `${label} must stay green: ${String(parsed.message)}`).toBe(false);
+        expect(parsed.failed).toEqual([]);
+      }
+    }
+    expect(res.r20_3_inRangeCorrupt).toBeDefined();
+    if (res.r20_3_inRangeCorrupt !== undefined) {
+      expect(res.r20_3_inRangeCorrupt.status, res.r20_3_inRangeCorrupt.stderr).toBe(0);
+      const inRange = R20PreSchema.parse(parseLastJson(res.r20_3_inRangeCorrupt.stdout));
+      expect(inRange.threw, "in-range corrupt <app>/package.json must fail closed").toBe(true);
+      expect(inRange.message).toContain("effect.duplicateCheckUnavailable");
+      expect(inRange.message).toContain("package.json leg failed");
+    }
+    if (res.supportsAllowInspector) {
+      for (const [label, r] of [
+        ["R20-3 Node 24 --permission nameless", res.r20_3_permNameless],
+        ["R20-3 Node 24 --permission no-pkg", res.r20_3_permNoPkg],
+      ] as const) {
+        expect(r, `${label} must run on Node 24+`).toBeTruthy();
+        if (r !== null && r !== undefined) {
+          expect(r.status, `${label} stderr: ${r.stderr}`).toBe(0);
+          const parsed = R20PreSchema.parse(parseLastJson(r.stdout));
+          expect(parsed.threw, `${label} must stay green: ${String(parsed.message)}`).toBe(false);
+          expect(parsed.failed).toEqual([]);
+        }
+      }
+    }
+  }, 120_000);
+
+  it("requires dist/Effect.js for non-effect signature matches so my-tool and my-dep stay green (R20-5)", () => {
+    const res = probeEffectDuplicateR20("r20-5");
+    expectR20Green("R20-5 my-tool & my-dep", res.r20_5_myToolAndMyDep);
   }, 90_000);
 });

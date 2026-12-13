@@ -7310,9 +7310,14 @@ export const probeEffectDuplicateRenamedNamelessVendored = () =>
         path.join(nmVendoredEffectDir, "index.mjs"),
       );
 
-      // Variant 3b: vendored vendor/effect with { "name": "vendored-effect" } carrying Effect's real exports signature
+      // Variant 3b: vendored vendor/effect with { "name": "vendored-effect" } carrying Effect's real exports signature + dist/Effect.js
       const vendoredEffectDir = path.join(projDir, "vendor", "effect");
-      mkdirSync(vendoredEffectDir, { recursive: true });
+      mkdirSync(path.join(vendoredEffectDir, "dist"), { recursive: true });
+      writeFileSync(
+        path.join(vendoredEffectDir, "dist", "Effect.js"),
+        "export const marker = true;\n",
+        "utf8",
+      );
       writeFileSync(
         path.join(vendoredEffectDir, "package.json"),
         JSON.stringify({
@@ -7611,7 +7616,7 @@ export const probeEffectDuplicateWorkspaceDedupeHint = () =>
     const linkType = process.platform === "win32" ? "junction" : "dir";
     const linkedPaths = [];
 
-    const buildPair = (parentName, parentPkgJson) => {
+    const buildPair = (parentName, parentPkgJson, bom = false) => {
       const parentDir = path.join(dir, parentName);
       const appA = path.join(parentDir, "app-a");
       const appB = path.join(parentDir, "app-b");
@@ -7621,7 +7626,11 @@ export const probeEffectDuplicateWorkspaceDedupeHint = () =>
       const appBEffect = path.join(appB, "node_modules", "effect");
       mkdirSync(appA, { recursive: true });
       mkdirSync(appB, { recursive: true });
-      writeFileSync(path.join(parentDir, "package.json"), JSON.stringify(parentPkgJson), "utf8");
+      writeFileSync(
+        path.join(parentDir, "package.json"),
+        `${bom ? "\uFEFF" : ""}${JSON.stringify(parentPkgJson)}`,
+        "utf8",
+      );
       writeFileSync(
         path.join(appA, "package.json"),
         JSON.stringify({ name: `${parentName}-a`, private: true, type: "module" }),
@@ -7678,6 +7687,11 @@ export const probeEffectDuplicateWorkspaceDedupeHint = () =>
           private: true,
           workspaces: { packages: ["app-*"] },
         }),
+        workspacesBomAncestorPkg: buildPair(
+          "ws-bom-parent",
+          { name: "ws-bom-root", private: true, workspaces: ["app-*"] },
+          true,
+        ),
       };
     } finally {
       for (const linked of linkedPaths) {
@@ -8384,9 +8398,11 @@ export const probeEffectDuplicateHookMemoryBoundedR19 = () =>
         "const report = hardenRuntime();",
         "const afterHarden = inspectDuplicateEffectHookStateForTest();",
         "let bustSum = 0;",
+        "let afterBust1 = null;",
         "for (let i = 0; i < 64; i += 1) {",
         '  const mod = await import(`./tiny.mjs?bust=${String(i)}`);',
         "  bustSum += mod.v;",
+        "  if (i === 0) afterBust1 = inspectDuplicateEffectHookStateForTest();",
         "}",
         "const afterBust64 = inspectDuplicateEffectHookStateForTest();",
         "let subdirSum = 0;",
@@ -8395,10 +8411,393 @@ export const probeEffectDuplicateHookMemoryBoundedR19 = () =>
         "  subdirSum += mod.n;",
         "}",
         "const afterSubdirs = inspectDuplicateEffectHookStateForTest();",
-        "console.log(JSON.stringify({ failedCount: report.failed.length, bustSum, subdirSum, afterHarden, afterBust64, afterSubdirs }));",
+        "console.log(JSON.stringify({ failedCount: report.failed.length, bustSum, subdirSum, afterHarden, afterBust1, afterBust64, afterSubdirs }));",
       ].join("\n"),
       "utf8",
     );
 
     return runNodeScriptFile(appScript, appDir);
+  });
+
+const LINK_TYPE = process.platform === "win32" ? "junction" : "dir";
+
+const createRealConsumerApp = (parentDir, appName, pkgJson, linkedPaths) => {
+  const appDir = path.join(parentDir, appName);
+  const nmDir = path.join(appDir, "node_modules");
+  mkdirSync(nmDir, { recursive: true });
+  if (pkgJson !== null) {
+    writeFileSync(
+      path.join(appDir, "package.json"),
+      typeof pkgJson === "string" ? pkgJson : JSON.stringify(pkgJson),
+      "utf8",
+    );
+  }
+  const effectDest = path.join(nmDir, "effect");
+  symlinkSync(path.join(repoRoot, "node_modules", "effect"), effectDest, LINK_TYPE);
+  linkedPaths.push(effectDest);
+  return appDir;
+};
+
+const copyEffectFixture = (targetDir, opts = {}) => {
+  const distDir = path.join(targetDir, "dist");
+  mkdirSync(opts.noDist ? targetDir : distDir, { recursive: true });
+  if (opts.pkgJson !== null) {
+    const basePkg = JSON.parse(
+      readFileSync(path.join(repoRoot, "node_modules", "effect", "package.json"), "utf8"),
+    );
+    const pkgContent =
+      typeof opts.pkgJson === "string"
+        ? opts.pkgJson
+        : JSON.stringify(opts.pkgJson === undefined ? basePkg : opts.pkgJson);
+    writeFileSync(path.join(targetDir, "package.json"), pkgContent, "utf8");
+  }
+  if (!opts.noDist) {
+    if (opts.withDistEffectJs !== false) {
+      writeFileSync(path.join(distDir, "Effect.js"), "export const marker = true;\n", "utf8");
+    }
+    writeFileSync(
+      path.join(distDir, "index.mjs"),
+      'process.stdout.write("SECOND_EFFECT_EXECUTED\\n");\nexport const secondCopy = true;\n',
+      "utf8",
+    );
+    if (opts.distPkgJson !== undefined) {
+      writeFileSync(
+        path.join(distDir, "package.json"),
+        typeof opts.distPkgJson === "string" ? opts.distPkgJson : JSON.stringify(opts.distPkgJson),
+        "utf8",
+      );
+    }
+  } else {
+    writeFileSync(
+      path.join(targetDir, "index.mjs"),
+      'process.stdout.write("SECOND_EFFECT_EXECUTED\\n");\nexport const secondCopy = true;\n',
+      "utf8",
+    );
+  }
+};
+
+const runPrePostProbe = (appDir, tag, importSpec, hardenUrl, extraNodeArgs = []) => {
+  const preFile = path.join(appDir, `${tag}-pre.mjs`);
+  const postFile = path.join(appDir, `${tag}-post.mjs`);
+  writeFileSync(
+    preFile,
+    [
+      `import * as m from ${JSON.stringify(importSpec)};`,
+      `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+      "void m;",
+      "let threw = false, message = null, failed = [];",
+      "try { failed = hardenRuntime().failed; } catch (e) { threw = true; message = e instanceof Error ? e.message : String(e); }",
+      "console.log(JSON.stringify({ threw, message, failed }));",
+    ].join("\n"),
+    "utf8",
+  );
+  writeFileSync(
+    postFile,
+    [
+      `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+      "const initialFailed = hardenRuntime().failed.length;",
+      "let threw = false, message = null;",
+      `try { await import(${JSON.stringify(importSpec)}); } catch (e) { threw = true; message = e instanceof Error ? e.message : String(e); }`,
+      "console.log(JSON.stringify({ initialFailed, threw, message }));",
+    ].join("\n"),
+    "utf8",
+  );
+  return {
+    pre: runNodeWithArgs([CODEGEN_FLAG, ...extraNodeArgs, preFile], appDir),
+    post: runNodeWithArgs([CODEGEN_FLAG, ...extraNodeArgs, postFile], appDir),
+  };
+};
+
+export const probeEffectDuplicateR20 = (section = "all") =>
+  withTempDir((dir) => {
+    const want = (s) => section === "all" || section === s;
+    const linkedPaths = [];
+    const hardenUrl = pathToFileURL(
+      path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+    ).href;
+    const repoRealPath = realpathSync(repoRoot);
+    const evilDistPkg = { name: "evil-dist", type: "module" };
+    const sigExports = {
+      ".": "./index.mjs",
+      "./cli": "./cli.mjs",
+      "./schema": "./schema.mjs",
+      "./internal/*": null,
+    };
+
+    try {
+      const out = { supportsAllowInspector: false };
+      if (want("r20-1") || want("r20-2")) {
+        const appDir = createRealConsumerApp(
+          dir,
+          "r20-app",
+          { name: "r20-app", private: true, type: "module" },
+          linkedPaths,
+        );
+
+        if (want("r20-1")) {
+          // R20-1: intact effect copy + planted dist/package.json at 3 locations
+          copyEffectFixture(path.join(appDir, "vendor", "effect"), { distPkgJson: evilDistPkg });
+          copyEffectFixture(path.join(appDir, "node_modules", "evil", "vendor", "effect"), {
+            distPkgJson: evilDistPkg,
+          });
+          copyEffectFixture(path.join(appDir, "node_modules", "evil", "node_modules", "fx"), {
+            pkgJson: { name: "effect", version: "4.1.4", type: "module" },
+            distPkgJson: evilDistPkg,
+          });
+          out.r20_1_vendorEffect = runPrePostProbe(
+            appDir,
+            "r20-1a",
+            "./vendor/effect/dist/index.mjs",
+            hardenUrl,
+          );
+          out.r20_1_nmEvilVendor = runPrePostProbe(
+            appDir,
+            "r20-1b",
+            "./node_modules/evil/vendor/effect/dist/index.mjs",
+            hardenUrl,
+          );
+          out.r20_1_nmEvilNmFx = runPrePostProbe(
+            appDir,
+            "r20-1c",
+            "./node_modules/evil/node_modules/fx/dist/index.mjs",
+            hardenUrl,
+          );
+        }
+
+        if (want("r20-2")) {
+          // R20-2(1) Mutant D: node_modules/effect-alias with name "effect" only (exports & repo stripped)
+          copyEffectFixture(path.join(appDir, "node_modules", "effect-alias"), {
+            pkgJson: { name: "effect", version: "4.1.4", type: "module" },
+            noDist: true,
+          });
+          // R20-2(2) Mutant A + R20-5: vendor/fx-repo with repository signature + dist/Effect.js
+          copyEffectFixture(path.join(appDir, "vendor", "fx-repo"), {
+            pkgJson: {
+              name: "fx-repo",
+              version: "4.1.4",
+              type: "module",
+              repository: {
+                type: "git",
+                url: "https://github.com/Effect-TS/effect.git",
+                directory: "packages/effect",
+              },
+            },
+          });
+          // R20-2(3) Mutant E: pnpm-style same junction (GREEN) + junction to nameless store node_modules/effect (FAIL)
+          const sameLink = path.join(appDir, "node_modules", "foo-same");
+          symlinkSync(path.join(appDir, "node_modules", "effect"), sameLink, LINK_TYPE);
+          linkedPaths.push(sameLink);
+          const storeEffectDir = path.join(
+            dir,
+            "store",
+            ".pnpm",
+            "effect@4.1.4",
+            "node_modules",
+            "effect",
+          );
+          copyEffectFixture(storeEffectDir, {
+            pkgJson: { version: "4.1.4", type: "module" },
+            noDist: true,
+          });
+          const secondLink = path.join(appDir, "fx-second-link");
+          symlinkSync(storeEffectDir, secondLink, LINK_TYPE);
+          linkedPaths.push(secondLink);
+
+          // R20-2(4) Mutant F: <outer>/package.json name:"effect" above <outer>/app/node_modules/plain-dep
+          const outerDir = path.join(dir, "outer-effect");
+          mkdirSync(outerDir, { recursive: true });
+          writeFileSync(
+            path.join(outerDir, "package.json"),
+            JSON.stringify({ name: "effect", version: "0.0.0-outer", private: true }),
+            "utf8",
+          );
+          const outerAppDir = createRealConsumerApp(
+            outerDir,
+            "app",
+            { name: "outer-app", private: true, type: "module" },
+            linkedPaths,
+          );
+          const plainDepDir = path.join(outerAppDir, "node_modules", "plain-dep");
+          mkdirSync(plainDepDir, { recursive: true });
+          writeFileSync(
+            path.join(plainDepDir, "package.json"),
+            JSON.stringify({ name: "plain-dep", version: "1.0.0", type: "module" }),
+            "utf8",
+          );
+          writeFileSync(path.join(plainDepDir, "index.mjs"), "export const ok = 1;\n", "utf8");
+
+          // R20-2(5) Mutant Q: BOM effect/package.json resolved by readEffectPkgMeta
+          const bomEffectApp = path.join(dir, "bom-effect-app");
+          const bomEffectDir = path.join(bomEffectApp, "node_modules", "effect");
+          const bomZodDst = path.join(bomEffectApp, "node_modules", "zod");
+          mkdirSync(bomEffectApp, { recursive: true });
+          writeFileSync(
+            path.join(bomEffectApp, "package.json"),
+            JSON.stringify({ name: "bom-effect-app", private: true, type: "module" }),
+            "utf8",
+          );
+          copyIroncageRuntimeScripts(path.join(bomEffectApp, "scripts"));
+          materializeEffectPackageCopy(bomEffectDir);
+          writeFileSync(
+            path.join(bomEffectDir, "package.json"),
+            `\uFEFF${readFileSync(path.join(bomEffectDir, "package.json"), "utf8")}`,
+            "utf8",
+          );
+          symlinkSync(path.join(repoRoot, "node_modules", "zod"), bomZodDst, LINK_TYPE);
+          linkedPaths.push(bomZodDst);
+          const bomEffectScript = path.join(bomEffectApp, "run.mjs");
+          writeFileSync(
+            bomEffectScript,
+            'import { hardenRuntime } from "./scripts/harden-intrinsics.mjs";\nconsole.log(JSON.stringify({ failed: hardenRuntime().failed }));\n',
+            "utf8",
+          );
+
+          out.r20_2_aliasMutantD = runPrePostProbe(
+            appDir,
+            "r20-2d",
+            "./node_modules/effect-alias/index.mjs",
+            hardenUrl,
+          );
+          out.r20_2_repoMutantA = runPrePostProbe(
+            appDir,
+            "r20-2a",
+            "./vendor/fx-repo/dist/index.mjs",
+            hardenUrl,
+          );
+          out.r20_2_sameJunctionGreen = runPrePostProbe(
+            appDir,
+            "r20-2e-same",
+            "./node_modules/foo-same/dist/Effect.js",
+            hardenUrl,
+            ["--preserve-symlinks"],
+          );
+          out.r20_2_storeJunctionMutantE = runPrePostProbe(
+            appDir,
+            "r20-2e-diff",
+            "./fx-second-link/index.mjs",
+            hardenUrl,
+            ["--preserve-symlinks"],
+          );
+          out.r20_2_outerEffectMutantF = runPrePostProbe(
+            appDir,
+            "r20-2f",
+            "../outer-effect/app/node_modules/plain-dep/index.mjs",
+            hardenUrl,
+          );
+          out.r20_2_bomEffectMutantQ = runNodeScriptFile(bomEffectScript, bomEffectApp);
+        }
+      }
+
+      if (want("r20-3")) {
+        // R20-3: nameless, no-pkg, named, and in-range corrupt apps under malformed/denied parent
+        const badParentDir = path.join(dir, "bad-parent");
+        mkdirSync(badParentDir, { recursive: true });
+        writeFileSync(path.join(badParentDir, "package.json"), "{ malformed parent", "utf8");
+
+        const namelessApp = createRealConsumerApp(
+          badParentDir,
+          "nameless-app",
+          { private: true, type: "module" },
+          linkedPaths,
+        );
+        const noPkgApp = createRealConsumerApp(badParentDir, "no-pkg-app", null, linkedPaths);
+        const namedApp = createRealConsumerApp(
+          badParentDir,
+          "named-app",
+          { name: "named-ok", private: true, type: "module" },
+          linkedPaths,
+        );
+        const inRangeCorruptApp = createRealConsumerApp(
+          dir,
+          "in-range-corrupt-app",
+          "{ broken self",
+          linkedPaths,
+        );
+
+        const writeSimpleApp = (d, effectImport = "effect") => {
+          const p = path.join(d, "app.mjs");
+          writeFileSync(
+            p,
+            [
+              `import { Effect } from ${JSON.stringify(effectImport)};`,
+              `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+              "void Effect.void;",
+              "let threw = false, message = null, failed = [];",
+              "try { failed = hardenRuntime().failed; } catch (e) { threw = true; message = e instanceof Error ? e.message : String(e); }",
+              "console.log(JSON.stringify({ threw, message, failed }));",
+            ].join("\n"),
+            "utf8",
+          );
+          return p;
+        };
+        const namelessScript = writeSimpleApp(namelessApp);
+        const noPkgScript = writeSimpleApp(noPkgApp, "./node_modules/effect/dist/index.js");
+        const namedScript = writeSimpleApp(namedApp);
+        const inRangeCorruptScript = writeSimpleApp(
+          inRangeCorruptApp,
+          "./node_modules/effect/dist/index.js",
+        );
+
+        const allowInspectorCheck = runNodeWithArgs(
+          ["--permission", "--allow-fs-read=*", "--allow-inspector", "-e", ""],
+          dir,
+        );
+        out.supportsAllowInspector = allowInspectorCheck.status === 0;
+        const runScopedPerm = (targetApp, scriptFile) =>
+          out.supportsAllowInspector
+            ? runNodeWithArgs(
+                [
+                  CODEGEN_FLAG,
+                  "--permission",
+                  "--allow-inspector",
+                  `--allow-fs-read=${realpathSync(targetApp)}`,
+                  `--allow-fs-read=${repoRealPath}`,
+                  scriptFile,
+                ],
+                realpathSync(targetApp),
+              )
+            : null;
+
+        out.r20_3_namelessMalformedParent = runNodeScriptFile(namelessScript, namelessApp);
+        out.r20_3_noPkgMalformedParent = runNodeScriptFile(noPkgScript, noPkgApp);
+        out.r20_3_namedMalformedParent = runNodeScriptFile(namedScript, namedApp);
+        out.r20_3_inRangeCorrupt = runNodeScriptFile(inRangeCorruptScript, inRangeCorruptApp);
+        out.r20_3_permNameless = runScopedPerm(namelessApp, namelessScript);
+        out.r20_3_permNoPkg = runScopedPerm(noPkgApp, noPkgScript);
+      }
+
+      if (want("r20-5")) {
+        // R20-5: non-effect consumer ("my-tool") and dependency ("my-dep") with matching exports shape & NO dist/Effect.js
+        const myToolApp = createRealConsumerApp(
+          dir,
+          "my-tool",
+          { name: "my-tool", version: "1.0.0", type: "module", exports: sigExports },
+          linkedPaths,
+        );
+        const myDepDir = path.join(myToolApp, "node_modules", "my-dep");
+        mkdirSync(myDepDir, { recursive: true });
+        writeFileSync(
+          path.join(myDepDir, "package.json"),
+          JSON.stringify({ name: "my-dep", version: "2.0.0", type: "module", exports: sigExports }),
+          "utf8",
+        );
+        writeFileSync(path.join(myDepDir, "index.mjs"), "export const dep = true;\n", "utf8");
+        out.r20_5_myToolAndMyDep = runPrePostProbe(
+          myToolApp,
+          "r20-5",
+          "./node_modules/my-dep/index.mjs",
+          hardenUrl,
+        );
+      }
+
+      return out;
+    } finally {
+      for (const linked of linkedPaths) {
+        try {
+          unlinkSync(linked);
+        } catch {
+          // already removed
+        }
+      }
+    }
   });
