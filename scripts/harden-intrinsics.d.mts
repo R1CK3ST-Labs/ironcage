@@ -73,21 +73,25 @@ export interface HardenOptions {
    * Only the 5 host globals in {@link UNLOCK_ELIGIBLE_HOST_GLOBALS} (`"fetch"`, `"setTimeout"`,
    * `"clearTimeout"`, `"setInterval"`, `"clearInterval"`) retaining their original import-time
    * identity and consumer-defined non-native, non-WebIDL own globals (whether defined before or
-   * after importing `ironcage/harden`, provided their value is not in the depth-1 platform/runtime
-   * snapshot or native/WebIDL heuristic set) are eligible.
+   * after importing `ironcage/harden`, provided their value is not in the closure-private
+   * Depth-0/1/2 + prototype-chain + safe `process` accessor snapshot, `node:*` builtin/require
+   * set, or native/WebIDL heuristic set) are eligible.
    * Validated fail-fast before freezing: non-array values, invalid/untrimmed names, names not
    * present as own properties on `globalThis`, any entry on the derived
    * {@link LOCKED_GLOBAL_DENYLIST} (union of `EXPLICIT_INTRINSIC_NAMES`,
    * `KNOWN_WEB_AND_NODE_GLOBAL_INTRINSICS`, `LOCKED_GLOBAL_CROWN_JEWELS`, non-eligible
    * `LOCKED_HOST_GLOBAL_NAMES`, and provenance-discovered native functions, native platform
-   * objects, and WebIDL constructors), any entry whose current value is `Object.is`-identical to
-   * any platform/runtime global value or its Depth-1 own data member (including `Buffer`,
-   * `Buffer.from`, `Buffer.allocUnsafe`, `process.getBuiltinModule`, `process.binding`,
-   * `console.Console`, `structuredClone`, `queueMicrotask`, `atob`, `btoa`, `setImmediate`,
-   * `globalThis`, `global`, `fetch`, `__zod_globalConfig`, `__zod_globalRegistry`, `z`, `z.core`,
-   * and their Depth-1 own data members, except the 5 eligible host globals under their own names
-   * with original identity), or any non-eligible own `globalThis` binding resolving at call time
-   * to a native function, native platform object, or WebIDL constructor throw `TypeError`.
+   * objects, and WebIDL constructors), any entry whose current value aliases any platform/runtime
+   * global value, Depth-1/Depth-2 own data member, safe `process` accessor (`process.stdin`,
+   * `process.stdout`, `process.stderr`, `process.report`), prototype-chain method (such as
+   * `process.stdout.write`, `Buffer.prototype.write`, `Buffer.prototype.writeUInt8`,
+   * `Buffer.prototype.copy`), `process.report.getReport`, `process.chdir`, `createRequire(...)`
+   * result, CJS `process.getBuiltinModule(...)` / ESM `import * as ns from "node:*"` builtin
+   * module namespace or member (including `node:fs`, `node:child_process`, `node:net`,
+   * `node:http`, `node:https`, `node:dns`, `node:inspector`), or `z` / `z.core` member (except the
+   * 5 eligible host globals under their own names with original identity), or any non-eligible own
+   * `globalThis` binding resolving at call time to a native function, native platform object, or
+   * WebIDL constructor throw `TypeError`.
    */
   readonly unlockedGlobals?: readonly string[];
   readonly extraTargets?: ReadonlyArray<readonly [string, unknown]>;

@@ -404,6 +404,18 @@ export function probeDepth1PlatformUnlockedGlobalsAndEarlyConsumerGlobals(): {
   readonly throwDeprecation: CliResult;
 };
 
+export function probeCliContainmentCapabilityToken(): CliResult;
+
+export function probeClosurePrivateSnapshotCollections(): {
+  readonly preHardening: CliResult;
+  readonly postHardening: CliResult;
+};
+
+export function probeDeepUnlockedGlobalAliases(): {
+  readonly aliases: CliResult;
+  readonly controls: CliResult;
+};
+
 export function captureHostConsoleCalls<T>(
   fn: () => T | Promise<T>,
 ): Promise<{

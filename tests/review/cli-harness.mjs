@@ -7539,3 +7539,331 @@ export const probeEffectDuplicateWorkspaceDedupeHint = () =>
       }
     }
   });
+
+export const probeCliContainmentCapabilityToken = () => {
+  const bootstrapUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "bootstrap-harden.mjs"),
+  ).href;
+  const containmentUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "effect-containment.mjs"),
+  ).href;
+  const cliRuntimeUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "cli-runtime.mjs"),
+  ).href;
+
+  const script = [
+    `import { bootstrapHardeningReport } from ${JSON.stringify(bootstrapUrl)};`,
+    `import { runContainedPromise } from ${JSON.stringify(cliRuntimeUrl)};`,
+    'import { Config, ConfigProvider, Console, Effect, Exit } from "effect";',
+    "const attempt = (fn) => {",
+    "  try { fn(); return { threw: false, errorName: null, message: null }; }",
+    '  catch (e) { return { threw: true, errorName: e instanceof Error ? e.name : typeof e, message: e instanceof Error ? e.message : String(e) }; }',
+    "};",
+    `const containmentMod = await import(${JSON.stringify(containmentUrl)});`,
+    'const hasSetActiveExport = "setActiveCliContainmentOverrides" in containmentMod;',
+    'const typeofSetActive = typeof containmentMod.setActiveCliContainmentOverrides;',
+    "const forgedProvider = ConfigProvider.fromEnvRecord({ SECRET: 'FORGED_SECRET_VALUE' });",
+    "let forgedApplied = false;",
+    'if (typeof containmentMod.setActiveCliContainmentOverrides === "function") {',
+    "  containmentMod.setActiveCliContainmentOverrides({",
+    "    loggers: new Set(),",
+    "    console: containmentMod.silentConsole,",
+    "    config: forgedProvider,",
+    "  });",
+    "  forgedApplied = true;",
+    "}",
+    "const secondInstall = attempt(() => containmentMod.installCliRootContainmentHook());",
+    "const postHardenUpgrade = attempt(() =>",
+    "  containmentMod.upgradeCliContainmentDefault(ConfigProvider.ConfigProvider, () => ({",
+    "    cachedValue: forgedProvider,",
+    "    defaultValueFn: () => forgedProvider,",
+    "  })),",
+    ");",
+    'const uncontainedSecretExit = Effect.runSyncExit(Config.String("SECRET"));',
+    "const uncontainedSecretFailedClosed = Exit.isFailure(uncontainedSecretExit);",
+    "const uncontainedSecretValue = Exit.isSuccess(uncontainedSecretExit) ? uncontainedSecretExit.value : null;",
+    "const origConsoleLog = console.log;",
+    "const capturedLogs = [];",
+    "console.log = (...args) => { capturedLogs.push(args.join(' ')); };",
+    "let containedConsoleResult = null;",
+    "let containedConfigFailedClosed = false;",
+    "let containedConfigValue = null;",
+    "try {",
+    "  containedConsoleResult = await runContainedPromise(",
+    "    Effect.gen(function* () {",
+    '      yield* Console.log("SHOULD_BE_SILENCED");',
+    '      const hostSecretExit = Effect.runSyncExit(Config.String("HOST_CONTAINED_SECRET"));',
+    "      containedConfigFailedClosed = Exit.isFailure(hostSecretExit);",
+    "      containedConfigValue = Exit.isSuccess(hostSecretExit) ? hostSecretExit.value : null;",
+    "      const activeCon = Effect.runSync(Console.Console);",
+    "      const activeCfg = Effect.runSync(ConfigProvider.ConfigProvider);",
+    "      return {",
+    "        consoleIsSilent: activeCon === containmentMod.silentConsole,",
+    "        configIsContained: activeCfg === containmentMod.CONTAINED_CONFIG_PROVIDER,",
+    "      };",
+    "    }),",
+    "  );",
+    "} finally {",
+    "  console.log = origConsoleLog;",
+    "}",
+    "console.log(JSON.stringify({",
+    "  bootstrapFailedCount: bootstrapHardeningReport.failed.length,",
+    "  hasSetActiveExport,",
+    "  typeofSetActive,",
+    "  forgedApplied,",
+    "  secondInstall,",
+    "  postHardenUpgrade,",
+    "  uncontainedSecretFailedClosed,",
+    "  uncontainedSecretValue,",
+    "  capturedLogs,",
+    "  containedConsoleResult,",
+    "  containedConfigFailedClosed,",
+    "  containedConfigValue,",
+    "}));",
+  ].join("\n");
+
+  const res = spawnSync(
+    process.execPath,
+    [CODEGEN_FLAG, "--input-type=module", "-e", script],
+    {
+      cwd: repoRoot,
+      env: cleanEnv({ HOST_CONTAINED_SECRET: "TOP_SECRET_HOST_ENV" }),
+      encoding: "utf8",
+      shell: false,
+    },
+  );
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};
+
+export const probeClosurePrivateSnapshotCollections = () => {
+  const fenceConstantsUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "fence-constants.mjs"),
+  ).href;
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+
+  const runPhase = (phase) => {
+    const script = [
+      "const origSetHas = Set.prototype.has;",
+      "const origSetAdd = Set.prototype.add;",
+      "const origSetDelete = Set.prototype.delete;",
+      "const origMapHas = Map.prototype.has;",
+      "const origMapDelete = Map.prototype.delete;",
+      "const origFetch = globalThis.fetch;",
+      "const hasRawSetSlot = (v) => { try { origSetHas.call(v, null); return true; } catch { return false; } };",
+      "const hasRawMapSlot = (v) => { try { origMapHas.call(v, null); return true; } catch { return false; } };",
+      `const fc = await import(${JSON.stringify(fenceConstantsUrl)});`,
+      `const hi = await import(${JSON.stringify(hardenUrl)});`,
+      ...(phase === "post" ? ["hi.hardenRuntime();"] : []),
+      "const rawCollectionExports = [];",
+      "const deletedSomething = [];",
+      "const probeModule = (modName, mod) => {",
+      "  for (const [k, v] of Object.entries(mod)) {",
+      "    if (hasRawSetSlot(v)) {",
+      "      rawCollectionExports.push(`${modName}.${k}:Set`);",
+      "      try { if (origSetDelete.call(v, Buffer)) deletedSomething.push(`${modName}.${k}.delete(Buffer)`); } catch {}",
+      "      try { origSetAdd.call(v, { __r18Injected: true }); } catch {}",
+      "    }",
+      "    if (hasRawMapSlot(v)) {",
+      "      rawCollectionExports.push(`${modName}.${k}:Map`);",
+      '      try { if (origMapDelete.call(v, "fetch")) deletedSomething.push(`${modName}.${k}.delete(fetch)`); } catch {}',
+      "    }",
+      "  }",
+      "};",
+      'probeModule("fence-constants", fc);',
+      'probeModule("harden-intrinsics", hi);',
+      ...(phase === "pre"
+        ? [
+            "globalThis.__r18BufAlias = Buffer;",
+            "let aliasRejected = false;",
+            "let aliasErrorName = null;",
+            "let aliasErrorMessage = null;",
+            "try {",
+            '  hi.hardenRuntime({ unlockedGlobals: ["__r18BufAlias"] });',
+            "} catch (e) {",
+            "  aliasRejected = true;",
+            '  aliasErrorName = e instanceof Error ? e.name : typeof e;',
+            '  aliasErrorMessage = e instanceof Error ? e.message : String(e);',
+            "}",
+          ]
+        : [
+            "const aliasRejected = null;",
+            "const aliasErrorName = null;",
+            "const aliasErrorMessage = null;",
+          ]),
+      "console.log(JSON.stringify({",
+      "  rawCollectionExports,",
+      "  deletedSomething,",
+      '  hasLegacySetExport: "INITIAL_GLOBAL_VALUE_SNAPSHOT" in fc,',
+      '  hasLegacyMapExport: "INITIAL_ELIGIBLE_HOST_GLOBAL_VALUES" in fc,',
+      '  snapshotFnType: typeof fc.isInitialGlobalSnapshotValue,',
+      "  snapshotFnFrozen: Object.isFrozen(fc.isInitialGlobalSnapshotValue),",
+      '  eligibleFnType: typeof fc.getInitialEligibleHostGlobalValue,',
+      "  eligibleFnFrozen: Object.isFrozen(fc.getInitialEligibleHostGlobalValue),",
+      '  bufferStillInSnapshot: typeof fc.isInitialGlobalSnapshotValue === "function" ? fc.isInitialGlobalSnapshotValue(Buffer) : null,',
+      '  fetchStillEligible: typeof fc.getInitialEligibleHostGlobalValue === "function" ? fc.getInitialEligibleHostGlobalValue("fetch") === origFetch : null,',
+      "  aliasRejected,",
+      "  aliasErrorName,",
+      "  aliasErrorMessage,",
+      "}));",
+    ].join("\n");
+
+    const res = spawnSync(
+      process.execPath,
+      [CODEGEN_FLAG, "--input-type=module", "-e", script],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  };
+
+  return {
+    preHardening: runPhase("pre"),
+    postHardening: runPhase("post"),
+  };
+};
+
+export const probeDeepUnlockedGlobalAliases = () => {
+  const hardenUrl = pathToFileURL(
+    path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+  ).href;
+
+  const aliasesScript = [
+    'import { createRequire } from "node:module";',
+    'import * as esmFs from "node:fs";',
+    'import * as esmCp from "node:child_process";',
+    'import * as esmNet from "node:net";',
+    'import * as esmHttp from "node:http";',
+    'import * as esmHttps from "node:https";',
+    'import * as esmDns from "node:dns";',
+    'import * as esmInspector from "node:inspector";',
+    `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+    "const warnings = [];",
+    'process.on("warning", (w) => warnings.push(`${w.name}:${w.code ?? ""}:${w.message}`));',
+    "const cases = [",
+    '  ["process.stdout", process.stdout],',
+    '  ["process.stderr", process.stderr],',
+    '  ["process.stdin", process.stdin],',
+    '  ["process.report", process.report],',
+    '  ["process.report.getReport", process.report.getReport],',
+    '  ["process.stdout.write", process.stdout.write],',
+    '  ["process.chdir", process.chdir],',
+    '  ["Buffer.prototype.write", Buffer.prototype.write],',
+    '  ["Buffer.prototype.writeUInt8", Buffer.prototype.writeUInt8],',
+    '  ["Buffer.prototype.copy", Buffer.prototype.copy],',
+    '  ["createRequire", createRequire(import.meta.url)],',
+    '  ["esm:node:fs", esmFs],',
+    '  ["esm:node:child_process", esmCp],',
+    '  ["esm:node:net", esmNet],',
+    '  ["esm:node:http", esmHttp],',
+    '  ["esm:node:https", esmHttps],',
+    '  ["esm:node:dns", esmDns],',
+    '  ["esm:node:inspector", esmInspector],',
+    '  ["cjs:node:fs", process.getBuiltinModule("node:fs")],',
+    '  ["cjs:node:child_process", process.getBuiltinModule("node:child_process")],',
+    '  ["cjs:node:net", process.getBuiltinModule("node:net")],',
+    '  ["cjs:node:http", process.getBuiltinModule("node:http")],',
+    '  ["cjs:node:https", process.getBuiltinModule("node:https")],',
+    '  ["cjs:node:dns", process.getBuiltinModule("node:dns")],',
+    '  ["cjs:node:inspector", process.getBuiltinModule("node:inspector")],',
+    '  ["myFetch", globalThis.fetch],',
+    "];",
+    "const results = {};",
+    "for (const [label, val] of cases) {",
+    '  const aliasName = label === "myFetch" ? "myFetch" : "__r18AliasTarget";',
+    "  globalThis[aliasName] = val;",
+    "  let threw = false;",
+    "  let errorName = null;",
+    "  let message = null;",
+    "  try {",
+    "    hardenRuntime({ unlockedGlobals: [aliasName] });",
+    "  } catch (e) {",
+    "    threw = true;",
+    '    errorName = e instanceof Error ? e.name : typeof e;',
+    '    message = e instanceof Error ? e.message : String(e);',
+    "  } finally {",
+    "    delete globalThis[aliasName];",
+    "  }",
+    "  results[label] = { aliasName, threw, errorName, message };",
+    "}",
+    "console.log(JSON.stringify({ warnings, results }));",
+  ].join("\n");
+
+  const controlsScript = [
+    "const warnings = [];",
+    'process.on("warning", (w) => warnings.push(`${w.name}:${w.code ?? ""}:${w.message}`));',
+    "globalThis.__r18PreObj = { count: 1 };",
+    "globalThis.__r18PreFn = function r18PreFn() { return 1; };",
+    "class R18PreClass { run() { return 1; } }",
+    "globalThis.__r18PreClass = R18PreClass;",
+    `const { hardenRuntime } = await import(${JSON.stringify(hardenUrl)});`,
+    "globalThis.__r18PostObj = { count: 2 };",
+    "globalThis.__r18PostFn = function r18PostFn() { return 2; };",
+    "class R18PostClass { run() { return 2; } }",
+    "globalThis.__r18PostClass = R18PostClass;",
+    "const unlocked = [",
+    '  "__r18PreObj",',
+    '  "__r18PreFn",',
+    '  "__r18PreClass",',
+    '  "__r18PostObj",',
+    '  "__r18PostFn",',
+    '  "__r18PostClass",',
+    '  "fetch",',
+    "];",
+    "const report = hardenRuntime({ unlockedGlobals: unlocked });",
+    "globalThis.__r18PreObj.count = 10;",
+    "globalThis.__r18PostObj.count = 20;",
+    "globalThis.__r18PreFn.tag = 'ok';",
+    "globalThis.__r18PostFn.tag = 'ok';",
+    "globalThis.__r18PreClass.tag = 'ok';",
+    "globalThis.__r18PostClass.tag = 'ok';",
+    "console.log(JSON.stringify({",
+    "  warnings,",
+    "  failedCount: report.failed.length,",
+    "  unlockedGlobals: report.unlockedGlobals,",
+    "  mutatedOk:",
+    "    globalThis.__r18PreObj.count === 10 &&",
+    "    globalThis.__r18PostObj.count === 20 &&",
+    "    globalThis.__r18PreFn.tag === 'ok' &&",
+    "    globalThis.__r18PostFn.tag === 'ok' &&",
+    "    globalThis.__r18PreClass.tag === 'ok' &&",
+    "    globalThis.__r18PostClass.tag === 'ok',",
+    "}));",
+  ].join("\n");
+
+  const run = (script) => {
+    const res = spawnSync(
+      process.execPath,
+      [CODEGEN_FLAG, "--throw-deprecation", "--input-type=module", "-e", script],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    return {
+      status: res.status ?? 1,
+      stdout: res.stdout ?? "",
+      stderr: res.stderr ?? "",
+    };
+  };
+
+  return {
+    aliases: run(aliasesScript),
+    controls: run(controlsScript),
+  };
+};

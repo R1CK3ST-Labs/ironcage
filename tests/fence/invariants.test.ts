@@ -63,7 +63,9 @@ import {
   probeBootstrapHardenFailClosed,
   probeBootstrapHardenPostHardeningCopy,
   probeClassifiedEmailIndependentOfZodRegexes,
+  probeCliContainmentCapabilityToken,
   probeCliHookOrderingEnforced,
+  probeClosurePrivateSnapshotCollections,
   probeConsumerGlobalStaysMutableAfterHardenRuntime,
   probeContextRefActionableUpgradeError,
   probeContextRefStrictDescriptorsAndCliAuth,
@@ -72,6 +74,7 @@ import {
   probeContextReferencesHardenedAndCliHook,
   probeDeepFrozenContainmentLayer,
   probeDeepSingletonGraphHardened,
+  probeDeepUnlockedGlobalAliases,
   probeDenylistHeadersRejected,
   probeDepth1PlatformUnlockedGlobalsAndEarlyConsumerGlobals,
   probeDerivedDenylistAndUnknownUnlockedGlobals,
@@ -5900,4 +5903,184 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(declaredKeys).toContain("enumerateEffectZeroAritySingletons");
     expect(declaredKeys).toContain("hasRawCollectionInternalSlot");
   });
+
+  it("issues one-shot CLI containment capability token, removes setActiveCliContainmentOverrides, and locks upgradeCliContainmentDefault post-hardening (R18-4)", () => {
+    const res = probeCliContainmentCapabilityToken();
+    expect(res.status, res.stderr).toBe(0);
+    const AttemptSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+    const ParsedSchema = z.object({
+      bootstrapFailedCount: z.number(),
+      hasSetActiveExport: z.boolean(),
+      typeofSetActive: z.string(),
+      forgedApplied: z.boolean(),
+      secondInstall: AttemptSchema,
+      postHardenUpgrade: AttemptSchema,
+      uncontainedSecretFailedClosed: z.boolean(),
+      uncontainedSecretValue: z.string().nullable(),
+      capturedLogs: z.array(z.string()),
+      containedConsoleResult: z
+        .object({
+          consoleIsSilent: z.boolean(),
+          configIsContained: z.boolean(),
+        })
+        .nullable(),
+      containedConfigFailedClosed: z.boolean(),
+      containedConfigValue: z.string().nullable(),
+    });
+    const parsed = ParsedSchema.parse(JSON.parse(res.stdout.trim()));
+    expect(parsed.bootstrapFailedCount).toBe(0);
+    expect(parsed.uncontainedSecretFailedClosed, "uncontained Config.string('SECRET') must fail closed without returning any forged value").toBe(true);
+    expect(parsed.uncontainedSecretValue).toBeNull();
+    expect(parsed.hasSetActiveExport).toBe(false);
+    expect(parsed.typeofSetActive).toBe("undefined");
+    expect(parsed.forgedApplied).toBe(false);
+    expect(parsed.secondInstall.threw).toBe(true);
+    expect(parsed.secondInstall.errorName).toBe("Error");
+    expect(parsed.secondInstall.message).toBe(
+      "ironcage: CLI containment capability has already been acquired",
+    );
+    expect(parsed.postHardenUpgrade.threw).toBe(true);
+    expect(parsed.postHardenUpgrade.errorName).toBe("TypeError");
+    expect(parsed.postHardenUpgrade.message).toBe(
+      "ironcage: CLI containment defaults are locked after runtime hardening",
+    );
+    expect(parsed.capturedLogs).toEqual([]);
+    expect(parsed.containedConsoleResult).toEqual({
+      consoleIsSilent: true,
+      configIsContained: true,
+    });
+    expect(parsed.containedConfigFailedClosed).toBe(true);
+    expect(parsed.containedConfigValue).toBeNull();
+  }, 60_000);
+
+  it("keeps snapshot collections strictly closure-private with zero raw Set/Map exports pre- and post-hardening (R18-5)", () => {
+    const res = probeClosurePrivateSnapshotCollections();
+    const PhaseSchema = z.object({
+      rawCollectionExports: z.array(z.string()),
+      deletedSomething: z.array(z.string()),
+      hasLegacySetExport: z.boolean(),
+      hasLegacyMapExport: z.boolean(),
+      snapshotFnType: z.string(),
+      snapshotFnFrozen: z.boolean(),
+      eligibleFnType: z.string(),
+      eligibleFnFrozen: z.boolean(),
+      bufferStillInSnapshot: z.boolean().nullable(),
+      fetchStillEligible: z.boolean().nullable(),
+      aliasRejected: z.boolean().nullable(),
+      aliasErrorName: z.string().nullable(),
+      aliasErrorMessage: z.string().nullable(),
+    });
+
+    expect(res.preHardening.status, res.preHardening.stderr).toBe(0);
+    const pre = PhaseSchema.parse(JSON.parse(res.preHardening.stdout.trim()));
+    expect(
+      pre.bufferStillInSnapshot,
+      "Set.prototype.delete.call must not delete Buffer from the closure-private snapshot",
+    ).toBe(true);
+    expect(
+      pre.aliasRejected,
+      "Buffer alias must still be rejected by unlockedGlobals after Set.prototype.delete attempts",
+    ).toBe(true);
+    expect(pre.aliasErrorName).toBe("TypeError");
+    expect(pre.aliasErrorMessage).toBe(
+      "ironcage/harden: global '__r18BufAlias' aliases a locked platform or runtime global value (or own member) and cannot be left unlocked",
+    );
+    expect(pre.rawCollectionExports).toEqual([]);
+    expect(pre.deletedSomething).toEqual([]);
+    expect(pre.hasLegacySetExport).toBe(false);
+    expect(pre.hasLegacyMapExport).toBe(false);
+    expect(pre.snapshotFnType).toBe("function");
+    expect(pre.snapshotFnFrozen).toBe(true);
+    expect(pre.eligibleFnType).toBe("function");
+    expect(pre.eligibleFnFrozen).toBe(true);
+    expect(pre.fetchStillEligible).toBe(true);
+
+    expect(res.postHardening.status, res.postHardening.stderr).toBe(0);
+    const post = PhaseSchema.parse(JSON.parse(res.postHardening.stdout.trim()));
+    expect(post.rawCollectionExports).toEqual([]);
+    expect(post.deletedSomething).toEqual([]);
+    expect(post.hasLegacySetExport).toBe(false);
+    expect(post.hasLegacyMapExport).toBe(false);
+    expect(post.bufferStillInSnapshot).toBe(true);
+    expect(post.fetchStillEligible).toBe(true);
+  }, 60_000);
+
+  it("rejects depth-2, accessor-backed, prototype-method, createRequire, and ESM/CJS node:* builtin aliases in unlockedGlobals under --throw-deprecation while accepting consumer controls (R18-6)", () => {
+    const res = probeDeepUnlockedGlobalAliases();
+    expect(res.aliases.status, res.aliases.stderr).toBe(0);
+    const AliasEntrySchema = z.object({
+      aliasName: z.string(),
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+    const AliasesSchema = z.object({
+      warnings: z.array(z.string()),
+      results: z.record(z.string(), AliasEntrySchema),
+    });
+    const parsedAliases = AliasesSchema.parse(JSON.parse(res.aliases.stdout.trim()));
+    expect(parsedAliases.warnings).toEqual([]);
+    const expectedLabels = [
+      "process.stdout",
+      "process.stderr",
+      "process.stdin",
+      "process.report",
+      "process.report.getReport",
+      "process.stdout.write",
+      "process.chdir",
+      "Buffer.prototype.write",
+      "Buffer.prototype.writeUInt8",
+      "Buffer.prototype.copy",
+      "createRequire",
+      "esm:node:fs",
+      "esm:node:child_process",
+      "esm:node:net",
+      "esm:node:http",
+      "esm:node:https",
+      "esm:node:dns",
+      "esm:node:inspector",
+      "cjs:node:fs",
+      "cjs:node:child_process",
+      "cjs:node:net",
+      "cjs:node:http",
+      "cjs:node:https",
+      "cjs:node:dns",
+      "cjs:node:inspector",
+      "myFetch",
+    ];
+    for (const label of expectedLabels) {
+      const entry = parsedAliases.results[label];
+      expect(entry, `missing probe entry for ${label}`).toBeDefined();
+      expect(entry?.threw, `expected ${label} alias to be rejected`).toBe(true);
+      expect(entry?.errorName, `expected TypeError for ${label}`).toBe("TypeError");
+      expect(entry?.message, `expected documented alias error for ${label}`).toBe(
+        `ironcage/harden: global '${entry?.aliasName ?? ""}' aliases a locked platform or runtime global value (or own member) and cannot be left unlocked`,
+      );
+    }
+
+    expect(res.controls.status, res.controls.stderr).toBe(0);
+    const ControlsSchema = z.object({
+      warnings: z.array(z.string()),
+      failedCount: z.number(),
+      unlockedGlobals: z.array(z.string()),
+      mutatedOk: z.boolean(),
+    });
+    const parsedControls = ControlsSchema.parse(JSON.parse(res.controls.stdout.trim()));
+    expect(parsedControls.warnings).toEqual([]);
+    expect(parsedControls.failedCount).toBe(0);
+    expect(parsedControls.unlockedGlobals).toEqual([
+      "__r18PreObj",
+      "__r18PreFn",
+      "__r18PreClass",
+      "__r18PostObj",
+      "__r18PostFn",
+      "__r18PostClass",
+      "fetch",
+    ]);
+    expect(parsedControls.mutatedOk).toBe(true);
+  }, 60_000);
 });

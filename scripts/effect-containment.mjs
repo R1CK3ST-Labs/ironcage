@@ -46,7 +46,9 @@ export const CLI_CONTAINMENT_REFS = Object.freeze([
 ]);
 
 let cliHookInstalled = false;
+let capabilityIssued = false;
 let hardeningStarted = false;
+let hardeningCompleted = false;
 let activeCliOverrides = null;
 const cliHookGetterByRef = new WeakMap();
 const cliHookDefaultFnByRef = new WeakMap();
@@ -56,11 +58,11 @@ export const notifyHardeningStarted = () => {
   hardeningStarted = true;
 };
 
-export const isCliRootContainmentHookInstalled = () => cliHookInstalled;
-
-export const setActiveCliContainmentOverrides = (overrides) => {
-  activeCliOverrides = overrides;
+export const notifyHardeningCompleted = () => {
+  hardeningCompleted = true;
 };
+
+export const isCliRootContainmentHookInstalled = () => cliHookInstalled;
 
 export const isRegisteredCliContainmentGetter = (ref, key, getter) =>
   ref !== null &&
@@ -76,6 +78,9 @@ export const isRegisteredCliContainmentDefaultValue = (ref, fn) =>
   cliHookDefaultFnByRef.get(ref) === fn;
 
 export const upgradeCliContainmentDefault = (ref, upgrader) => {
+  if (hardeningCompleted) {
+    throw new TypeError("ironcage: CLI containment defaults are locked after runtime hardening");
+  }
   const state = cliHookStateByRef.get(ref);
   if (state === undefined) {
     throw new TypeError("ironcage: ref does not have an installed CLI containment hook");
@@ -114,11 +119,11 @@ export const getCliContainmentFallback = (ref) => {
 };
 
 export const installCliRootContainmentHook = () => {
-  if (cliHookInstalled) {
-    return;
-  }
-  if (hardeningStarted) {
+  if (hardeningStarted && !cliHookInstalled) {
     throw new Error(CLI_HOOK_ORDERING_ERROR);
+  }
+  if (capabilityIssued) {
+    throw new Error("ironcage: CLI containment capability has already been acquired");
   }
   for (const [, ref] of CLI_CONTAINMENT_REFS) {
     const defaultValueDesc = Object.getOwnPropertyDescriptor(ref, "defaultValue");
@@ -164,6 +169,12 @@ export const installCliRootContainmentHook = () => {
     });
   }
   cliHookInstalled = true;
+  capabilityIssued = true;
+  return Object.freeze({
+    setOverrides: Object.freeze((overrides) => {
+      activeCliOverrides = overrides;
+    }),
+  });
 };
 
 export const runContainedSync = (effect) =>

@@ -1,4 +1,6 @@
 const fnToString = Function.prototype.toString;
+const setHas = Function.prototype.call.bind(Set.prototype.has);
+const mapGet = Function.prototype.call.bind(Map.prototype.get);
 const NATIVE_CODE_RE = /\{\s*\[native code\]\s*\}\s*$/;
 
 export const ALLOWED_SRC_EFFECT_IMPORTS = Object.freeze([
@@ -323,19 +325,53 @@ const SNAPSHOT_KNOWN_GLOBAL_ACCESSOR_SET = new Set([
   "console",
 ]);
 
-const freezeReadonlyCollection = (collection, methods) => {
-  const mutator = Object.freeze(() => {
-    throw new TypeError("Cannot mutate frozen fence-constants snapshot collection");
-  });
-  for (const method of methods) {
-    Object.defineProperty(collection, method, {
-      value: mutator,
-      writable: false,
-      enumerable: false,
-      configurable: false,
-    });
+const SAFE_PROCESS_ACCESSOR_KEYS = new Set(["stdin", "stdout", "stderr", "report"]);
+
+const isObjectOrFunction = (val) =>
+  val !== null && val !== undefined && (typeof val === "object" || typeof val === "function");
+
+const addPrototypeChainMembers = (values, obj) => {
+  const seenProtos = new Set();
+  let proto;
+  try {
+    proto = Object.getPrototypeOf(obj);
+  } catch {
+    return;
   }
-  return Object.freeze(collection);
+  while (
+    proto !== null &&
+    proto !== Object.prototype &&
+    proto !== Function.prototype &&
+    !seenProtos.has(proto)
+  ) {
+    seenProtos.add(proto);
+    values.add(proto);
+    let protoKeys;
+    try {
+      protoKeys = Reflect.ownKeys(proto);
+    } catch {
+      protoKeys = [];
+    }
+    for (const protoKey of protoKeys) {
+      let protoDesc;
+      try {
+        protoDesc = Object.getOwnPropertyDescriptor(proto, protoKey);
+      } catch {
+        continue;
+      }
+      if (protoDesc === undefined || !("value" in protoDesc)) {
+        continue;
+      }
+      if (isObjectOrFunction(protoDesc.value)) {
+        values.add(protoDesc.value);
+      }
+    }
+    try {
+      proto = Object.getPrototypeOf(proto);
+    } catch {
+      break;
+    }
+  }
 };
 
 const collectInitialGlobalValueSnapshot = () => {
@@ -350,56 +386,92 @@ const collectInitialGlobalValueSnapshot = () => {
     if (desc === undefined) {
       continue;
     }
-    let value;
+    let v0;
     if ("value" in desc) {
-      value = desc.value;
+      v0 = desc.value;
     } else if (typeof key === "string" && SNAPSHOT_KNOWN_GLOBAL_ACCESSOR_SET.has(key)) {
       try {
-        value = globalThis[key];
+        v0 = globalThis[key];
       } catch {
         continue;
       }
     } else {
       continue;
     }
-    if (
-      value === null ||
-      value === undefined ||
-      (typeof value !== "object" && typeof value !== "function")
-    ) {
+    if (!isObjectOrFunction(v0)) {
       continue;
     }
-    values.add(value);
-    if (value === globalThis || value === globalThis.global) {
+    values.add(v0);
+    if (v0 === globalThis || v0 === globalThis.global) {
       continue;
     }
-    let memberKeys;
+    addPrototypeChainMembers(values, v0);
+    let d1Keys;
     try {
-      memberKeys = Reflect.ownKeys(value);
+      d1Keys = Reflect.ownKeys(v0);
     } catch {
       continue;
     }
-    for (const memberKey of memberKeys) {
-      let memberDesc;
+    const isProcessRoot = v0 === globalThis.process;
+    const candidateD1Keys = isProcessRoot
+      ? new Set([...d1Keys, ...SAFE_PROCESS_ACCESSOR_KEYS])
+      : d1Keys;
+    for (const d1Key of candidateD1Keys) {
+      let d1Desc;
       try {
-        memberDesc = Object.getOwnPropertyDescriptor(value, memberKey);
+        d1Desc = Object.getOwnPropertyDescriptor(v0, d1Key);
       } catch {
         continue;
       }
-      if (memberDesc === undefined || !("value" in memberDesc)) {
+      let v1;
+      if (d1Desc !== undefined && "value" in d1Desc) {
+        v1 = d1Desc.value;
+      } else if (
+        isProcessRoot &&
+        typeof d1Key === "string" &&
+        SAFE_PROCESS_ACCESSOR_KEYS.has(d1Key)
+      ) {
+        try {
+          v1 = v0[d1Key];
+        } catch {
+          continue;
+        }
+      } else {
         continue;
       }
-      const memberValue = memberDesc.value;
-      if (
-        memberValue !== null &&
-        memberValue !== undefined &&
-        (typeof memberValue === "object" || typeof memberValue === "function")
-      ) {
-        values.add(memberValue);
+      if (!isObjectOrFunction(v1) || v1 === globalThis || v1 === globalThis.global) {
+        continue;
+      }
+      values.add(v1);
+      addPrototypeChainMembers(values, v1);
+      let d2Keys;
+      try {
+        d2Keys = Reflect.ownKeys(v1);
+      } catch {
+        continue;
+      }
+      for (const d2Key of d2Keys) {
+        let d2Desc;
+        try {
+          d2Desc = Object.getOwnPropertyDescriptor(v1, d2Key);
+        } catch {
+          continue;
+        }
+        if (d2Desc === undefined || !("value" in d2Desc)) {
+          continue;
+        }
+        const v2 = d2Desc.value;
+        if (!isObjectOrFunction(v2)) {
+          continue;
+        }
+        values.add(v2);
+        if (v2 !== globalThis && v2 !== globalThis.global) {
+          addPrototypeChainMembers(values, v2);
+        }
       }
     }
   }
-  return freezeReadonlyCollection(values, ["add", "delete", "clear"]);
+  return values;
 };
 
 const collectInitialEligibleHostGlobalValues = () => {
@@ -419,8 +491,16 @@ const collectInitialEligibleHostGlobalValues = () => {
       }
     }
   }
-  return freezeReadonlyCollection(entries, ["set", "delete", "clear"]);
+  return entries;
 };
 
-export const INITIAL_GLOBAL_VALUE_SNAPSHOT = collectInitialGlobalValueSnapshot();
-export const INITIAL_ELIGIBLE_HOST_GLOBAL_VALUES = collectInitialEligibleHostGlobalValues();
+const initialGlobalValueSnapshot = collectInitialGlobalValueSnapshot();
+const initialEligibleHostGlobalValues = collectInitialEligibleHostGlobalValues();
+
+export const isInitialGlobalSnapshotValue = Object.freeze((value) =>
+  setHas(initialGlobalValueSnapshot, value),
+);
+
+export const getInitialEligibleHostGlobalValue = Object.freeze((name) =>
+  typeof name === "string" ? mapGet(initialEligibleHostGlobalValues, name) : undefined,
+);

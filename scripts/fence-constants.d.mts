@@ -21,14 +21,18 @@ export const LOCKED_GLOBAL_DENYLIST: readonly string[];
 /** @internal */
 export const EAGER_KNOWN_GLOBAL_ACCESSORS: readonly string[];
 /**
- * Depth-0 + Depth-1 own-data-property value snapshot of platform/runtime globals
- * (`LOCKED_GLOBAL_DENYLIST` ∪ `UNLOCK_ELIGIBLE_HOST_GLOBALS` ∪ own `globalThis` Symbols,
- * excluding Depth-1 expansion of `globalThis`/`global`).
+ * Membership check against the closure-private Depth-0/1/2 + prototype-chain + safe `process`
+ * accessor value snapshot of platform/runtime globals (`LOCKED_GLOBAL_DENYLIST` ∪
+ * `UNLOCK_ELIGIBLE_HOST_GLOBALS` ∪ own `globalThis` Symbols, excluding descent into
+ * `globalThis`/`global`).
  * @internal
  */
-export const INITIAL_GLOBAL_VALUE_SNAPSHOT: ReadonlySet<object>;
-/** @internal */
-export const INITIAL_ELIGIBLE_HOST_GLOBAL_VALUES: ReadonlyMap<string, unknown>;
+export function isInitialGlobalSnapshotValue(value: unknown): boolean;
+/**
+ * Look up the closure-private import-time value of an unlock-eligible host global.
+ * @internal
+ */
+export function getInitialEligibleHostGlobalValue(name: string): unknown;
 
 /** @internal */
 export interface ProvenanceNativeGlobalEntry {

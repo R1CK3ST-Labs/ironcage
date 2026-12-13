@@ -7,23 +7,30 @@ import {
   CONTAINED_LOGGER_LAYER,
   DEFAULT_VALUE_CACHE_KEY,
   getCliContainmentFallback,
-  installCliRootContainmentHook,
+  installCliRootContainmentHook as installContainmentHookFromRegistry,
   isCliRootContainmentHookInstalled,
   isRegisteredCliContainmentDefaultValue,
   isRegisteredCliContainmentGetter,
   runContainedFork,
   runContainedSync,
-  setActiveCliContainmentOverrides,
   silentConsole,
   upgradeCliContainmentDefault,
 } from "./effect-containment.mjs";
+
+let cliContainmentControl = null;
+
+export const installCliRootContainmentHook = () => {
+  if (cliContainmentControl !== null) {
+    return;
+  }
+  cliContainmentControl = installContainmentHookFromRegistry();
+};
 
 export {
   CLI_CONTAINMENT_LAYER,
   CONTAINED_CONFIG_PROVIDER,
   CONTAINED_LOGGER_LAYER,
   getCliContainmentFallback,
-  installCliRootContainmentHook,
   isRegisteredCliContainmentDefaultValue,
   isRegisteredCliContainmentGetter,
   runContainedFork,
@@ -73,6 +80,7 @@ const isPropertyUnwritableForRef = (ref, key) => {
 
 const withContainedRootDefaults = (effect, deps = {}) => {
   const useCliHook =
+    cliContainmentControl !== null &&
     isCliRootContainmentHookInstalled() &&
     deps.cacheKey === undefined &&
     deps.cacheKeys === undefined;
@@ -115,9 +123,9 @@ const withContainedRootDefaults = (effect, deps = {}) => {
         if (containmentDepth === 0) {
           let restoreAll;
           if (useCliHook) {
-            setActiveCliContainmentOverrides({ loggers, console: con, config: cfg });
+            cliContainmentControl.setOverrides({ loggers, console: con, config: cfg });
             restoreAll = () => {
-              setActiveCliContainmentOverrides(null);
+              cliContainmentControl.setOverrides(null);
             };
           } else {
             const restoreLoggers = saveAndOverrideRef(

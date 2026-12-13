@@ -27,15 +27,18 @@ export interface CliContainmentOverrides {
 }
 
 /** @internal */
+export interface CliContainmentCapability {
+  readonly setOverrides: (overrides: CliContainmentOverrides | null) => void;
+}
+
+/** @internal */
 export function notifyHardeningStarted(): void;
 /** @internal */
-export function isCliRootContainmentHookInstalled(): boolean;
+export function notifyHardeningCompleted(): void;
 /** @internal */
-export function setActiveCliContainmentOverrides(
-  overrides: CliContainmentOverrides | null,
-): void;
+export function isCliRootContainmentHookInstalled(): boolean;
 
-export function installCliRootContainmentHook(): void;
+export function installCliRootContainmentHook(): CliContainmentCapability;
 
 /** @internal */
 export function isRegisteredCliContainmentGetter(

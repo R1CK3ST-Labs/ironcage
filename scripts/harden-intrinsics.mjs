@@ -13,6 +13,7 @@ import {
   getCliContainmentFallback,
   isRegisteredCliContainmentDefaultValue,
   isRegisteredCliContainmentGetter,
+  notifyHardeningCompleted,
   notifyHardeningStarted,
   runContainedFork,
   runContainedSync,
@@ -24,8 +25,8 @@ import {
   collectProvenanceNativeGlobals,
   EAGER_KNOWN_GLOBAL_ACCESSORS,
   EXPLICIT_INTRINSIC_NAMES,
-  INITIAL_ELIGIBLE_HOST_GLOBAL_VALUES,
-  INITIAL_GLOBAL_VALUE_SNAPSHOT,
+  getInitialEligibleHostGlobalValue,
+  isInitialGlobalSnapshotValue,
   isNativeFunction,
   isNativePlatformObject,
   isWebIdlConstructor,
@@ -983,6 +984,206 @@ const collectZodImportGlobalValues = () => {
 };
 
 const ZOD_IMPORT_GLOBAL_VALUES = collectZodImportGlobalValues();
+const boundSetHas = Function.prototype.call.bind(Set.prototype.has);
+const SKIPPED_NODE_BUILTIN_IDS = new Set([
+  "sys",
+  "punycode",
+  "domain",
+  "sqlite",
+  "wasi",
+  "sea",
+  "trace_events",
+]);
+
+let cachedNodeBuiltinValues = null;
+
+const addBuiltinPrototypeChainMembers = (values, obj) => {
+  const seenProtos = new Set();
+  let proto;
+  try {
+    proto = Object.getPrototypeOf(obj);
+  } catch {
+    return;
+  }
+  while (
+    proto !== null &&
+    proto !== Object.prototype &&
+    proto !== Function.prototype &&
+    !seenProtos.has(proto)
+  ) {
+    seenProtos.add(proto);
+    values.add(proto);
+    let keys;
+    try {
+      keys = Reflect.ownKeys(proto);
+    } catch {
+      keys = [];
+    }
+    for (const key of keys) {
+      let desc;
+      try {
+        desc = Object.getOwnPropertyDescriptor(proto, key);
+      } catch {
+        continue;
+      }
+      if (desc === undefined || !("value" in desc)) {
+        continue;
+      }
+      const member = desc.value;
+      if (
+        member !== null &&
+        member !== undefined &&
+        (typeof member === "object" || typeof member === "function")
+      ) {
+        values.add(member);
+      }
+    }
+    try {
+      proto = Object.getPrototypeOf(proto);
+    } catch {
+      break;
+    }
+  }
+};
+
+const getCachedNodeBuiltinValues = () => {
+  if (cachedNodeBuiltinValues !== null) {
+    return cachedNodeBuiltinValues;
+  }
+  const values = new Set();
+  const getBuiltin = globalThis.process?.getBuiltinModule;
+  if (typeof getBuiltin === "function") {
+    for (const id of nodeModule.builtinModules) {
+      const bare = id.startsWith("node:") ? id.slice(5) : id;
+      const top = bare.split("/")[0];
+      if (
+        bare.startsWith("_") ||
+        SKIPPED_NODE_BUILTIN_IDS.has(bare) ||
+        SKIPPED_NODE_BUILTIN_IDS.has(top)
+      ) {
+        continue;
+      }
+      let mod;
+      try {
+        mod = getBuiltin(id);
+      } catch {
+        continue;
+      }
+      if (
+        mod === null ||
+        mod === undefined ||
+        (typeof mod !== "object" && typeof mod !== "function")
+      ) {
+        continue;
+      }
+      values.add(mod);
+      addBuiltinPrototypeChainMembers(values, mod);
+      let memberKeys;
+      try {
+        memberKeys = Reflect.ownKeys(mod);
+      } catch {
+        continue;
+      }
+      for (const memberKey of memberKeys) {
+        let memberDesc;
+        try {
+          memberDesc = Object.getOwnPropertyDescriptor(mod, memberKey);
+        } catch {
+          continue;
+        }
+        if (memberDesc === undefined || !("value" in memberDesc)) {
+          continue;
+        }
+        const memberVal = memberDesc.value;
+        if (
+          memberVal !== null &&
+          memberVal !== undefined &&
+          (typeof memberVal === "object" || typeof memberVal === "function")
+        ) {
+          values.add(memberVal);
+          addBuiltinPrototypeChainMembers(values, memberVal);
+        }
+      }
+    }
+  }
+  cachedNodeBuiltinValues = values;
+  return cachedNodeBuiltinValues;
+};
+
+const isLockedNodeBuiltinOrRequireValue = (val) => {
+  if (val === null || val === undefined || (typeof val !== "object" && typeof val !== "function")) {
+    return false;
+  }
+  if (typeof val === "function") {
+    try {
+      if (
+        Object.is(val.cache, OWN_REQUIRE.cache) ||
+        Object.is(val.extensions, OWN_REQUIRE.extensions) ||
+        (typeof val.resolve === "function" && typeof val.resolve.paths === "function")
+      ) {
+        return true;
+      }
+    } catch {
+      // ignore property access errors on exotic functions
+    }
+  }
+  const builtinValues = getCachedNodeBuiltinValues();
+  if (boundSetHas(builtinValues, val)) {
+    return true;
+  }
+  let isModuleNamespace = false;
+  try {
+    isModuleNamespace =
+      typeof val === "object" &&
+      val[Symbol.toStringTag] === "Module" &&
+      Object.getPrototypeOf(val) === null;
+  } catch {
+    isModuleNamespace = false;
+  }
+  if (isModuleNamespace) {
+    try {
+      if ("default" in val && boundSetHas(builtinValues, val.default)) {
+        return true;
+      }
+    } catch {
+      // ignore
+    }
+    let keys;
+    try {
+      keys = Reflect.ownKeys(val);
+    } catch {
+      keys = [];
+    }
+    for (const key of keys) {
+      if (typeof key === "symbol") {
+        continue;
+      }
+      let desc;
+      try {
+        desc = Object.getOwnPropertyDescriptor(val, key);
+      } catch {
+        continue;
+      }
+      if (desc === undefined || !("value" in desc)) {
+        continue;
+      }
+      const propVal = desc.value;
+      if (
+        propVal !== null &&
+        propVal !== undefined &&
+        (typeof propVal === "object" || typeof propVal === "function") &&
+        (boundSetHas(builtinValues, propVal) ||
+          isInitialGlobalSnapshotValue(propVal) ||
+          isNativeFunction(propVal) ||
+          isNativePlatformObject(propVal) ||
+          isWebIdlConstructor(propVal))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
 
 const validateUnlockedGlobals = (unlockedGlobals) => {
   if (unlockedGlobals === undefined) {
@@ -1027,11 +1228,12 @@ const validateUnlockedGlobals = (unlockedGlobals) => {
     }
     const isEligibleOriginalHostGlobal =
       UNLOCK_ELIGIBLE_HOST_GLOBALS.includes(entry) &&
-      Object.is(currentValue, INITIAL_ELIGIBLE_HOST_GLOBAL_VALUES.get(entry));
+      Object.is(currentValue, getInitialEligibleHostGlobalValue(entry));
     if (
       !isEligibleOriginalHostGlobal &&
-      (INITIAL_GLOBAL_VALUE_SNAPSHOT.has(currentValue) ||
-        ZOD_IMPORT_GLOBAL_VALUES.has(currentValue))
+      (isInitialGlobalSnapshotValue(currentValue) ||
+        boundSetHas(ZOD_IMPORT_GLOBAL_VALUES, currentValue) ||
+        isLockedNodeBuiltinOrRequireValue(currentValue))
     ) {
       throw new TypeError(
         `ironcage/harden: global '${entry}' aliases a locked platform or runtime global value (or own member) and cannot be left unlocked`,
@@ -4433,6 +4635,7 @@ export const hardenEffectPrimitives = () => {
       error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
     });
   }
+  notifyHardeningCompleted();
   return { frozen, failed };
 };
 
@@ -5474,6 +5677,7 @@ export const hardenRuntime = (options = {}) => {
     }
   }
   hardeningCompleted = true;
+  notifyHardeningCompleted();
   if (throwOnFailure && failed.length > 0) {
     throw formatHardenFailureError(failed[0]);
   }
