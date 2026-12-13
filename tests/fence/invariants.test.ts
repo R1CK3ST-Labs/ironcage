@@ -46,7 +46,7 @@ import {
   runCodegenBootstrap,
   stripCodegenFlags,
 } from "../../scripts/bootstrap-codegen.mjs";
-import { installEffectDuplicateLoadHook } from "../../scripts/effect-containment.mjs";
+import { assertRegisterHooksSupported } from "../../scripts/effect-containment.mjs";
 import * as hardenIntrinsicsModule from "../../scripts/harden-intrinsics.mjs";
 import {
   allocateUniqueInventoryLabel,
@@ -103,6 +103,7 @@ import {
   probeGetterSafeImportNoDeprecations,
   probeGlobalUrlRebindBlocked,
   probeHardenFailFastBeforeFreezeOnMissingCodegen,
+  probeHardenIntrinsicsReloadR20,
   probeHardenLateGlobalAndFrozenLists,
   probeHardenOptInFailClosed,
   probeHardenRequireCodegenFlag,
@@ -5799,24 +5800,35 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
 });
 
 describe("duplicate-Effect detection, bounded package.json walk, and CLI containment hardening (R18, R19)", () => {
-  it("fails closed in installEffectDuplicateLoadHook when node:module.registerHooks is unavailable and registers load hook when present (R18-1)", () => {
-    const dummyHook = (): unknown => undefined;
-    expect(() => installEffectDuplicateLoadHook({}, dummyHook)).toThrow(Error);
-    expect(() => installEffectDuplicateLoadHook({}, dummyHook)).toThrow(/Node\.js >=22\.15\.0/);
-    expect(() => installEffectDuplicateLoadHook({}, dummyHook)).toThrow(/registerHooks/);
+  it("fails closed in assertRegisterHooksSupported when node:module.registerHooks is unavailable, installs no hooks, and allows re-importing harden-intrinsics.mjs?reload=1 (R18-1, R20-8)", () => {
+    expect(() => {
+      assertRegisterHooksSupported({});
+    }).toThrow(Error);
+    expect(() => {
+      assertRegisterHooksSupported({});
+    }).toThrow(/Node\.js >=22\.15\.0/);
+    expect(() => {
+      assertRegisterHooksSupported({});
+    }).toThrow(/registerHooks/);
 
-    let receivedHooks: unknown = null;
-    const sentinelHandle = { deregister: (): void => undefined };
+    let registerCalled = false;
     const stubMod = {
-      registerHooks: (hooks: unknown): unknown => {
-        receivedHooks = hooks;
-        return sentinelHandle;
+      registerHooks: (): unknown => {
+        registerCalled = true;
+        return null;
       },
     };
-    const returned = installEffectDuplicateLoadHook(stubMod, dummyHook);
-    expect(returned).toBe(sentinelHandle);
-    expect(receivedHooks).toEqual({ load: dummyHook });
-  });
+    expect(() => {
+      assertRegisterHooksSupported(stubMod);
+    }).not.toThrow();
+    expect(registerCalled, "assertRegisterHooksSupported must not install any hook").toBe(false);
+
+    const reloadRes = probeHardenIntrinsicsReloadR20();
+    expect(reloadRes.status, reloadRes.stderr).toBe(0);
+    expect(z.object({ reloaded: z.boolean() }).parse(JSON.parse(reloadRes.stdout.trim()))).toEqual({
+      reloaded: true,
+    });
+  }, 60_000);
 
   it("fails closed with effect.duplicateCheckUnavailable when --permission blocks node:inspector and passes/detects with --allow-inspector on Node 24+ (R18-2(a))", () => {
     const res = probeEffectDuplicateFailClosedInspector();
@@ -6277,6 +6289,7 @@ describe("duplicate-Effect detection, bounded package.json walk, and CLI contain
     expect(declaredKeys).toEqual(runtimeKeys);
     expect(runtimeKeys).not.toContain("registerCliContainmentHook");
     expect(runtimeKeys).not.toContain("installEffectDuplicateLoadHook");
+    expect(runtimeKeys).not.toContain("assertRegisterHooksSupported");
     expect(runtimeKeys).not.toContain("checkEffectDuplicateInstancesForTest");
     expect(declaredKeys).toContain("SUPPORTED_EFFECT_RANGE");
     expect(declaredKeys).toContain("isSupportedEffectVersion");
@@ -6517,32 +6530,41 @@ describe("duplicate-Effect detection, bounded package.json walk, and CLI contain
     expect(pre.message).toContain("zod.core.util.primitiveTypes");
   }, 60_000);
 
-  it("stops recording loadedModuleFileUrls after hardening and bounds dirToEffectPkgMetaCache across repeated dynamic imports (R19-3, I-1)", () => {
+  it("clears non-empty pre-hardening loadedModuleFileUrls, caps pre-hardening URLs at 4,096, and bounds dirToEffectPkgMetaCache (R19-3, R20-6, I-1)", () => {
     const res = probeEffectDuplicateHookMemoryBoundedR19();
-    expect(res.status, res.stderr).toBe(0);
+    expect(res.main.status, res.main.stderr).toBe(0);
     const HookStateSchema = z.object({
       loadedModuleFileUrlsSize: z.number(),
+      loadedModuleFileUrlsOverflowed: z.boolean(),
       dirToEffectPkgMetaCacheSize: z.number(),
     });
     const ParsedSchema = z.object({
       failedCount: z.number(),
+      preSum: z.number(),
       bustSum: z.number(),
       subdirSum: z.number(),
+      beforeHarden: HookStateSchema,
       afterHarden: HookStateSchema,
       afterBust1: HookStateSchema,
       afterBust64: HookStateSchema,
       afterSubdirs: HookStateSchema,
     });
-    const parsed = ParsedSchema.parse(JSON.parse(res.stdout.trim()));
+    const parsed = ParsedSchema.parse(JSON.parse(res.main.stdout.trim()));
     expect(parsed.failedCount).toBe(0);
+    expect(parsed.preSum).toBe(5);
     expect(parsed.bustSum).toBe(64);
     expect(parsed.subdirSum).toBe((270 * 269) / 2);
+
+    // Non-vacuous pre-hardening check (kills Mutant N): >= 5 URLs recorded before hardenRuntime(), then cleared to 0
+    expect(parsed.beforeHarden.loadedModuleFileUrlsSize).toBeGreaterThanOrEqual(5);
+    expect(parsed.beforeHarden.loadedModuleFileUrlsOverflowed).toBe(false);
 
     // After hardening + 64 ?bust=<i> imports + 270 subdir imports, loadedModuleFileUrlsSize stays 0
     // and both collections are cleared on hardening completion
     expect(
       {
         afterHardenLoaded: parsed.afterHarden.loadedModuleFileUrlsSize,
+        afterHardenOverflowed: parsed.afterHarden.loadedModuleFileUrlsOverflowed,
         afterHardenCache: parsed.afterHarden.dirToEffectPkgMetaCacheSize,
         afterBust64Loaded: parsed.afterBust64.loadedModuleFileUrlsSize,
         afterSubdirsLoaded: parsed.afterSubdirs.loadedModuleFileUrlsSize,
@@ -6550,6 +6572,7 @@ describe("duplicate-Effect detection, bounded package.json walk, and CLI contain
       "loadedModuleFileUrls must clear on hardenRuntime() and stay 0 across post-hardening dynamic imports",
     ).toEqual({
       afterHardenLoaded: 0,
+      afterHardenOverflowed: false,
       afterHardenCache: 0,
       afterBust64Loaded: 0,
       afterSubdirsLoaded: 0,
@@ -6564,7 +6587,13 @@ describe("duplicate-Effect detection, bounded package.json walk, and CLI contain
     // After 270 unique subdirectory dynamic imports, dirToEffectPkgMetaCacheSize is capped at <= 256
     expect(parsed.afterSubdirs.dirToEffectPkgMetaCacheSize).toBeGreaterThan(10);
     expect(parsed.afterSubdirs.dirToEffectPkgMetaCacheSize).toBeLessThanOrEqual(256);
-  }, 90_000);
+
+    // R20-6 cap: 4,110 pre-hardening imports without hardenRuntime() cap loadedModuleFileUrls at 4,096 and set overflow flag
+    expect(res.cap.status, res.cap.stderr).toBe(0);
+    const capState = HookStateSchema.parse(JSON.parse(res.cap.stdout.trim()));
+    expect(capState.loadedModuleFileUrlsSize).toBe(4096);
+    expect(capState.loadedModuleFileUrlsOverflowed).toBe(true);
+  }, 120_000);
 
   const R20PreSchema = z.object({
     threw: z.boolean(),

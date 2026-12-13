@@ -8366,6 +8366,7 @@ export const probeEffectDuplicateBomAndBoundedWalkR19 = () =>
 
 export const probeEffectDuplicateHookMemoryBoundedR19 = () =>
   withTempDir((dir) => {
+    const linkedPaths = [];
     const hardenUrl = pathToFileURL(
       path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
     ).href;
@@ -8373,50 +8374,117 @@ export const probeEffectDuplicateHookMemoryBoundedR19 = () =>
       path.join(repoRoot, "scripts", "effect-containment.mjs"),
     ).href;
 
-    const appDir = path.join(dir, "r19-3-app");
-    mkdirSync(appDir, { recursive: true });
-    writeFileSync(
-      path.join(appDir, "package.json"),
-      JSON.stringify({ name: "r19-3-app", private: true, type: "module" }),
-      "utf8",
-    );
-    writeFileSync(path.join(appDir, "tiny.mjs"), "export const v = 1;\n", "utf8");
+    try {
+      const appDir = createRealConsumerApp(
+        dir,
+        "r19-3-app",
+        { name: "r19-3-app", private: true, type: "module" },
+        linkedPaths,
+      );
+      writeFileSync(path.join(appDir, "tiny.mjs"), "export const v = 1;\n", "utf8");
 
-    const subdirCount = 270;
-    for (let i = 0; i < subdirCount; i += 1) {
-      const subDir = path.join(appDir, "subs", `d${String(i).padStart(3, "0")}`);
-      mkdirSync(subDir, { recursive: true });
-      writeFileSync(path.join(subDir, "m.mjs"), `export const n = ${String(i)};\n`, "utf8");
+      const subdirCount = 270;
+      for (let i = 0; i < subdirCount; i += 1) {
+        const subDir = path.join(appDir, "subs", `d${String(i).padStart(3, "0")}`);
+        mkdirSync(subDir, { recursive: true });
+        writeFileSync(path.join(subDir, "m.mjs"), `export const n = ${String(i)};\n`, "utf8");
+      }
+
+      const appScript = path.join(appDir, "run.mjs");
+      writeFileSync(
+        appScript,
+        [
+          `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
+          `import { inspectDuplicateEffectHookStateForTest } from ${JSON.stringify(containmentUrl)};`,
+          "let preSum = 0;",
+          "for (let i = 0; i < 5; i += 1) {",
+          '  const mod = await import(`./tiny.mjs?pre=${String(i)}`);',
+          "  preSum += mod.v;",
+          "}",
+          "const beforeHarden = inspectDuplicateEffectHookStateForTest();",
+          "const report = hardenRuntime();",
+          "const afterHarden = inspectDuplicateEffectHookStateForTest();",
+          "let bustSum = 0;",
+          "let afterBust1 = null;",
+          "for (let i = 0; i < 64; i += 1) {",
+          '  const mod = await import(`./tiny.mjs?bust=${String(i)}`);',
+          "  bustSum += mod.v;",
+          "  if (i === 0) afterBust1 = inspectDuplicateEffectHookStateForTest();",
+          "}",
+          "const afterBust64 = inspectDuplicateEffectHookStateForTest();",
+          "let subdirSum = 0;",
+          `for (let i = 0; i < ${String(subdirCount)}; i += 1) {`,
+          '  const mod = await import(`./subs/d${String(i).padStart(3, "0")}/m.mjs`);',
+          "  subdirSum += mod.n;",
+          "}",
+          "const afterSubdirs = inspectDuplicateEffectHookStateForTest();",
+          "console.log(JSON.stringify({ failedCount: report.failed.length, preSum, bustSum, subdirSum, beforeHarden, afterHarden, afterBust1, afterBust64, afterSubdirs }));",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const capScript = path.join(appDir, "cap.mjs");
+      writeFileSync(
+        capScript,
+        [
+          `import ${JSON.stringify(hardenUrl)};`,
+          `import { inspectDuplicateEffectHookStateForTest } from ${JSON.stringify(containmentUrl)};`,
+          "for (let i = 0; i < 4110; i += 1) {",
+          '  await import(`./tiny.mjs?cap=${String(i)}`);',
+          "}",
+          "console.log(JSON.stringify(inspectDuplicateEffectHookStateForTest()));",
+        ].join("\n"),
+        "utf8",
+      );
+
+      return {
+        main: runNodeScriptFile(appScript, appDir),
+        cap: runNodeScriptFile(capScript, appDir),
+      };
+    } finally {
+      for (const linked of linkedPaths) {
+        try {
+          unlinkSync(linked);
+        } catch {
+          // already removed
+        }
+      }
     }
+  });
 
-    const appScript = path.join(appDir, "run.mjs");
-    writeFileSync(
-      appScript,
-      [
-        `import { hardenRuntime } from ${JSON.stringify(hardenUrl)};`,
-        `import { inspectDuplicateEffectHookStateForTest } from ${JSON.stringify(containmentUrl)};`,
-        "const report = hardenRuntime();",
-        "const afterHarden = inspectDuplicateEffectHookStateForTest();",
-        "let bustSum = 0;",
-        "let afterBust1 = null;",
-        "for (let i = 0; i < 64; i += 1) {",
-        '  const mod = await import(`./tiny.mjs?bust=${String(i)}`);',
-        "  bustSum += mod.v;",
-        "  if (i === 0) afterBust1 = inspectDuplicateEffectHookStateForTest();",
-        "}",
-        "const afterBust64 = inspectDuplicateEffectHookStateForTest();",
-        "let subdirSum = 0;",
-        `for (let i = 0; i < ${String(subdirCount)}; i += 1) {`,
-        '  const mod = await import(`./subs/d${String(i).padStart(3, "0")}/m.mjs`);',
-        "  subdirSum += mod.n;",
-        "}",
-        "const afterSubdirs = inspectDuplicateEffectHookStateForTest();",
-        "console.log(JSON.stringify({ failedCount: report.failed.length, bustSum, subdirSum, afterHarden, afterBust1, afterBust64, afterSubdirs }));",
-      ].join("\n"),
-      "utf8",
-    );
-
-    return runNodeScriptFile(appScript, appDir);
+export const probeHardenIntrinsicsReloadR20 = () =>
+  withTempDir((dir) => {
+    const linkedPaths = [];
+    const hardenUrl = pathToFileURL(
+      path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
+    ).href;
+    try {
+      const appDir = createRealConsumerApp(
+        dir,
+        "r20-8-reload",
+        { name: "r20-8-reload", private: true, type: "module" },
+        linkedPaths,
+      );
+      const reloadScript = path.join(appDir, "reload.mjs");
+      writeFileSync(
+        reloadScript,
+        [
+          `await import(${JSON.stringify(hardenUrl)});`,
+          `await import(${JSON.stringify(`${hardenUrl}?reload=1`)});`,
+          "console.log(JSON.stringify({ reloaded: true }));",
+        ].join("\n"),
+        "utf8",
+      );
+      return runNodeScriptFile(reloadScript, appDir);
+    } finally {
+      for (const linked of linkedPaths) {
+        try {
+          unlinkSync(linked);
+        } catch {
+          // already removed
+        }
+      }
+    }
   });
 
 const LINK_TYPE = process.platform === "win32" ? "junction" : "dir";

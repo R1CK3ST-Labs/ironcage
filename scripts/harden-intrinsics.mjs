@@ -7,11 +7,11 @@ import * as EffectPkg from "effect";
 import { z } from "zod";
 import { isEvalBlockedByBehavior } from "./bootstrap-codegen.mjs";
 import {
+  assertRegisterHooksSupported,
   CLI_CONTAINMENT_LAYER,
   CONTAINED_CONFIG_PROVIDER,
   CONTAINED_LOGGER_LAYER,
   getCliContainmentFallback,
-  installEffectDuplicateLoadHook,
   isRegisteredCliContainmentDefaultValue,
   isRegisteredCliContainmentGetter,
   notifyHardeningCompleted,
@@ -625,7 +625,9 @@ const formatDuplicateEffectFailure = (otherMeta, triggerFilePath) => {
 };
 
 let hardeningCompleted = false;
+const MAX_LOADED_MODULE_URLS = 4096;
 const loadedModuleFileUrls = new Set();
+let loadedModuleFileUrlsOverflowed = false;
 
 const checkLoadedPathForDuplicateEffect = (urlOrPath) => {
   if (OWN_EFFECT_PKG_META === null) {
@@ -654,15 +656,20 @@ const effectDuplicateLoadHook = (url, context, nextLoad) => {
       }
     }
     const loaded = nextLoad(url, context);
-    if (!hardeningCompleted) {
-      loadedModuleFileUrls.add(url);
+    if (!hardeningCompleted && !loadedModuleFileUrlsOverflowed) {
+      if (loadedModuleFileUrls.size >= MAX_LOADED_MODULE_URLS) {
+        loadedModuleFileUrlsOverflowed = true;
+      } else {
+        loadedModuleFileUrls.add(url);
+      }
     }
     return loaded;
   }
   return nextLoad(url, context);
 };
 
-installEffectDuplicateLoadHook(nodeModule, effectDuplicateLoadHook);
+assertRegisterHooksSupported(nodeModule);
+nodeModule.registerHooks({ load: effectDuplicateLoadHook });
 
 const collectInspectorLoadedScriptUrls = (inspectorMod = INSPECTOR_MODULE) => {
   if (typeof inspectorMod?.Session !== "function") {
@@ -835,6 +842,7 @@ const checkEffectDuplicateInstancesForTestInternal = (overrides = {}) => {
 const inspectDuplicateEffectHookStateForTestInternal = () =>
   Object.freeze({
     loadedModuleFileUrlsSize: loadedModuleFileUrls.size,
+    loadedModuleFileUrlsOverflowed,
     dirToEffectPkgMetaCacheSize: dirToEffectPkgMetaCache.size,
   });
 
@@ -5845,6 +5853,7 @@ export const hardenRuntime = (options = {}) => {
   }
   hardeningCompleted = true;
   loadedModuleFileUrls.clear();
+  loadedModuleFileUrlsOverflowed = false;
   dirToEffectPkgMetaCache.clear();
   notifyHardeningCompleted();
   if (throwOnFailure && failed.length > 0) {

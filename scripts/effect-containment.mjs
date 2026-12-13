@@ -183,21 +183,17 @@ export const runContainedSync = (effect) =>
 export const runContainedFork = (effect) =>
   Effect.runFork(Effect.provide(effect, CLI_CONTAINMENT_LAYER));
 
-export const installEffectDuplicateLoadHook = (mod, hookFn) => {
+export const assertRegisterHooksSupported = (mod) => {
   if (typeof mod?.registerHooks !== "function") {
     throw new Error(
       `ironcage/harden requires Node.js >=22.15.0 (node:module.registerHooks is unavailable on ${process.version})`,
     );
   }
-  return mod.registerHooks({ load: hookFn });
 };
 
 let duplicateCheckTestHooks = null;
 
 export const registerDuplicateCheckTestHooks = (hooks) => {
-  if (duplicateCheckTestHooks !== null) {
-    throw new Error("ironcage: duplicate-check test hooks have already been registered");
-  }
   if (
     hooks === null ||
     hooks === undefined ||

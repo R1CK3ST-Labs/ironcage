@@ -1,3 +1,9 @@
+/**
+ * Internal-only runtime containment & duplicate-check test-hook registry (unexported from
+ * `package.json` `"exports"`). Split from `scripts/harden-intrinsics.mjs` so the public
+ * `ironcage/harden` entry keeps a minimal, audited export surface while `scripts/cli-runtime.mjs`,
+ * `scripts/bootstrap-harden.mjs`, and fence tests share private WeakMap/test-hook seams.
+ */
 import type { ConfigProvider, Console, Effect, Fiber, Layer } from "effect";
 
 export const silentConsole: Console.Console;
@@ -85,15 +91,13 @@ export interface DuplicateCheckTestHooks {
   ) => readonly { readonly label: string; readonly error: string }[];
   readonly inspectHookState: () => {
     readonly loadedModuleFileUrlsSize: number;
+    readonly loadedModuleFileUrlsOverflowed: boolean;
     readonly dirToEffectPkgMetaCacheSize: number;
   };
 }
 
 /** @internal */
-export function installEffectDuplicateLoadHook(
-  mod: { readonly registerHooks?: unknown },
-  hookFn: (...args: readonly unknown[]) => unknown,
-): unknown;
+export function assertRegisterHooksSupported(mod: { readonly registerHooks?: unknown }): void;
 
 /** @internal */
 export function registerDuplicateCheckTestHooks(hooks: DuplicateCheckTestHooks): void;
@@ -106,5 +110,6 @@ export function checkEffectDuplicateInstancesForTest(
 /** @internal */
 export function inspectDuplicateEffectHookStateForTest(): {
   readonly loadedModuleFileUrlsSize: number;
+  readonly loadedModuleFileUrlsOverflowed: boolean;
   readonly dirToEffectPkgMetaCacheSize: number;
 };

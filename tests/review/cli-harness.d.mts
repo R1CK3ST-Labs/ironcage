@@ -456,7 +456,12 @@ export function probeEffectDuplicateBomAndBoundedWalkR19(): {
   };
 };
 
-export function probeEffectDuplicateHookMemoryBoundedR19(): CliResult;
+export function probeEffectDuplicateHookMemoryBoundedR19(): {
+  readonly main: CliResult;
+  readonly cap: CliResult;
+};
+
+export function probeHardenIntrinsicsReloadR20(): CliResult;
 
 export interface PrePostCliResult {
   readonly pre: CliResult;
