@@ -6912,3 +6912,630 @@ export const probeDepth1PlatformUnlockedGlobalsAndEarlyConsumerGlobals = () => {
     },
   };
 };
+
+const runNodeWithArgs = (nodeArgs, cwd) => {
+  const res = spawnSync(process.execPath, nodeArgs, {
+    cwd,
+    env: cleanEnv({}),
+    encoding: "utf8",
+    shell: false,
+  });
+  return {
+    status: res.status ?? 1,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+  };
+};
+
+export const probeEffectDuplicateFailClosedInspector = () =>
+  withTempDir((dir) => {
+    const packDir = path.join(dir, "pack");
+    const consumerDir = path.join(dir, "consumer");
+    const installDir = path.join(consumerDir, "node_modules", "ironcage");
+    const rootEffectDir = path.join(consumerDir, "node_modules", "effect");
+    const zodDst = path.join(consumerDir, "node_modules", "zod");
+    const pkgXDir = path.join(consumerDir, "node_modules", "pkg-x");
+    const pkgXNestedEffectDir = path.join(pkgXDir, "node_modules", "effect");
+    mkdirSync(packDir, { recursive: true });
+    mkdirSync(installDir, { recursive: true });
+    mkdirSync(pkgXDir, { recursive: true });
+
+    const npmCli = resolveNpmCliJs();
+    if (npmCli === null) {
+      throw new Error("unable to locate npm-cli.js for packed inspector test");
+    }
+    const packRes = spawnSync(
+      process.execPath,
+      [npmCli, "pack", "--ignore-scripts", "--pack-destination", packDir, "--json"],
+      {
+        cwd: repoRoot,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    if ((packRes.status ?? 1) !== 0) {
+      throw new Error(`npm pack failed (${String(packRes.status)}): ${packRes.stderr}`);
+    }
+    const tgzName = readdirSync(packDir).find((name) => name.endsWith(".tgz"));
+    if (tgzName === undefined) {
+      throw new Error("npm pack produced no .tgz tarball");
+    }
+    const untarRes = spawnSync(
+      "tar",
+      ["-xzf", path.join(packDir, tgzName), "-C", installDir, "--strip-components=1"],
+      {
+        cwd: dir,
+        env: cleanEnv({}),
+        encoding: "utf8",
+        shell: false,
+      },
+    );
+    if ((untarRes.status ?? 1) !== 0) {
+      throw new Error(`tar extract failed (${String(untarRes.status)}): ${untarRes.stderr}`);
+    }
+
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    const linkedPaths = [];
+    try {
+      const rootEffectRealPath = materializeEffectPackageCopy(rootEffectDir, "4.1.4");
+      symlinkSync(path.join(repoRoot, "node_modules", "zod"), zodDst, linkType);
+      linkedPaths.push(zodDst);
+
+      const nestedEffectRealPath = writeMinimalEffectPkg(pkgXNestedEffectDir, "4.1.4");
+      writeFileSync(
+        path.join(pkgXDir, "package.json"),
+        JSON.stringify({
+          name: "pkg-x",
+          version: "1.0.0",
+          type: "module",
+          exports: { ".": "./index.mjs" },
+        }),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(pkgXDir, "index.mjs"),
+        'import { secondCopy } from "effect";\nexport const pkgXVal = secondCopy;\n',
+        "utf8",
+      );
+      writeFileSync(
+        path.join(consumerDir, "package.json"),
+        JSON.stringify({ name: "r18-2a-consumer", private: true, type: "module" }),
+        "utf8",
+      );
+
+      const singleScript = path.join(consumerDir, "single.mjs");
+      writeFileSync(
+        singleScript,
+        [
+          'import { Effect } from "effect";',
+          'import { hardenRuntime } from "ironcage/harden";',
+          "void Effect.void;",
+          "let threw = false;",
+          "let errorName = null;",
+          "let message = null;",
+          "let failed = [];",
+          "try {",
+          "  const report = hardenRuntime();",
+          "  failed = report.failed;",
+          "} catch (e) {",
+          "  threw = true;",
+          '  errorName = e instanceof Error ? e.name : typeof e;',
+          '  message = e instanceof Error ? e.message : String(e);',
+          "}",
+          "console.log(JSON.stringify({ threw, errorName, message, failed }));",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const nestedScript = path.join(consumerDir, "nested.mjs");
+      writeFileSync(
+        nestedScript,
+        [
+          'import { pkgXVal } from "pkg-x";',
+          'import { hardenRuntime } from "ironcage/harden";',
+          "void pkgXVal;",
+          "let threw = false;",
+          "let errorName = null;",
+          "let message = null;",
+          "let failed = [];",
+          "try {",
+          "  const report = hardenRuntime();",
+          "  failed = report.failed;",
+          "} catch (e) {",
+          "  threw = true;",
+          '  errorName = e instanceof Error ? e.name : typeof e;',
+          '  message = e instanceof Error ? e.message : String(e);',
+          "}",
+          "console.log(JSON.stringify({ threw, errorName, message, failed }));",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const cliScript = path.join(installDir, "scripts", "ironcage.mjs");
+
+      const allowInspectorCheck = runNodeWithArgs(
+        ["--permission", "--allow-fs-read=*", "--allow-inspector", "-e", ""],
+        consumerDir,
+      );
+      const supportsAllowInspector = allowInspectorCheck.status === 0;
+
+      const singleCopyDenied = runNodeWithArgs(
+        [CODEGEN_FLAG, "--permission", "--allow-fs-read=*", singleScript],
+        consumerDir,
+      );
+      const nestedCopyDenied = runNodeWithArgs(
+        [CODEGEN_FLAG, "--permission", "--allow-fs-read=*", nestedScript],
+        consumerDir,
+      );
+      const cliDenied = runNodeWithArgs(
+        [CODEGEN_FLAG, "--permission", "--allow-fs-read=*", cliScript, "--help"],
+        consumerDir,
+      );
+      const singleCopyNormal = runNodeWithArgs([CODEGEN_FLAG, singleScript], consumerDir);
+
+      const singleCopyAllowInspector = supportsAllowInspector
+        ? runNodeWithArgs(
+            [CODEGEN_FLAG, "--permission", "--allow-fs-read=*", "--allow-inspector", singleScript],
+            consumerDir,
+          )
+        : null;
+      const nestedCopyAllowInspector = supportsAllowInspector
+        ? runNodeWithArgs(
+            [CODEGEN_FLAG, "--permission", "--allow-fs-read=*", "--allow-inspector", nestedScript],
+            consumerDir,
+          )
+        : null;
+
+      return {
+        supportsAllowInspector,
+        singleCopyDenied,
+        nestedCopyDenied,
+        cliDenied,
+        singleCopyNormal,
+        singleCopyAllowInspector,
+        nestedCopyAllowInspector,
+        realPaths: {
+          rootEffectRealPath,
+          nestedEffectRealPath,
+        },
+      };
+    } finally {
+      for (const linked of linkedPaths) {
+        try {
+          unlinkSync(linked);
+        } catch {
+          // already removed
+        }
+      }
+    }
+  });
+
+export const probeEffectDuplicateRenamedNamelessVendored = () =>
+  withTempDir((dir) => {
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    const linkedPaths = [];
+    const projDir = path.join(dir, "proj-variants");
+    const scriptsDir = path.join(projDir, "scripts");
+    const rootEffectDir = path.join(projDir, "node_modules", "effect");
+    const zodDst = path.join(projDir, "node_modules", "zod");
+    mkdirSync(projDir, { recursive: true });
+    writeFileSync(
+      path.join(projDir, "package.json"),
+      JSON.stringify({ name: "r18-2b-proj", private: true, type: "module" }),
+      "utf8",
+    );
+
+    try {
+      copyIroncageRuntimeScripts(scriptsDir);
+      const rootEffectRealPath = materializeEffectPackageCopy(rootEffectDir, "4.1.4");
+      symlinkSync(path.join(repoRoot, "node_modules", "zod"), zodDst, linkType);
+      linkedPaths.push(zodDst);
+
+      // Variant 1: effect/dist/package.json with { "name": "not-effect" }
+      const pkgSubDir = path.join(projDir, "node_modules", "pkg-sub");
+      const subEffectDir = path.join(pkgSubDir, "node_modules", "effect");
+      const subEffectDistDir = path.join(subEffectDir, "dist");
+      mkdirSync(subEffectDistDir, { recursive: true });
+      writeFileSync(
+        path.join(subEffectDir, "package.json"),
+        JSON.stringify({
+          name: "effect",
+          version: "4.1.4",
+          type: "module",
+          exports: { ".": "./dist/index.mjs" },
+        }),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(subEffectDistDir, "package.json"),
+        JSON.stringify({ name: "not-effect", type: "module" }),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(subEffectDistDir, "index.mjs"),
+        'process.stdout.write("SECOND_EFFECT_EXECUTED\\n");\nexport const secondCopy = true;\n',
+        "utf8",
+      );
+      writeFileSync(
+        path.join(pkgSubDir, "package.json"),
+        JSON.stringify({
+          name: "pkg-sub",
+          version: "1.0.0",
+          type: "module",
+          exports: { ".": "./index.mjs" },
+        }),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(pkgSubDir, "index.mjs"),
+        'import { secondCopy } from "effect";\nexport const val = secondCopy;\n',
+        "utf8",
+      );
+      const subEffectRealPath = realpathSync(path.join(subEffectDir, "package.json"));
+
+      // Variant 2: nested effect/package.json with "name" removed
+      const pkgNamelessDir = path.join(projDir, "node_modules", "pkg-nameless");
+      const namelessEffectDir = path.join(pkgNamelessDir, "node_modules", "effect");
+      mkdirSync(namelessEffectDir, { recursive: true });
+      writeFileSync(
+        path.join(namelessEffectDir, "package.json"),
+        JSON.stringify({
+          version: "4.1.4",
+          type: "module",
+          exports: { ".": "./index.mjs" },
+        }),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(namelessEffectDir, "index.mjs"),
+        'process.stdout.write("SECOND_EFFECT_EXECUTED\\n");\nexport const secondCopy = true;\n',
+        "utf8",
+      );
+      writeFileSync(
+        path.join(pkgNamelessDir, "package.json"),
+        JSON.stringify({
+          name: "pkg-nameless",
+          version: "1.0.0",
+          type: "module",
+          exports: { ".": "./index.mjs" },
+        }),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(pkgNamelessDir, "index.mjs"),
+        'import { secondCopy } from "effect";\nexport const val = secondCopy;\n',
+        "utf8",
+      );
+      const namelessEffectRealPath = realpathSync(path.join(namelessEffectDir, "package.json"));
+
+      // Variant 3: vendored vendor/effect with { "name": "vendored-effect" }
+      const vendoredEffectDir = path.join(projDir, "vendor", "effect");
+      mkdirSync(vendoredEffectDir, { recursive: true });
+      writeFileSync(
+        path.join(vendoredEffectDir, "package.json"),
+        JSON.stringify({
+          name: "vendored-effect",
+          version: "4.1.4",
+          type: "module",
+        }),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(vendoredEffectDir, "index.mjs"),
+        'process.stdout.write("SECOND_EFFECT_EXECUTED\\n");\nexport const secondCopy = true;\n',
+        "utf8",
+      );
+      const vendoredEffectRealPath = realpathSync(path.join(vendoredEffectDir, "package.json"));
+
+      // Corrupt ancestor package.json fixture (child has valid package.json so Node loads it, ancestor is corrupt)
+      const corruptParentDir = path.join(projDir, "corrupt-parent");
+      const corruptChildDir = path.join(corruptParentDir, "child");
+      mkdirSync(corruptChildDir, { recursive: true });
+      writeFileSync(path.join(corruptParentDir, "package.json"), "{ broken json", "utf8");
+      writeFileSync(
+        path.join(corruptChildDir, "package.json"),
+        JSON.stringify({ name: "child-ok", type: "module" }),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(corruptChildDir, "index.mjs"),
+        "export const childOk = true;\n",
+        "utf8",
+      );
+
+      const writePreScript = (filename, importSpec) => {
+        const scriptPath = path.join(projDir, filename);
+        writeFileSync(
+          scriptPath,
+          [
+            `import * as secondMod from ${JSON.stringify(importSpec)};`,
+            'import { hardenRuntime } from "./scripts/harden-intrinsics.mjs";',
+            "void secondMod;",
+            "let threw = false;",
+            "let errorName = null;",
+            "let message = null;",
+            "let failed = [];",
+            "try {",
+            "  const report = hardenRuntime();",
+            "  failed = report.failed;",
+            "} catch (e) {",
+            "  threw = true;",
+            '  errorName = e instanceof Error ? e.name : typeof e;',
+            '  message = e instanceof Error ? e.message : String(e);',
+            "}",
+            "console.log(JSON.stringify({ threw, errorName, message, failed }));",
+          ].join("\n"),
+          "utf8",
+        );
+        return scriptPath;
+      };
+
+      const writePostScript = (filename, importSpec) => {
+        const scriptPath = path.join(projDir, filename);
+        writeFileSync(
+          scriptPath,
+          [
+            'import { hardenRuntime } from "./scripts/harden-intrinsics.mjs";',
+            "const report = hardenRuntime();",
+            "let threw = false;",
+            "let errorName = null;",
+            "let message = null;",
+            "try {",
+            `  await import(${JSON.stringify(importSpec)});`,
+            "} catch (e) {",
+            "  threw = true;",
+            '  errorName = e instanceof Error ? e.name : typeof e;',
+            '  message = e instanceof Error ? e.message : String(e);',
+            "}",
+            "console.log(JSON.stringify({ initialFailedCount: report.failed.length, threw, errorName, message }));",
+          ].join("\n"),
+          "utf8",
+        );
+        return scriptPath;
+      };
+
+      const singleControlScript = path.join(projDir, "single-control.mjs");
+      writeFileSync(
+        singleControlScript,
+        [
+          'import { Effect } from "effect";',
+          'import { hardenRuntime } from "./scripts/harden-intrinsics.mjs";',
+          "void Effect.void;",
+          "const report = hardenRuntime();",
+          "console.log(JSON.stringify({ failed: report.failed }));",
+        ].join("\n"),
+        "utf8",
+      );
+
+      return {
+        subPkgPre: runNodeScriptFile(writePreScript("sub-pre.mjs", "pkg-sub"), projDir),
+        subPkgPost: runNodeScriptFile(writePostScript("sub-post.mjs", "pkg-sub"), projDir),
+        namelessPre: runNodeScriptFile(writePreScript("nameless-pre.mjs", "pkg-nameless"), projDir),
+        namelessPost: runNodeScriptFile(writePostScript("nameless-post.mjs", "pkg-nameless"), projDir),
+        vendoredPre: runNodeScriptFile(
+          writePreScript("vendored-pre.mjs", "./vendor/effect/index.mjs"),
+          projDir,
+        ),
+        vendoredPost: runNodeScriptFile(
+          writePostScript("vendored-post.mjs", "./vendor/effect/index.mjs"),
+          projDir,
+        ),
+        corruptAncestorPre: runNodeScriptFile(
+          writePreScript("corrupt-pre.mjs", "./corrupt-parent/child/index.mjs"),
+          projDir,
+        ),
+        corruptAncestorPost: runNodeScriptFile(
+          writePostScript("corrupt-post.mjs", "./corrupt-parent/child/index.mjs"),
+          projDir,
+        ),
+        singleControl: runNodeScriptFile(singleControlScript, projDir),
+        realPaths: {
+          rootEffectRealPath,
+          subEffectRealPath,
+          namelessEffectRealPath,
+          vendoredEffectRealPath,
+        },
+      };
+    } finally {
+      for (const linked of linkedPaths) {
+        try {
+          unlinkSync(linked);
+        } catch {
+          // already removed
+        }
+      }
+    }
+  });
+
+export const probeEffectDuplicateIsolatedLegs = () =>
+  withTempDir((dir) => {
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    const linkedPaths = [];
+    const projDir = path.join(dir, "proj-legs");
+    const scriptsDir = path.join(projDir, "scripts");
+    const rootEffectDir = path.join(projDir, "node_modules", "effect");
+    const zodDst = path.join(projDir, "node_modules", "zod");
+    const pkgXDir = path.join(projDir, "node_modules", "pkg-x");
+    const pkgXNestedEffectDir = path.join(pkgXDir, "node_modules", "effect");
+    mkdirSync(pkgXDir, { recursive: true });
+    writeFileSync(
+      path.join(projDir, "package.json"),
+      JSON.stringify({ name: "r18-2cd-proj", private: true, type: "module" }),
+      "utf8",
+    );
+
+    try {
+      copyIroncageRuntimeScripts(scriptsDir);
+      const rootEffectRealPath = materializeEffectPackageCopy(rootEffectDir, "4.1.4");
+      symlinkSync(path.join(repoRoot, "node_modules", "zod"), zodDst, linkType);
+      linkedPaths.push(zodDst);
+
+      const nestedEffectRealPath = writeMinimalEffectPkg(pkgXNestedEffectDir, "4.1.4");
+      writeFileSync(
+        path.join(pkgXDir, "package.json"),
+        JSON.stringify({
+          name: "pkg-x",
+          version: "1.0.0",
+          type: "module",
+          exports: { ".": "./index.mjs", "./cjs": "./cjs.mjs" },
+        }),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(pkgXDir, "index.mjs"),
+        'import { secondCopy } from "effect";\nexport const pkgXVal = secondCopy;\n',
+        "utf8",
+      );
+      writeFileSync(
+        path.join(pkgXDir, "cjs.mjs"),
+        'import { createRequire } from "node:module";\nconst req = createRequire(import.meta.url);\nexport const pkgXCjs = req("effect");\n',
+        "utf8",
+      );
+
+      // (c) require.cache leg in isolation: load CJS nested copy BEFORE importing ironcage/harden
+      const cjsLegScript = path.join(projDir, "leg-require-cache.mjs");
+      writeFileSync(
+        cjsLegScript,
+        [
+          'import { pkgXCjs } from "pkg-x/cjs";',
+          "void pkgXCjs;",
+          'const { checkEffectDuplicateInstancesForTest } = await import("./scripts/harden-intrinsics.mjs");',
+          "const isolatedFailures = checkEffectDuplicateInstancesForTest({",
+          "  collectInspectorUrls: () => ({ ok: true, urls: [] }),",
+          "  loadedUrls: [],",
+          "});",
+          "const emptyControlFailures = checkEffectDuplicateInstancesForTest({",
+          "  collectInspectorUrls: () => ({ ok: true, urls: [] }),",
+          "  requireCacheKeys: [],",
+          "  loadedUrls: [],",
+          "});",
+          "console.log(JSON.stringify({ isolatedFailures, emptyControlFailures }));",
+        ].join("\n"),
+        "utf8",
+      );
+
+      // (d) loadedModuleFileUrls leg in isolation: import ironcage/harden FIRST, then ESM nested copy BEFORE hardenRuntime()
+      const loadedUrlsLegScript = path.join(projDir, "leg-loaded-urls.mjs");
+      writeFileSync(
+        loadedUrlsLegScript,
+        [
+          'import { checkEffectDuplicateInstancesForTest } from "./scripts/harden-intrinsics.mjs";',
+          'const pkgX = await import("pkg-x");',
+          "void pkgX;",
+          "const isolatedFailures = checkEffectDuplicateInstancesForTest({",
+          "  collectInspectorUrls: () => ({ ok: true, urls: [] }),",
+          "  requireCacheKeys: [],",
+          "});",
+          "const emptyControlFailures = checkEffectDuplicateInstancesForTest({",
+          "  collectInspectorUrls: () => ({ ok: true, urls: [] }),",
+          "  requireCacheKeys: [],",
+          "  loadedUrls: [],",
+          "});",
+          "console.log(JSON.stringify({ isolatedFailures, emptyControlFailures }));",
+        ].join("\n"),
+        "utf8",
+      );
+
+      return {
+        requireCacheIsolated: runNodeScriptFile(cjsLegScript, projDir),
+        loadedUrlsIsolated: runNodeScriptFile(loadedUrlsLegScript, projDir),
+        realPaths: {
+          rootEffectRealPath,
+          nestedEffectRealPath,
+        },
+      };
+    } finally {
+      for (const linked of linkedPaths) {
+        try {
+          unlinkSync(linked);
+        } catch {
+          // already removed
+        }
+      }
+    }
+  });
+
+export const probeEffectDuplicateWorkspaceDedupeHint = () =>
+  withTempDir((dir) => {
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    const linkedPaths = [];
+
+    const buildPair = (parentName, parentPkgJson) => {
+      const parentDir = path.join(dir, parentName);
+      const appA = path.join(parentDir, "app-a");
+      const appB = path.join(parentDir, "app-b");
+      const appAScripts = path.join(appA, "scripts");
+      const appAEffect = path.join(appA, "node_modules", "effect");
+      const appAZod = path.join(appA, "node_modules", "zod");
+      const appBEffect = path.join(appB, "node_modules", "effect");
+      mkdirSync(appA, { recursive: true });
+      mkdirSync(appB, { recursive: true });
+      writeFileSync(path.join(parentDir, "package.json"), JSON.stringify(parentPkgJson), "utf8");
+      writeFileSync(
+        path.join(appA, "package.json"),
+        JSON.stringify({ name: `${parentName}-a`, private: true, type: "module" }),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(appB, "package.json"),
+        JSON.stringify({ name: `${parentName}-b`, private: true, type: "module" }),
+        "utf8",
+      );
+      copyIroncageRuntimeScripts(appAScripts);
+      materializeEffectPackageCopy(appAEffect, "4.1.4");
+      symlinkSync(path.join(repoRoot, "node_modules", "zod"), appAZod, linkType);
+      linkedPaths.push(appAZod);
+      writeMinimalEffectPkg(appBEffect, "4.1.4");
+
+      const runScript = path.join(appA, "run.mjs");
+      writeFileSync(
+        runScript,
+        [
+          'import { secondCopy } from "../app-b/node_modules/effect/index.mjs";',
+          'import { hardenRuntime } from "./scripts/harden-intrinsics.mjs";',
+          "void secondCopy;",
+          "let threw = false;",
+          "let errorName = null;",
+          "let message = null;",
+          "try {",
+          "  hardenRuntime();",
+          "} catch (e) {",
+          "  threw = true;",
+          '  errorName = e instanceof Error ? e.name : typeof e;',
+          '  message = e instanceof Error ? e.message : String(e);',
+          "}",
+          "console.log(JSON.stringify({ threw, errorName, message }));",
+        ].join("\n"),
+        "utf8",
+      );
+      return runNodeScriptFile(runScript, appA);
+    };
+
+    try {
+      return {
+        plainAncestorPkg: buildPair("plain-parent", {
+          name: "unrelated-plain-parent",
+          private: true,
+        }),
+        workspacesArrayAncestorPkg: buildPair("ws-array-parent", {
+          name: "ws-array-root",
+          private: true,
+          workspaces: ["app-*"],
+        }),
+        workspacesObjectAncestorPkg: buildPair("ws-obj-parent", {
+          name: "ws-obj-root",
+          private: true,
+          workspaces: { packages: ["app-*"] },
+        }),
+      };
+    } finally {
+      for (const linked of linkedPaths) {
+        try {
+          unlinkSync(linked);
+        } catch {
+          // already removed
+        }
+      }
+    }
+  });

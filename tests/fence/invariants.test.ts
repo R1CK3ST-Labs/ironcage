@@ -81,8 +81,12 @@ import {
   probeEffectAndZodInstancePrototypesHardened,
   probeEffectConstructorsFrozen,
   probeEffectDiscoverySideEffectFreeAndMemoized,
+  probeEffectDuplicateFailClosedInspector,
+  probeEffectDuplicateIsolatedLegs,
   probeEffectDuplicateLoadedCopies,
   probeEffectDuplicateNoFalsePositives,
+  probeEffectDuplicateRenamedNamelessVendored,
+  probeEffectDuplicateWorkspaceDedupeHint,
   probeEffectModuleFunctionSingletonsHardened,
   probeEffectModuleWalkAndGeneratorClassHardening,
   probeEffectPeerVersionAndDuplicateInstance,
@@ -5158,10 +5162,10 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(pkgXPost.message).toContain(res.realPaths.pkgXRootEffectRealPath);
     expect(pkgXPost.message).toContain(res.realPaths.pkgXNestedEffectRealPath);
 
-    // (2c) CJS require.cache observer catches nested copy loaded via createRequire
+    // (2c) Pre-hardening CJS nested copy loaded via createRequire fails closed (isolated require.cache leg is verified separately in R18-2(c))
     expect(res.thirdPartyNestedCjsPreHarden.status, res.thirdPartyNestedCjsPreHarden.stderr).toBe(0);
     const pkgXCjs = CheckSchema.parse(JSON.parse(res.thirdPartyNestedCjsPreHarden.stdout.trim()));
-    expect(pkgXCjs.threw, "CJS-required nested effect copy must fail closed").toBe(true);
+    expect(pkgXCjs.threw, "pre-hardening CJS nested effect copy must fail closed").toBe(true);
     expect(pkgXCjs.message).toContain("ironcage/harden check failed (effect.duplicateInstance)");
     expect(pkgXCjs.message).toContain(res.realPaths.pkgXNestedEffectRealPath);
 
@@ -5647,6 +5651,237 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(returned).toBe(sentinelHandle);
     expect(receivedHooks).toEqual({ load: dummyHook });
   });
+
+  it("fails closed with effect.duplicateCheckUnavailable when --permission blocks node:inspector and passes/detects with --allow-inspector on Node 24+ (R18-2(a))", () => {
+    const res = probeEffectDuplicateFailClosedInspector();
+    const CheckSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+      failed: z.array(z.object({ label: z.string(), error: z.string() })),
+    });
+    const remediation =
+      "run without --permission, or pass --allow-inspector on Node 24+ (Node 22.x --permission restricts node:inspector with no allow flag)";
+
+    // Single copy under --permission --allow-fs-read=* must fail closed
+    expect(res.singleCopyDenied.status, res.singleCopyDenied.stderr).toBe(0);
+    const singleDenied = CheckSchema.parse(JSON.parse(res.singleCopyDenied.stdout.trim()));
+    expect(singleDenied.threw, "single copy must fail closed when inspector is denied").toBe(true);
+    expect(singleDenied.errorName).toBe("Error");
+    expect(singleDenied.message).toContain(
+      "ironcage/harden check failed (effect.duplicateCheckUnavailable)",
+    );
+    expect(singleDenied.message).toContain("inspector");
+    expect(singleDenied.message).toContain("ERR_ACCESS_DENIED");
+    expect(singleDenied.message).toContain(remediation);
+
+    // Nested copy loaded before ironcage/harden under --permission must fail closed
+    expect(res.nestedCopyDenied.status, res.nestedCopyDenied.stderr).toBe(0);
+    const nestedDenied = CheckSchema.parse(JSON.parse(res.nestedCopyDenied.stdout.trim()));
+    expect(nestedDenied.threw, "nested copy must fail closed when inspector is denied").toBe(true);
+    expect(nestedDenied.errorName).toBe("Error");
+    expect(nestedDenied.message).toContain(
+      "ironcage/harden check failed (effect.duplicateCheckUnavailable)",
+    );
+    expect(nestedDenied.message).toContain("inspector");
+    expect(nestedDenied.message).toContain("ERR_ACCESS_DENIED");
+    expect(nestedDenied.message).toContain(remediation);
+
+    // CLI under --permission --allow-fs-read=* must exit non-zero with effect.duplicateCheckUnavailable
+    expect(res.cliDenied.status, "CLI must exit non-zero when inspector is denied").toBe(1);
+    expect(res.cliDenied.stderr).toContain("effect.duplicateCheckUnavailable");
+    expect(res.cliDenied.stderr).toContain("inspector");
+    expect(res.cliDenied.stderr).toContain(remediation);
+
+    // Control without --permission passes
+    expect(res.singleCopyNormal.status, res.singleCopyNormal.stderr).toBe(0);
+    const singleNormal = CheckSchema.parse(JSON.parse(res.singleCopyNormal.stdout.trim()));
+    expect(singleNormal.threw).toBe(false);
+    expect(singleNormal.failed).toEqual([]);
+
+    // On Node 24+ (whenever --allow-inspector is supported), verify --allow-inspector restores full detection
+    if (res.supportsAllowInspector) {
+      expect(res.singleCopyAllowInspector).not.toBeNull();
+      expect(res.nestedCopyAllowInspector).not.toBeNull();
+      const singleAllowRes = res.singleCopyAllowInspector;
+      const nestedAllowRes = res.nestedCopyAllowInspector;
+      if (singleAllowRes !== null && nestedAllowRes !== null) {
+        expect(singleAllowRes.status, singleAllowRes.stderr).toBe(0);
+        const singleAllow = CheckSchema.parse(JSON.parse(singleAllowRes.stdout.trim()));
+        expect(singleAllow.threw).toBe(false);
+        expect(singleAllow.failed).toEqual([]);
+
+        expect(nestedAllowRes.status, nestedAllowRes.stderr).toBe(0);
+        const nestedAllow = CheckSchema.parse(JSON.parse(nestedAllowRes.stdout.trim()));
+        expect(nestedAllow.threw).toBe(true);
+        expect(nestedAllow.errorName).toBe("Error");
+        expect(nestedAllow.message).toContain(
+          "ironcage/harden check failed (effect.duplicateInstance)",
+        );
+        expect(nestedAllow.message).toContain(res.realPaths.rootEffectRealPath);
+        expect(nestedAllow.message).toContain(res.realPaths.nestedEffectRealPath);
+      }
+    }
+  }, 150_000);
+
+  it("detects renamed sub-package, nameless, and vendored effect copies pre- and post-hardening and fails closed on corrupt ancestor package.json (R18-2(b))", () => {
+    const res = probeEffectDuplicateRenamedNamelessVendored();
+    const PreSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+      failed: z.array(z.object({ label: z.string(), error: z.string() })),
+    });
+    const PostSchema = z.object({
+      initialFailedCount: z.number(),
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+
+    const variants = [
+      ["subPkg (effect/dist/package.json)", res.subPkgPre, res.subPkgPost, res.realPaths.subEffectRealPath],
+      ["nameless (effect/package.json without name)", res.namelessPre, res.namelessPost, res.realPaths.namelessEffectRealPath],
+      ["vendored (vendor/effect with renamed name)", res.vendoredPre, res.vendoredPost, res.realPaths.vendoredEffectRealPath],
+    ] as const;
+
+    const variantParsed = variants.map(([label, preRes, postRes, expectedRealPath]) => {
+      expect(preRes.status, `${label} pre stderr: ${preRes.stderr}`).toBe(0);
+      const preLines = preRes.stdout.trim().split(/\r?\n/);
+      const pre = PreSchema.parse(JSON.parse(preLines[preLines.length - 1] ?? ""));
+      expect(postRes.status, `${label} post stderr: ${postRes.stderr}`).toBe(0);
+      const postLines = postRes.stdout.trim().split(/\r?\n/);
+      const post = PostSchema.parse(JSON.parse(postLines[postLines.length - 1] ?? ""));
+      return { label, pre, post, postStdout: postRes.stdout, expectedRealPath };
+    });
+
+    expect(
+      variantParsed.map((v) => ({
+        label: v.label,
+        preThrew: v.pre.threw,
+        postThrew: v.post.threw,
+        postBlockedExec: !v.postStdout.includes("SECOND_EFFECT_EXECUTED"),
+      })),
+      "all 3 renamed/nameless/vendored variants must fail closed pre- and post-hardening",
+    ).toEqual(
+      variants.map(([label]) => ({
+        label,
+        preThrew: true,
+        postThrew: true,
+        postBlockedExec: true,
+      })),
+    );
+
+    for (const { label, pre, post, postStdout, expectedRealPath } of variantParsed) {
+      expect(pre.errorName).toBe("Error");
+      expect(pre.message).toContain("ironcage/harden check failed (effect.duplicateInstance)");
+      expect(pre.message).toContain(res.realPaths.rootEffectRealPath);
+      expect(pre.message).toContain(expectedRealPath);
+
+      expect(
+        postStdout,
+        `${label} post-hardening hook must block before second copy executes`,
+      ).not.toContain("SECOND_EFFECT_EXECUTED");
+      expect(post.initialFailedCount).toBe(0);
+      expect(post.errorName).toBe("Error");
+      expect(post.message).toContain("ironcage/harden check failed (effect.duplicateInstance)");
+      expect(post.message).toContain(res.realPaths.rootEffectRealPath);
+      expect(post.message).toContain(expectedRealPath);
+    }
+
+    // Corrupt ancestor package.json fails closed with effect.duplicateCheckUnavailable pre- and post-hardening
+    expect(res.corruptAncestorPre.status, res.corruptAncestorPre.stderr).toBe(0);
+    const corruptPre = PreSchema.parse(JSON.parse(res.corruptAncestorPre.stdout.trim()));
+    expect(corruptPre.threw, "corrupt ancestor package.json pre-hardening must fail closed").toBe(
+      true,
+    );
+    expect(corruptPre.message).toContain(
+      "ironcage/harden check failed (effect.duplicateCheckUnavailable)",
+    );
+    expect(corruptPre.message).toContain("package.json");
+
+    expect(res.corruptAncestorPost.status, res.corruptAncestorPost.stderr).toBe(0);
+    const corruptPost = PostSchema.parse(JSON.parse(res.corruptAncestorPost.stdout.trim()));
+    expect(corruptPost.initialFailedCount).toBe(0);
+    expect(corruptPost.threw, "corrupt ancestor package.json post-hardening must fail closed").toBe(
+      true,
+    );
+    expect(corruptPost.message).toContain(
+      "ironcage/harden check failed (effect.duplicateCheckUnavailable)",
+    );
+    expect(corruptPost.message).toContain("package.json");
+
+    // Control: single copy passes even with all 3 unloaded variants on disk
+    expect(res.singleControl.status, res.singleControl.stderr).toBe(0);
+    const control = z
+      .object({ failed: z.array(z.object({ label: z.string(), error: z.string() })) })
+      .parse(JSON.parse(res.singleControl.stdout.trim()));
+    expect(control.failed).toEqual([]);
+  }, 150_000);
+
+  it("verifies require.cache leg in isolation via checkEffectDuplicateInstancesForTest (R18-2(c))", () => {
+    const res = probeEffectDuplicateIsolatedLegs();
+    const LegSchema = z.object({
+      isolatedFailures: z.array(z.object({ label: z.string(), error: z.string() })),
+      emptyControlFailures: z.array(z.object({ label: z.string(), error: z.string() })),
+    });
+
+    expect(res.requireCacheIsolated.status, res.requireCacheIsolated.stderr).toBe(0);
+    const parsed = LegSchema.parse(JSON.parse(res.requireCacheIsolated.stdout.trim()));
+    expect(parsed.emptyControlFailures).toEqual([]);
+    expect(parsed.isolatedFailures).toHaveLength(1);
+    expect(parsed.isolatedFailures[0]?.label).toBe("effect.duplicateInstance");
+    expect(parsed.isolatedFailures[0]?.error).toContain(res.realPaths.rootEffectRealPath);
+    expect(parsed.isolatedFailures[0]?.error).toContain(res.realPaths.nestedEffectRealPath);
+  }, 60_000);
+
+  it("verifies loadedModuleFileUrls leg in isolation via checkEffectDuplicateInstancesForTest (R18-2(d))", () => {
+    const res = probeEffectDuplicateIsolatedLegs();
+    const LegSchema = z.object({
+      isolatedFailures: z.array(z.object({ label: z.string(), error: z.string() })),
+      emptyControlFailures: z.array(z.object({ label: z.string(), error: z.string() })),
+    });
+
+    expect(res.loadedUrlsIsolated.status, res.loadedUrlsIsolated.stderr).toBe(0);
+    const parsed = LegSchema.parse(JSON.parse(res.loadedUrlsIsolated.stdout.trim()));
+    expect(parsed.emptyControlFailures).toEqual([]);
+    expect(parsed.isolatedFailures).toHaveLength(1);
+    expect(parsed.isolatedFailures[0]?.label).toBe("effect.duplicateInstance");
+    expect(parsed.isolatedFailures[0]?.error).toContain(res.realPaths.rootEffectRealPath);
+    expect(parsed.isolatedFailures[0]?.error).toContain(res.realPaths.nestedEffectRealPath);
+  }, 60_000);
+
+  it("emits npm dedupe hint only for shared node_modules trees or workspaces ancestors, not plain ancestor package.json (R18-3(f))", () => {
+    const res = probeEffectDuplicateWorkspaceDedupeHint();
+    const HintSchema = z.object({
+      threw: z.boolean(),
+      errorName: z.string().nullable(),
+      message: z.string().nullable(),
+    });
+
+    expect(res.plainAncestorPkg.status, res.plainAncestorPkg.stderr).toBe(0);
+    const plain = HintSchema.parse(JSON.parse(res.plainAncestorPkg.stdout.trim()));
+    expect(plain.threw).toBe(true);
+    expect(plain.message).toContain("ironcage/harden check failed (effect.duplicateInstance)");
+    expect(plain.message).not.toContain("npm ls effect");
+    expect(plain.message).not.toContain("npm dedupe");
+
+    expect(res.workspacesArrayAncestorPkg.status, res.workspacesArrayAncestorPkg.stderr).toBe(0);
+    const wsArray = HintSchema.parse(JSON.parse(res.workspacesArrayAncestorPkg.stdout.trim()));
+    expect(wsArray.threw).toBe(true);
+    expect(wsArray.message).toContain("ironcage/harden check failed (effect.duplicateInstance)");
+    expect(wsArray.message).toContain(
+      "dedupe with 'npm ls effect', 'npm dedupe', or package.json overrides",
+    );
+
+    expect(res.workspacesObjectAncestorPkg.status, res.workspacesObjectAncestorPkg.stderr).toBe(0);
+    const wsObj = HintSchema.parse(JSON.parse(res.workspacesObjectAncestorPkg.stdout.trim()));
+    expect(wsObj.threw).toBe(true);
+    expect(wsObj.message).toContain("ironcage/harden check failed (effect.duplicateInstance)");
+    expect(wsObj.message).toContain(
+      "dedupe with 'npm ls effect', 'npm dedupe', or package.json overrides",
+    );
+  }, 90_000);
 
   it("reconciles scripts/harden-intrinsics.d.mts runtime value exports 1-to-1 with scripts/harden-intrinsics.mjs (I-3)", () => {
     const runtimeKeys = Object.keys(hardenIntrinsicsModule).sort((a, b) =>

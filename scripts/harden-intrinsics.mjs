@@ -163,13 +163,55 @@ const isPathInsideDir = (candidate, dir) => {
 
 const OWN_REQUIRE = createRequire(import.meta.url);
 
+let INSPECTOR_LOAD_ERROR = null;
 const INSPECTOR_MODULE = (() => {
   try {
     return OWN_REQUIRE("node:inspector");
-  } catch {
+  } catch (error) {
+    INSPECTOR_LOAD_ERROR = error;
     return null;
   }
 })();
+
+const INSPECTOR_REMEDIATION =
+  "run without --permission, or pass --allow-inspector on Node 24+ (Node 22.x --permission restricts node:inspector with no allow flag)";
+
+const formatErrorDetail = (error) => {
+  if (error !== null && typeof error === "object") {
+    const code = typeof error.code === "string" && error.code.length > 0 ? error.code : null;
+    const name = typeof error.name === "string" && error.name.length > 0 ? error.name : "Error";
+    const msg = typeof error.message === "string" ? error.message.trim() : String(error);
+    const prefix = code !== null ? `${code} (${name})` : name;
+    return msg.length > 0 ? `${prefix}: ${msg}` : prefix;
+  }
+  return String(error);
+};
+
+const formatDuplicateCheckUnavailableFailure = (
+  leg,
+  detail,
+  includeInspectorRemediation = false,
+) => ({
+  label: "effect.duplicateCheckUnavailable",
+  error: `Post-hardening duplicate Effect check unavailable (${leg} leg failed): ${detail}${includeInspectorRemediation ? `; ${INSPECTOR_REMEDIATION}` : ""}`,
+});
+
+const DUPLICATE_CHECK_LEG_ERROR_TAG = Symbol("ironcage.duplicateCheckLegError");
+
+const createDuplicateCheckLegError = (leg, detail, includeInspectorRemediation = false) => {
+  const failure = formatDuplicateCheckUnavailableFailure(leg, detail, includeInspectorRemediation);
+  const err = new Error(failure.error);
+  err[DUPLICATE_CHECK_LEG_ERROR_TAG] = failure;
+  return err;
+};
+
+const isDuplicateCheckLegError = (error) =>
+  error !== null && typeof error === "object" && DUPLICATE_CHECK_LEG_ERROR_TAG in error;
+
+const isMissingFsError = (error) =>
+  error !== null &&
+  typeof error === "object" &&
+  (error.code === "ENOENT" || error.code === "ENOTDIR");
 
 const readEffectPkgMeta = (requireFromPath) => {
   let pkgPath;
@@ -220,67 +262,140 @@ const checkEffectVersionSupport = () => {
   return null;
 };
 
-const fileUrlToFsPath = (urlOrPath) => {
+const isEffectDirName = (dirPath) => {
+  const base = path.basename(dirPath);
+  return process.platform === "win32" ? base.toLowerCase() === "effect" : base === "effect";
+};
+
+const isNodeModulesDirName = (dirPath) => {
+  const base = path.basename(dirPath);
+  return process.platform === "win32"
+    ? base.toLowerCase() === "node_modules"
+    : base === "node_modules";
+};
+
+const resolveCandidateFsPath = (urlOrPath) => {
   if (typeof urlOrPath !== "string" || urlOrPath.length === 0) {
     return null;
   }
+  let fsPath;
   if (urlOrPath.startsWith("file://")) {
     try {
-      return fileURLToPath(new URL(urlOrPath));
-    } catch {
+      fsPath = fileURLToPath(new URL(urlOrPath));
+    } catch (error) {
+      throw createDuplicateCheckLegError(
+        "path",
+        `failed to convert file URL ${urlOrPath}: ${formatErrorDetail(error)}`,
+      );
+    }
+  } else if (path.isAbsolute(urlOrPath)) {
+    fsPath = urlOrPath;
+  } else {
+    return null;
+  }
+  try {
+    const realFsPath = realpathSync(fsPath);
+    return { fsPath, realFsPath };
+  } catch (error) {
+    if (isMissingFsError(error)) {
       return null;
     }
+    throw createDuplicateCheckLegError(
+      "realpath",
+      `failed to realpath ${fsPath}: ${formatErrorDetail(error)}`,
+    );
   }
-  return path.isAbsolute(urlOrPath) ? urlOrPath : null;
 };
 
 const dirToEffectPkgMetaCache = new Map();
 
 const findEnclosingEffectPkgMeta = (filePath) => {
   let cur = path.dirname(path.resolve(filePath));
-  const visitedKeys = [];
-  let result = null;
+  const steps = [];
+  let baseValue = null;
   while (true) {
-    const key = normalizeComparablePath(cur);
-    if (dirToEffectPkgMetaCache.has(key)) {
-      result = dirToEffectPkgMetaCache.get(key) ?? null;
+    if (isNodeModulesDirName(cur)) {
+      baseValue = null;
       break;
     }
-    visitedKeys.push(key);
+    const key = normalizeComparablePath(cur);
+    if (dirToEffectPkgMetaCache.has(key)) {
+      baseValue = dirToEffectPkgMetaCache.get(key) ?? null;
+      break;
+    }
     const pkgJsonPath = path.join(cur, "package.json");
-    if (existsSync(pkgJsonPath)) {
-      try {
-        const parsed = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
-        if (
-          parsed !== null &&
-          typeof parsed === "object" &&
-          typeof parsed.name === "string" &&
-          parsed.name.length > 0
-        ) {
-          if (parsed.name === "effect") {
-            const realPath = realpathSync(pkgJsonPath);
-            const version = typeof parsed.version === "string" ? parsed.version : "unknown";
-            result = Object.freeze({ version, realPath });
-          } else {
-            result = null;
-          }
-          break;
-        }
-      } catch {
-        // Ignore unreadable or non-JSON package.json and continue walking upward
+    let pkgJsonExists = false;
+    let parsed = null;
+    try {
+      const raw = readFileSync(pkgJsonPath, "utf8");
+      pkgJsonExists = true;
+      parsed = JSON.parse(raw);
+    } catch (error) {
+      if (!isMissingFsError(error)) {
+        throw createDuplicateCheckLegError(
+          "package.json",
+          `failed to read or parse ${pkgJsonPath}: ${formatErrorDetail(error)}`,
+        );
       }
     }
+    if (pkgJsonExists && (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))) {
+      throw createDuplicateCheckLegError(
+        "package.json",
+        `invalid JSON object in ${pkgJsonPath}`,
+      );
+    }
+    let selfMatch = null;
+    const matchesByPkgName = parsed !== null && parsed.name === "effect";
+    const matchesByDirName = isEffectDirName(cur);
+    if (matchesByPkgName || matchesByDirName) {
+      let realPath;
+      try {
+        realPath = pkgJsonExists
+          ? realpathSync(pkgJsonPath)
+          : path.join(realpathSync(cur), "package.json");
+      } catch (error) {
+        throw createDuplicateCheckLegError(
+          "realpath",
+          `failed to resolve ${pkgJsonExists ? pkgJsonPath : cur}: ${formatErrorDetail(error)}`,
+        );
+      }
+      const version =
+        parsed !== null && typeof parsed.version === "string" && parsed.version.length > 0
+          ? parsed.version
+          : "unknown";
+      selfMatch = Object.freeze({ version, realPath });
+    }
+    steps.push({ key, selfMatch });
     const parent = path.dirname(cur);
     if (parent === cur) {
-      result = null;
+      baseValue = null;
       break;
     }
     cur = parent;
   }
-  for (const key of visitedKeys) {
-    dirToEffectPkgMetaCache.set(key, result);
+  let topMatch = baseValue;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    if (topMatch === null && steps[i].selfMatch !== null) {
+      topMatch = steps[i].selfMatch;
+    }
+    dirToEffectPkgMetaCache.set(steps[i].key, topMatch);
   }
-  return result;
+  return topMatch;
+};
+
+const findEnclosingEffectPkgMetaForCandidate = (urlOrPath) => {
+  const resolved = resolveCandidateFsPath(urlOrPath);
+  if (resolved === null) {
+    return null;
+  }
+  const byLogical = findEnclosingEffectPkgMeta(resolved.fsPath);
+  if (byLogical !== null) {
+    return byLogical;
+  }
+  if (!sameRealPath(resolved.fsPath, resolved.realFsPath)) {
+    return findEnclosingEffectPkgMeta(resolved.realFsPath);
+  }
+  return null;
 };
 
 const getOutermostNodeModulesParent = (filePath) => {
@@ -329,6 +444,23 @@ const getLowestCommonAncestorDir = (leftDir, rightDir) => {
   return path.join(leftParsed.root, ...common);
 };
 
+const hasWorkspacesPackageJson = (dir) => {
+  const pkgJsonPath = path.join(dir, "package.json");
+  if (!existsSync(pkgJsonPath)) {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return false;
+    }
+    const { workspaces } = parsed;
+    return workspaces !== null && typeof workspaces === "object";
+  } catch {
+    return false;
+  }
+};
+
 const shareCommonAncestorAboveNodeModules = (leftRealPath, rightRealPath) => {
   const leftRoot = getOutermostNodeModulesParent(leftRealPath);
   const rightRoot = getOutermostNodeModulesParent(rightRealPath);
@@ -344,7 +476,7 @@ const shareCommonAncestorAboveNodeModules = (leftRealPath, rightRealPath) => {
   }
   let cur = getLowestCommonAncestorDir(leftRoot, rightRoot);
   while (cur !== null) {
-    if (existsSync(path.join(cur, "package.json"))) {
+    if (hasWorkspacesPackageJson(cur)) {
       return true;
     }
     const parent = path.dirname(cur);
@@ -376,11 +508,14 @@ const checkLoadedPathForDuplicateEffect = (urlOrPath) => {
   if (OWN_EFFECT_PKG_META === null) {
     return null;
   }
-  const fsPath = fileUrlToFsPath(urlOrPath);
-  if (fsPath === null) {
-    return null;
+  let enclosingMeta;
+  try {
+    enclosingMeta = findEnclosingEffectPkgMetaForCandidate(urlOrPath);
+  } catch (error) {
+    return isDuplicateCheckLegError(error)
+      ? error[DUPLICATE_CHECK_LEG_ERROR_TAG]
+      : formatDuplicateCheckUnavailableFailure("loadHook", formatErrorDetail(error));
   }
-  const enclosingMeta = findEnclosingEffectPkgMeta(fsPath);
   if (enclosingMeta === null || sameRealPath(enclosingMeta.realPath, OWN_EFFECT_REALPATH)) {
     return null;
   }
@@ -416,14 +551,22 @@ export const installEffectDuplicateLoadHook = (
 
 installEffectDuplicateLoadHook();
 
-const collectInspectorLoadedScriptUrls = () => {
-  const urls = [];
-  if (INSPECTOR_MODULE === null || typeof INSPECTOR_MODULE?.Session !== "function") {
-    return urls;
+const collectInspectorLoadedScriptUrls = (inspectorMod = INSPECTOR_MODULE) => {
+  if (typeof inspectorMod?.Session !== "function") {
+    const detail =
+      inspectorMod === INSPECTOR_MODULE && INSPECTOR_LOAD_ERROR !== null
+        ? `node:inspector.Session is unavailable (${formatErrorDetail(INSPECTOR_LOAD_ERROR)})`
+        : "node:inspector.Session is unavailable";
+    return {
+      ok: false,
+      failure: formatDuplicateCheckUnavailableFailure("inspector", detail, true),
+    };
   }
+  const urls = [];
   let session = null;
+  let inspectorCollected = false;
   try {
-    session = new INSPECTOR_MODULE.Session();
+    session = new inspectorMod.Session();
     session.connect();
     session.on("Debugger.scriptParsed", (message) => {
       const scriptUrl = message?.params?.url;
@@ -431,39 +574,127 @@ const collectInspectorLoadedScriptUrls = () => {
         urls.push(scriptUrl);
       }
     });
-    session.post("Debugger.enable", { maxScriptsCacheSize: 0 });
-    session.post("Debugger.disable");
-  } catch {
-    // Gracefully skip V8 script enumeration when inspector is unavailable
+    let enableError = null;
+    session.post("Debugger.enable", { maxScriptsCacheSize: 0 }, (err) => {
+      if (err !== null && err !== undefined) {
+        enableError = err;
+      }
+    });
+    if (enableError !== null) {
+      throw enableError;
+    }
+    let disableError = null;
+    session.post("Debugger.disable", (err) => {
+      if (err !== null && err !== undefined) {
+        disableError = err;
+      }
+    });
+    if (disableError !== null) {
+      throw disableError;
+    }
+    inspectorCollected = true;
+    return { ok: true, urls };
+  } catch (error) {
+    return {
+      ok: false,
+      failure: formatDuplicateCheckUnavailableFailure(
+        "inspector",
+        formatErrorDetail(error),
+        true,
+      ),
+    };
   } finally {
     if (session !== null) {
       try {
         session.disconnect();
       } catch {
-        // ignore disconnect errors
+        // normal post-collection disconnect cleanup when inspectorCollected === true
+        void inspectorCollected;
       }
     }
   }
-  return urls;
 };
 
-const checkEffectDuplicateInstances = () => {
+const checkEffectDuplicateInstancesImpl = (sources = {}) => {
   const failures = [];
   if (OWN_EFFECT_PKG_META === null) {
     return failures;
   }
-  const candidates = [
-    ...collectInspectorLoadedScriptUrls(),
-    ...Object.keys(OWN_REQUIRE.cache ?? {}),
-    ...loadedModuleFileUrls,
-  ];
+
+  const collectInspector =
+    typeof sources.collectInspectorUrls === "function"
+      ? sources.collectInspectorUrls
+      : () => collectInspectorLoadedScriptUrls(INSPECTOR_MODULE);
+
+  let inspectorUrls = [];
+  try {
+    const inspectorResult = collectInspector();
+    if (
+      inspectorResult === null ||
+      typeof inspectorResult !== "object" ||
+      inspectorResult.ok !== true ||
+      !Array.isArray(inspectorResult.urls)
+    ) {
+      failures.push(
+        inspectorResult?.failure ??
+          formatDuplicateCheckUnavailableFailure(
+            "inspector",
+            "inspector script collector returned invalid result",
+            true,
+          ),
+      );
+    } else {
+      inspectorUrls = inspectorResult.urls;
+    }
+  } catch (error) {
+    failures.push(
+      formatDuplicateCheckUnavailableFailure("inspector", formatErrorDetail(error), true),
+    );
+  }
+
+  let requireCacheKeys = [];
+  if (sources.requireCacheKeys !== undefined) {
+    requireCacheKeys = Array.from(sources.requireCacheKeys);
+  } else {
+    try {
+      const cache = OWN_REQUIRE?.cache;
+      if (cache === null || cache === undefined || typeof cache !== "object") {
+        failures.push(
+          formatDuplicateCheckUnavailableFailure(
+            "require.cache",
+            "module.createRequire().cache is unavailable",
+          ),
+        );
+      } else {
+        requireCacheKeys = Object.keys(cache);
+      }
+    } catch (error) {
+      failures.push(
+        formatDuplicateCheckUnavailableFailure("require.cache", formatErrorDetail(error)),
+      );
+    }
+  }
+
+  const loadedUrls =
+    sources.loadedUrls !== undefined ? Array.from(sources.loadedUrls) : [...loadedModuleFileUrls];
+
+  const candidates = [...inspectorUrls, ...requireCacheKeys, ...loadedUrls];
   const seenRealPaths = new Set();
+  const seenUnavailableErrors = new Set();
   for (const candidate of candidates) {
-    const fsPath = fileUrlToFsPath(candidate);
-    if (fsPath === null) {
+    let enclosingMeta;
+    try {
+      enclosingMeta = findEnclosingEffectPkgMetaForCandidate(candidate);
+    } catch (error) {
+      const failure = isDuplicateCheckLegError(error)
+        ? error[DUPLICATE_CHECK_LEG_ERROR_TAG]
+        : formatDuplicateCheckUnavailableFailure("candidate", formatErrorDetail(error));
+      if (!seenUnavailableErrors.has(failure.error)) {
+        seenUnavailableErrors.add(failure.error);
+        failures.push(failure);
+      }
       continue;
     }
-    const enclosingMeta = findEnclosingEffectPkgMeta(fsPath);
     if (enclosingMeta === null || sameRealPath(enclosingMeta.realPath, OWN_EFFECT_REALPATH)) {
       continue;
     }
@@ -475,6 +706,24 @@ const checkEffectDuplicateInstances = () => {
     failures.push(formatDuplicateEffectFailure(enclosingMeta));
   }
   return failures;
+};
+
+const checkEffectDuplicateInstances = () => checkEffectDuplicateInstancesImpl();
+
+export const checkEffectDuplicateInstancesForTest = (overrides = {}) => {
+  const allowed = {};
+  if (overrides !== null && typeof overrides === "object") {
+    if ("collectInspectorUrls" in overrides) {
+      allowed.collectInspectorUrls = overrides.collectInspectorUrls;
+    }
+    if ("requireCacheKeys" in overrides) {
+      allowed.requireCacheKeys = overrides.requireCacheKeys;
+    }
+    if ("loadedUrls" in overrides) {
+      allowed.loadedUrls = overrides.loadedUrls;
+    }
+  }
+  return checkEffectDuplicateInstancesImpl(allowed);
 };
 
 const {

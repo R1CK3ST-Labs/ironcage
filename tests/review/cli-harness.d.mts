@@ -323,6 +323,53 @@ export function probeEffectDuplicateLoadedCopies(): {
   };
 };
 
+export function probeEffectDuplicateFailClosedInspector(): {
+  readonly supportsAllowInspector: boolean;
+  readonly singleCopyDenied: CliResult;
+  readonly nestedCopyDenied: CliResult;
+  readonly cliDenied: CliResult;
+  readonly singleCopyNormal: CliResult;
+  readonly singleCopyAllowInspector: CliResult | null;
+  readonly nestedCopyAllowInspector: CliResult | null;
+  readonly realPaths: {
+    readonly rootEffectRealPath: string;
+    readonly nestedEffectRealPath: string;
+  };
+};
+
+export function probeEffectDuplicateRenamedNamelessVendored(): {
+  readonly subPkgPre: CliResult;
+  readonly subPkgPost: CliResult;
+  readonly namelessPre: CliResult;
+  readonly namelessPost: CliResult;
+  readonly vendoredPre: CliResult;
+  readonly vendoredPost: CliResult;
+  readonly corruptAncestorPre: CliResult;
+  readonly corruptAncestorPost: CliResult;
+  readonly singleControl: CliResult;
+  readonly realPaths: {
+    readonly rootEffectRealPath: string;
+    readonly subEffectRealPath: string;
+    readonly namelessEffectRealPath: string;
+    readonly vendoredEffectRealPath: string;
+  };
+};
+
+export function probeEffectDuplicateIsolatedLegs(): {
+  readonly requireCacheIsolated: CliResult;
+  readonly loadedUrlsIsolated: CliResult;
+  readonly realPaths: {
+    readonly rootEffectRealPath: string;
+    readonly nestedEffectRealPath: string;
+  };
+};
+
+export function probeEffectDuplicateWorkspaceDedupeHint(): {
+  readonly plainAncestorPkg: CliResult;
+  readonly workspacesArrayAncestorPkg: CliResult;
+  readonly workspacesObjectAncestorPkg: CliResult;
+};
+
 export function probeDeepSingletonGraphHardened(): {
   readonly library: CliResult;
   readonly bootstrap: CliResult;

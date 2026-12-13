@@ -10,6 +10,17 @@ export function installEffectDuplicateLoadHook(
   hookFn?: (...args: readonly unknown[]) => unknown,
 ): unknown;
 /** @internal */
+export function checkEffectDuplicateInstancesForTest(overrides?: {
+  readonly collectInspectorUrls?: () =>
+    | { readonly ok: true; readonly urls: readonly string[] }
+    | {
+        readonly ok: false;
+        readonly failure: { readonly label: string; readonly error: string };
+      };
+  readonly requireCacheKeys?: Iterable<string>;
+  readonly loadedUrls?: Iterable<string>;
+}): readonly { readonly label: string; readonly error: string }[];
+/** @internal */
 export const DISCOVERY_EFFECT_NAMESPACE_NAMES: readonly string[];
 /** @internal */
 export const VALUE_FREEZE_EXEMPT_GLOBALS: readonly string[];
