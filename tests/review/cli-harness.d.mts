@@ -461,7 +461,10 @@ export function probeEffectDuplicateHookMemoryBoundedR19(): {
   readonly cap: CliResult;
 };
 
-export function probeHardenIntrinsicsReloadR20(): CliResult;
+export function probeHardenIntrinsicsReloadR20(): {
+  readonly externalReject: CliResult;
+  readonly reloadAccept: CliResult;
+};
 
 export interface PrePostCliResult {
   readonly pre: CliResult;

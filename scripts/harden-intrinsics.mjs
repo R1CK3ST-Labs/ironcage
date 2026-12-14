@@ -847,6 +847,7 @@ const inspectDuplicateEffectHookStateForTestInternal = () =>
   });
 
 registerDuplicateCheckTestHooks({
+  sourceUrl: import.meta.url,
   checkForTest: checkEffectDuplicateInstancesForTestInternal,
   inspectHookState: inspectDuplicateEffectHookStateForTestInternal,
 });

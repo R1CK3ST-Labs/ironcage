@@ -86,6 +86,7 @@ export interface DuplicateCheckTestOverrides {
 
 /** @internal */
 export interface DuplicateCheckTestHooks {
+  readonly sourceUrl: string;
   readonly checkForTest: (
     overrides?: DuplicateCheckTestOverrides,
   ) => readonly { readonly label: string; readonly error: string }[];

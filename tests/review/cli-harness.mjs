@@ -8458,6 +8458,9 @@ export const probeHardenIntrinsicsReloadR20 = () =>
     const hardenUrl = pathToFileURL(
       path.join(repoRoot, "scripts", "harden-intrinsics.mjs"),
     ).href;
+    const containmentUrl = pathToFileURL(
+      path.join(repoRoot, "scripts", "effect-containment.mjs"),
+    ).href;
     try {
       const appDir = createRealConsumerApp(
         dir,
@@ -8465,17 +8468,156 @@ export const probeHardenIntrinsicsReloadR20 = () =>
         { name: "r20-8-reload", private: true, type: "module" },
         linkedPaths,
       );
+      const secondEffectDir = path.join(dir, "second-effect-copy");
+      copyEffectFixture(secondEffectDir);
+      const fakeSecondEffectUrl = pathToFileURL(
+        path.join(secondEffectDir, "dist", "Effect.js"),
+      ).href;
+
+      const dataModuleSource = [
+        `import { registerDuplicateCheckTestHooks } from ${JSON.stringify(containmentUrl)};`,
+        "let result = { threw: false, name: null, message: null };",
+        "try {",
+        "  registerDuplicateCheckTestHooks({",
+        `    sourceUrl: ${JSON.stringify(hardenUrl)},`,
+        '    checkForTest: () => [{ label: "FAKE", error: "FAKE" }],',
+        "    inspectHookState: () => ({ fake: true }),",
+        "  });",
+        "} catch (e) {",
+        "  result = {",
+        "    threw: true,",
+        "    name: e instanceof Error ? e.name : null,",
+        "    message: e instanceof Error ? e.message : String(e),",
+        "  };",
+        "}",
+        "export { result };",
+      ].join("\n");
+      const dataModuleUrl = `data:text/javascript,${encodeURIComponent(dataModuleSource)}`;
+
+      const externalCallerScript = path.join(appDir, "external-caller.mjs");
+      writeFileSync(
+        externalCallerScript,
+        [
+          `import { registerDuplicateCheckTestHooks, checkEffectDuplicateInstancesForTest, inspectDuplicateEffectHookStateForTest } from ${JSON.stringify(containmentUrl)};`,
+          `await import(${JSON.stringify(hardenUrl)});`,
+          "const captureAttempt = (fn) => {",
+          "  try {",
+          "    fn();",
+          "    return { threw: false, name: null, message: null };",
+          "  } catch (e) {",
+          "    return {",
+          "      threw: true,",
+          "      name: e instanceof Error ? e.name : null,",
+          "      message: e instanceof Error ? e.message : String(e),",
+          "    };",
+          "  }",
+          "};",
+          'const stubCheck = () => [{ label: "FAKE", error: "FAKE" }];',
+          "const stubInspect = () => ({ fake: true });",
+          "const ownSourceUrl = captureAttempt(() => {",
+          "  registerDuplicateCheckTestHooks({",
+          "    sourceUrl: import.meta.url,",
+          "    checkForTest: stubCheck,",
+          "    inspectHookState: stubInspect,",
+          "  });",
+          "});",
+          "const omittedSourceUrl = captureAttempt(() => {",
+          "  registerDuplicateCheckTestHooks({",
+          "    checkForTest: stubCheck,",
+          "    inspectHookState: stubInspect,",
+          "  });",
+          "});",
+          "const spoofedSourceUrl = captureAttempt(() => {",
+          "  registerDuplicateCheckTestHooks({",
+          `    sourceUrl: ${JSON.stringify(hardenUrl)},`,
+          "    checkForTest: stubCheck,",
+          "    inspectHookState: stubInspect,",
+          "  });",
+          "});",
+          `const { result: dataUrlSpoof } = await import(${JSON.stringify(dataModuleUrl)});`,
+          "const hookState = inspectDuplicateEffectHookStateForTest();",
+          "const hookStateFrozen = Object.isFrozen(hookState);",
+          "const duplicateFailures = checkEffectDuplicateInstancesForTest({",
+          "  collectInspectorUrls: () => ({ ok: true, urls: [] }),",
+          "  requireCacheKeys: [],",
+          `  loadedUrls: [${JSON.stringify(fakeSecondEffectUrl)}],`,
+          "});",
+          "console.log(JSON.stringify({",
+          "  ownSourceUrl,",
+          "  omittedSourceUrl,",
+          "  spoofedSourceUrl,",
+          "  dataUrlSpoof,",
+          "  hookState,",
+          "  hookStateFrozen,",
+          "  duplicateFailures,",
+          "}));",
+        ].join("\n"),
+        "utf8",
+      );
+      const externalReject = runNodeScriptFile(externalCallerScript, appDir);
+
+      const tinyFile = path.join(appDir, "tiny.mjs");
+      writeFileSync(tinyFile, "export const tiny = 1;\n", "utf8");
+      const tinyUrl = pathToFileURL(tinyFile).href;
+
       const reloadScript = path.join(appDir, "reload.mjs");
       writeFileSync(
         reloadScript,
         [
-          `await import(${JSON.stringify(hardenUrl)});`,
+          `const { hardenRuntime } = await import(${JSON.stringify(hardenUrl)});`,
+          `const { registerDuplicateCheckTestHooks, checkEffectDuplicateInstancesForTest, inspectDuplicateEffectHookStateForTest } = await import(${JSON.stringify(containmentUrl)});`,
+          `await import(${JSON.stringify(`${tinyUrl}?q=1`)});`,
+          "const beforeHardenState = inspectDuplicateEffectHookStateForTest();",
+          "const hardenReport = hardenRuntime();",
+          "const afterHardenState = inspectDuplicateEffectHookStateForTest();",
+          'const prepareDesc = Object.getOwnPropertyDescriptor(Error, "prepareStackTrace");',
+          "const prepareLocked = prepareDesc !== undefined && prepareDesc.writable === false && prepareDesc.configurable === false;",
+          "let postHardenSpoof = { threw: false, name: null, message: null };",
+          "try {",
+          `  const spoofName = ${JSON.stringify(`x (${hardenUrl}?a=`)};`,
+          "  const spoofHolder = {",
+          "    [spoofName]() {",
+          "      registerDuplicateCheckTestHooks({",
+          `        sourceUrl: ${JSON.stringify(hardenUrl)},`,
+          '        checkForTest: () => [{ label: "FAKE", error: "FAKE" }],',
+          "        inspectHookState: () => ({ fake: true }),",
+          "      });",
+          "    },",
+          "  };",
+          "  spoofHolder[spoofName]();",
+          "} catch (e) {",
+          "  postHardenSpoof = {",
+          "    threw: true,",
+          "    name: e instanceof Error ? e.name : null,",
+          "    message: e instanceof Error ? e.message : String(e),",
+          "  };",
+          "}",
           `await import(${JSON.stringify(`${hardenUrl}?reload=1`)});`,
-          "console.log(JSON.stringify({ reloaded: true }));",
+          `await import(${JSON.stringify(`${tinyUrl}?q=2`)});`,
+          "const afterReloadState = inspectDuplicateEffectHookStateForTest();",
+          "const afterReloadFrozen = Object.isFrozen(afterReloadState);",
+          "const duplicateFailures = checkEffectDuplicateInstancesForTest({",
+          "  collectInspectorUrls: () => ({ ok: true, urls: [] }),",
+          "  requireCacheKeys: [],",
+          `  loadedUrls: [${JSON.stringify(fakeSecondEffectUrl)}],`,
+          "});",
+          "console.log(JSON.stringify({",
+          "  reloaded: true,",
+          "  hardenFailedCount: hardenReport.failed.length,",
+          "  prepareLocked,",
+          "  postHardenSpoof,",
+          "  beforeHardenState,",
+          "  afterHardenState,",
+          "  afterReloadState,",
+          "  afterReloadFrozen,",
+          "  duplicateFailures,",
+          "}));",
         ].join("\n"),
         "utf8",
       );
-      return runNodeScriptFile(reloadScript, appDir);
+      const reloadAccept = runNodeScriptFile(reloadScript, appDir);
+
+      return { externalReject, reloadAccept };
     } finally {
       for (const linked of linkedPaths) {
         try {

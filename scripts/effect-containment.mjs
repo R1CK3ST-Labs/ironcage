@@ -1,3 +1,5 @@
+import { isAbsolute } from "node:path";
+import { pathToFileURL } from "node:url";
 import { ConfigProvider, Console, Context, Effect, Layer, Logger } from "effect";
 
 const noop = () => {};
@@ -191,6 +193,85 @@ export const assertRegisterHooksSupported = (mod) => {
   }
 };
 
+const HARDEN_INTRINSICS_URL = new URL("./harden-intrinsics.mjs", import.meta.url);
+const HARDEN_INTRINSICS_HOST = HARDEN_INTRINSICS_URL.host.toLowerCase();
+const HARDEN_INTRINSICS_PATHNAME = HARDEN_INTRINSICS_URL.pathname;
+const IS_WIN32 = process.platform === "win32";
+const EXPECTED_HARDEN_INTRINSICS_PATHNAME = IS_WIN32
+  ? HARDEN_INTRINSICS_PATHNAME.toLowerCase()
+  : HARDEN_INTRINSICS_PATHNAME;
+const OriginalError = Error;
+const OriginalURL = URL;
+const captureStackTrace = Error.captureStackTrace;
+
+const isHardenIntrinsicsUrl = (candidate) => {
+  if (typeof candidate !== "string" || candidate.length === 0) {
+    return false;
+  }
+  try {
+    const parsed = new OriginalURL(candidate);
+    if (parsed.protocol !== "file:" || parsed.host.toLowerCase() !== HARDEN_INTRINSICS_HOST) {
+      return false;
+    }
+    const candidatePathname = IS_WIN32 ? parsed.pathname.toLowerCase() : parsed.pathname;
+    return candidatePathname === EXPECTED_HARDEN_INTRINSICS_PATHNAME;
+  } catch {
+    return false;
+  }
+};
+
+const readImmediateCallerUrl = (boundaryFn) => {
+  const holder = Object.create(null);
+  const previousLimit = OriginalError.stackTraceLimit;
+  const prepareDesc = Object.getOwnPropertyDescriptor(OriginalError, "prepareStackTrace");
+  const canSetPrepare =
+    (prepareDesc === undefined && Object.isExtensible(OriginalError)) ||
+    prepareDesc?.writable === true ||
+    typeof prepareDesc?.set === "function";
+  const hadPrepare = prepareDesc !== undefined;
+  const previousPrepare = hadPrepare ? OriginalError.prepareStackTrace : undefined;
+  try {
+    OriginalError.stackTraceLimit = 4;
+    if (canSetPrepare) {
+      OriginalError.prepareStackTrace = (...args) => args[1];
+      captureStackTrace(holder, boundaryFn);
+      const frames = holder.stack;
+      const fileName = frames?.[0]?.getFileName?.() ?? null;
+      if (typeof fileName !== "string" || fileName.length === 0) {
+        return null;
+      }
+      if (fileName.startsWith("file://")) {
+        return fileName;
+      }
+      return isAbsolute(fileName) ? pathToFileURL(fileName).href : fileName;
+    }
+    captureStackTrace(holder, boundaryFn);
+    const stackText = String(holder.stack ?? "");
+    const firstFrameLine = stackText.split("\n")[1]?.trim() ?? "";
+    const match = /^at (file:\/\/\S+):\d+:\d+$| \((file:\/\/\S+):\d+:\d+\)$/.exec(firstFrameLine);
+    return match?.[1] ?? match?.[2] ?? null;
+  } catch {
+    return null;
+  } finally {
+    if (canSetPrepare) {
+      try {
+        if (hadPrepare) {
+          OriginalError.prepareStackTrace = previousPrepare;
+        } else {
+          delete OriginalError.prepareStackTrace;
+        }
+      } catch {
+        // best-effort restore
+      }
+    }
+    try {
+      OriginalError.stackTraceLimit = previousLimit;
+    } catch {
+      // best-effort restore
+    }
+  }
+};
+
 let duplicateCheckTestHooks = null;
 
 export const registerDuplicateCheckTestHooks = (hooks) => {
@@ -203,6 +284,14 @@ export const registerDuplicateCheckTestHooks = (hooks) => {
   ) {
     throw new TypeError(
       "ironcage: duplicate-check test hooks must provide checkForTest and inspectHookState",
+    );
+  }
+  if (
+    !isHardenIntrinsicsUrl(hooks.sourceUrl) ||
+    !isHardenIntrinsicsUrl(readImmediateCallerUrl(registerDuplicateCheckTestHooks))
+  ) {
+    throw new TypeError(
+      "ironcage: duplicate-check test hooks may only be registered by scripts/harden-intrinsics.mjs",
     );
   }
   duplicateCheckTestHooks = Object.freeze({
