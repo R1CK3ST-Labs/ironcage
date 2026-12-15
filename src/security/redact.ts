@@ -1,6 +1,9 @@
 /** Substituted for a provider credential in errors, bodies, and logs. */
 export const REDACTED_TOKEN = "[REDACTED_ClassifiedToken]";
 
+const encodeUriComponentPrimordial = encodeURIComponent;
+const jsonStringifyPrimordial = JSON.stringify;
+
 /**
  * Derived forms shorter than this are too easy to collide with ordinary text.
  * Exact copies are still removed at any non-zero length.
@@ -57,8 +60,8 @@ const finishDecode = (
   ends: readonly number[],
 ): DecodedText => ({
   plain: plain.join(""),
-  rawStart: (plainIndex: number) => starts[plainIndex] ?? 0,
-  rawEnd: (plainIndex: number) => ends[plainIndex] ?? text.length,
+  rawStart: (plainIndex: number) => (plainIndex < 0 ? 0 : (starts.at(plainIndex) ?? 0)),
+  rawEnd: (plainIndex: number) => (plainIndex < 0 ? text.length : (ends.at(plainIndex) ?? text.length)),
 });
 
 const composeDecoded = (outer: DecodedText, inner: DecodedText): DecodedText => ({
@@ -242,43 +245,51 @@ const isEndOfLine = (code: number): boolean =>
 const MAX_CONTROL_STRING = 4096;
 
 interface ControlIndex {
-  readonly nextTerm: Int32Array;
-  readonly nextBreak: Int32Array;
+  readonly terms: readonly number[];
+  readonly breaks: readonly number[];
 }
 
 /**
- * Nearest terminator and line break at or after each index. One backward
- * pass, so each introducer can decide in constant time.
+ * Sorted positions of string terminators (`BEL`, `ST`) and line breaks.
+ * Enables constant-time empty checks and O(log k) nearest-position lookup
+ * without typed-array `.fill()` overhead on large inputs.
  */
 const buildControlIndex = (text: string): ControlIndex => {
   const length = text.length;
-  const nextTerm = new Int32Array(length + 1);
-  const nextBreak = new Int32Array(length + 1);
-  nextTerm[length] = length;
-  nextBreak[length] = length;
-  for (let index = length - 1; index >= 0; index -= 1) {
-    const termAfter = nextTerm[index + 1];
-    const breakAfter = nextBreak[index + 1];
-    nextTerm[index] = termAfter === undefined ? length : termAfter;
-    nextBreak[index] = breakAfter === undefined ? length : breakAfter;
+  const terms: number[] = [];
+  const breaks: number[] = [];
+  for (let index = 0; index < length; index += 1) {
     const code = text.charCodeAt(index);
     if (isEndOfLine(code)) {
-      nextBreak[index] = index;
+      breaks.push(index);
     }
     if (
       code === 0x07 ||
       code === 0x9c ||
       (code === 0x1b && index + 1 < length && text.charAt(index + 1) === "\\")
     ) {
-      nextTerm[index] = index;
+      terms.push(index);
     }
   }
-  return { nextTerm, nextBreak };
+  return { terms, breaks };
 };
 
-const indexedAt = (values: Int32Array, index: number, fallback: number): number => {
-  const value = values[index];
-  return value === undefined ? fallback : value;
+const indexedAt = (positions: readonly number[], minIndex: number, fallback: number): number => {
+  if (positions.length === 0 || minIndex < 0) {
+    return fallback;
+  }
+  let lo = 0;
+  let hi = positions.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const candidate = positions.at(mid);
+    if (candidate !== undefined && candidate < minIndex) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return positions.at(lo) ?? fallback;
 };
 
 /**
@@ -299,7 +310,7 @@ const controlStringLength = (text: string, index: number, indexMap: ControlIndex
   }
   const payload = index + introducer;
   const length = text.length;
-  const term = indexedAt(indexMap.nextTerm, payload, length);
+  const term = indexedAt(indexMap.terms, payload, length);
   if (term >= length) {
     return introducer;
   }
@@ -307,7 +318,7 @@ const controlStringLength = (text: string, index: number, indexMap: ControlIndex
   if (termEnd - index > MAX_CONTROL_STRING) {
     return introducer;
   }
-  const lineBreak = indexedAt(indexMap.nextBreak, payload, length);
+  const lineBreak = indexedAt(indexMap.breaks, payload, length);
   if (lineBreak < termEnd) {
     return introducer;
   }
@@ -459,46 +470,46 @@ interface HtmlEntity {
  * and `=`. A longer unknown name is not trimmed back to a prefix, so
  * `&ample` stays text.
  */
-const NAMED_ENTITIES: Readonly<Record<string, string>> = {
-  amp: "&",
-  AMP: "&",
-  lt: "<",
-  LT: "<",
-  gt: ">",
-  GT: ">",
-  quot: '"',
-  QUOT: '"',
-  apos: "'",
-  nbsp: "\u00a0",
-  plus: "+",
-  sol: "/",
-  equals: "=",
-  colon: ":",
-  semi: ";",
-  num: "#",
-  percnt: "%",
-  comma: ",",
-  period: ".",
-  ast: "*",
-  midast: "*",
-  lowbar: "_",
-  bsol: "\\",
-  vert: "|",
-  verbar: "|",
-  lpar: "(",
-  rpar: ")",
-  lsqb: "[",
-  rsqb: "]",
-  lcub: "{",
-  rcub: "}",
-  excl: "!",
-  quest: "?",
-  commat: "@",
-  dollar: "$",
-  grave: "`",
-  tilde: "~",
-  hat: "^",
-};
+const NAMED_ENTITIES: ReadonlyMap<string, string> = new Map([
+  ["amp", "&"],
+  ["AMP", "&"],
+  ["lt", "<"],
+  ["LT", "<"],
+  ["gt", ">"],
+  ["GT", ">"],
+  ["quot", '"'],
+  ["QUOT", '"'],
+  ["apos", "'"],
+  ["nbsp", "\u00a0"],
+  ["plus", "+"],
+  ["sol", "/"],
+  ["equals", "="],
+  ["colon", ":"],
+  ["semi", ";"],
+  ["num", "#"],
+  ["percnt", "%"],
+  ["comma", ","],
+  ["period", "."],
+  ["ast", "*"],
+  ["midast", "*"],
+  ["lowbar", "_"],
+  ["bsol", "\\"],
+  ["vert", "|"],
+  ["verbar", "|"],
+  ["lpar", "("],
+  ["rpar", ")"],
+  ["lsqb", "["],
+  ["rsqb", "]"],
+  ["lcub", "{"],
+  ["rcub", "}"],
+  ["excl", "!"],
+  ["quest", "?"],
+  ["commat", "@"],
+  ["dollar", "$"],
+  ["grave", "`"],
+  ["tilde", "~"],
+  ["hat", "^"],
+]);
 
 const isEntityNameChar = (code: number): boolean =>
   (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
@@ -548,7 +559,7 @@ const readNamedEntity = (text: string, index: number): HtmlEntity | null => {
     return null;
   }
   const name = text.slice(nameStart, cursor);
-  const mapped = NAMED_ENTITIES[name];
+  const mapped = NAMED_ENTITIES.get(name);
   if (mapped === undefined) {
     return null;
   }
@@ -656,7 +667,7 @@ const encodeReserved = (encoded: string): string =>
     .replaceAll("~", "%7E");
 
 const jsonContent = (value: string): string => {
-  const quoted = JSON.stringify(value);
+  const quoted = jsonStringifyPrimordial(value);
   if (quoted.startsWith('"') && quoted.endsWith('"') && quoted.length >= 2) {
     return quoted.slice(1, -1);
   }
@@ -724,9 +735,9 @@ const base64Encode = (value: string): string => {
   const bytes = utf8Bytes(value);
   let out = "";
   for (let index = 0; index < bytes.length; index += 3) {
-    const first = bytes[index] ?? 0;
-    const second = bytes[index + 1];
-    const third = bytes[index + 2];
+    const first = bytes.at(index) ?? 0;
+    const second = bytes.at(index + 1);
+    const third = bytes.at(index + 2);
     const triple = first * 0x10000 + (second ?? 0) * 0x100 + (third ?? 0);
     out += BASE64_ALPHABET.charAt(Math.floor(triple / 0x40000) % 64);
     out += BASE64_ALPHABET.charAt(Math.floor(triple / 0x1000) % 64);
@@ -740,10 +751,10 @@ const base64Url = (encoded: string): string =>
   encoded.replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 
 const addUrlForms = (seen: Set<string>, value: string): void => {
-  const encoded = encodeURIComponent(value);
+  const encoded = encodeUriComponentPrimordial(value);
   const strict = encodeReserved(encoded);
   const form = encoded.replaceAll("%20", "+");
-  const doubled = encodeURIComponent(encoded);
+  const doubled = encodeUriComponentPrimordial(encoded);
   for (const formValue of [encoded, strict, form, doubled]) {
     addDerived(seen, formValue);
     addDerived(seen, lowerPercent(formValue));
@@ -756,7 +767,7 @@ const addJsonForms = (seen: Set<string>, value: string): void => {
   addDerived(seen, json.replaceAll("/", "\\/"));
   addDerived(seen, unicodeEscape(value, false));
   addDerived(seen, unicodeEscape(value, true));
-  addDerived(seen, encodeURIComponent(json));
+  addDerived(seen, encodeUriComponentPrimordial(json));
 };
 
 const addBase64Value = (seen: Set<string>, text: string): void => {
@@ -765,7 +776,7 @@ const addBase64Value = (seen: Set<string>, text: string): void => {
   addDerived(seen, base64Url(encoded));
   addDerived(seen, encoded.replaceAll("=", ""));
   if (encoded.includes("+") || encoded.includes("/") || encoded.includes("=")) {
-    const url = encodeURIComponent(encoded);
+    const url = encodeUriComponentPrimordial(encoded);
     addDerived(seen, url);
     addDerived(seen, lowerPercent(url));
   }
@@ -1006,7 +1017,12 @@ const extraGapTargets = (value: string): readonly string[] => {
     return [];
   }
   const encoded = base64Encode(value);
-  const candidates = [encodeURIComponent(value), jsonContent(value), encoded, base64Url(encoded)];
+  const candidates = [
+    encodeUriComponentPrimordial(value),
+    jsonContent(value),
+    encoded,
+    base64Url(encoded),
+  ];
   const targets: string[] = [];
   for (const candidate of candidates) {
     if (candidate === value || !isGapCandidate(candidate) || targets.includes(candidate)) {

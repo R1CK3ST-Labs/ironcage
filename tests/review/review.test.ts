@@ -175,9 +175,17 @@ describe("runReview prompt and success verdicts", () => {
     expect(call?.system.includes("author-model")).toBe(true);
     expect(call?.system.includes(AUTHOR_SESSION)).toBe(true);
     expect(call?.system.includes("Author record: env")).toBe(true);
-    expect(call?.system.includes("<untrusted_diff>")).toBe(true);
+    const nonceMatch = /<(untrusted_diff_[0-9a-f]{32}) session="/.exec(call?.user ?? "");
+    expect(nonceMatch).not.toBeNull();
+    const tagName = nonceMatch?.[1] ?? "";
+    expect(call?.system.includes(`<${tagName}`)).toBe(true);
+    expect(call?.system.includes(`</${tagName}>`)).toBe(true);
     expect(call?.user.includes("src/new.ts")).toBe(true);
-    expect(call?.user.includes(`<untrusted_diff session="${SESSION}">\n${DIFF}\n</untrusted_diff>`)).toBe(true);
+    expect(
+      call?.user.includes(
+        `<${tagName} session="${SESSION}">\nFiles touched:\nsrc/new.ts\n\nUnified diff:\n${DIFF}\n</${tagName}>`,
+      ),
+    ).toBe(true);
   });
 
   it("fails when a finding has severity error", async () => {

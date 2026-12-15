@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import { z } from "zod";
 import { Logger } from "../capabilities/logger.js";
-import { redactSecret } from "./redact.js";
+import { registerClassifiedBrandCheck } from "../shared/type-guards.js";
 import {
   AuditError,
   AuditLog,
@@ -13,13 +13,16 @@ import {
 /**
  * Opaque classified value.
  *
- * The plaintext lives in a module-private WeakMap. The object itself only
- * exposes redacted `toJSON`, `toString`, `valueOf`, and Node inspect hooks.
+ * The plaintext lives in an ECMAScript private class field on a frozen `SealedBox`,
+ * eliminating `WeakMap.prototype` storage hooks; full protection against prototype
+ * hooks (such as `String.prototype.includes` during `declassify`) holds in the CLI
+ * after `scripts/bootstrap-harden.mjs` freezes intrinsics, and requires library
+ * callers importing `dist/` to invoke `hardenRuntime()` themselves. The object
+ * itself only exposes redacted `toJSON`, `toString`, `valueOf`, and Node inspect
+ * hooks.
  * A non-enumerable `__classifiedValue` getter returns the redacted label so
  * property access cannot reveal the plaintext. `declassify` returns the
  * plaintext and writes an audit entry that does not contain the value.
- * `redactSealedText` is the other reader: it passes the plaintext only to
- * `redactSecret` and does not return it.
  */
 export interface ClassifiedBox<Tag extends string> {
   readonly _tag: Tag;
@@ -27,8 +30,6 @@ export interface ClassifiedBox<Tag extends string> {
   readonly toString: () => string;
   readonly valueOf: () => string;
 }
-
-const sealedValues = new WeakMap<object, string>();
 
 const redactedFor = (tag: string): string => `[REDACTED_${tag}]`;
 
@@ -48,46 +49,89 @@ const containsValue = (field: string, secret: string): boolean => {
   return field.includes(secret);
 };
 
-const seal = <Tag extends string>(tag: Tag, value: string): ClassifiedBox<Tag> => {
-  const redacted = redactedFor(tag);
-  const box: ClassifiedBox<Tag> = {
-    _tag: tag,
-    toJSON: () => redacted,
-    toString: () => redacted,
-    valueOf: () => redacted,
-  };
-  Object.defineProperty(box, "__classifiedValue", {
-    enumerable: false,
-    configurable: false,
-    get: () => redacted,
-  });
-  Object.defineProperty(box, Symbol.for("nodejs.util.inspect.custom"), {
-    enumerable: false,
-    configurable: false,
-    writable: false,
-    value: () => redacted,
-  });
-  Object.defineProperty(box, Symbol.toPrimitive, {
-    enumerable: false,
-    configurable: false,
-    writable: false,
-    value: () => redacted,
-  });
-  sealedValues.set(box, value);
-  return Object.freeze(box);
-};
+class SealedBox<Tag extends string> implements ClassifiedBox<Tag> {
+  readonly #value: string;
+  readonly _tag: Tag;
+  readonly toJSON: () => string;
+  readonly toString: () => string;
+  readonly valueOf: () => string;
+
+  constructor(tag: Tag, value: string) {
+    const redacted = redactedFor(tag);
+    this.#value = value;
+    this._tag = tag;
+    this.toJSON = () => redacted;
+    this.toString = () => redacted;
+    this.valueOf = () => redacted;
+    Object.defineProperty(this, "__classifiedValue", {
+      enumerable: false,
+      configurable: false,
+      get: () => redacted,
+    });
+    Object.defineProperty(this, Symbol.for("nodejs.util.inspect.custom"), {
+      enumerable: false,
+      configurable: false,
+      writable: false,
+      value: () => redacted,
+    });
+    Object.defineProperty(this, Symbol.toPrimitive, {
+      enumerable: false,
+      configurable: false,
+      writable: false,
+      value: () => redacted,
+    });
+    Object.freeze(this);
+  }
+
+  static hasSecret(value: unknown): boolean {
+    return typeof value === "object" && value !== null && #value in value;
+  }
+
+  static read(value: unknown): string | undefined {
+    return typeof value === "object" && value !== null && #value in value
+      ? value.#value
+      : undefined;
+  }
+}
+
+registerClassifiedBrandCheck((value: unknown) => SealedBox.hasSecret(value));
+
+const seal = <Tag extends string>(tag: Tag, value: string): ClassifiedBox<Tag> =>
+  new SealedBox(tag, value);
+
+export interface ClassifiedSchema<Tag extends string> {
+  readonly parse: (value: unknown) => ClassifiedBox<Tag>;
+  readonly safeParse: (value: unknown) => z.ZodSafeParseResult<ClassifiedBox<Tag>>;
+}
 
 export const makeClassifiedSchema = <Tag extends string>(
   tag: Tag,
   schema: z.ZodType<string>,
-): z.ZodPipe<z.ZodType<string>, z.ZodTransform<ClassifiedBox<Tag>, string>> =>
-  schema.transform((val): ClassifiedBox<Tag> => seal(tag, val));
+): ClassifiedSchema<Tag> => {
+  const inner = schema.transform((val): ClassifiedBox<Tag> => seal(tag, val));
+  return Object.freeze({
+    parse: (value: unknown): ClassifiedBox<Tag> => inner.parse(value),
+    safeParse: (value: unknown): z.ZodSafeParseResult<ClassifiedBox<Tag>> => inner.safeParse(value),
+  });
+};
 
-export const ClassifiedEmail = makeClassifiedSchema("ClassifiedEmail", z.email());
-export type ClassifiedEmail = z.infer<typeof ClassifiedEmail>;
+const RegExpCtor = RegExp;
+const EMAIL_PATTERN_SOURCE =
+  "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$";
+const EMAIL_PATTERN: RegExp = Object.freeze(new RegExpCtor(EMAIL_PATTERN_SOURCE));
+const execEmailPattern = RegExpCtor.prototype.exec.bind(EMAIL_PATTERN);
 
-export const ClassifiedToken = makeClassifiedSchema("ClassifiedToken", z.string().min(1));
-export type ClassifiedToken = z.infer<typeof ClassifiedToken>;
+export const ClassifiedEmail: ClassifiedSchema<"ClassifiedEmail"> = makeClassifiedSchema(
+  "ClassifiedEmail",
+  z.string().refine((val) => execEmailPattern(val) !== null, { message: "Invalid email address" }),
+);
+export type ClassifiedEmail = ClassifiedBox<"ClassifiedEmail">;
+
+export const ClassifiedToken: ClassifiedSchema<"ClassifiedToken"> = makeClassifiedSchema(
+  "ClassifiedToken",
+  z.string().min(1),
+);
+export type ClassifiedToken = ClassifiedBox<"ClassifiedToken">;
 
 const hasControlChar = (value: string): boolean => {
   for (let i = 0; i < value.length; i += 1) {
@@ -99,7 +143,7 @@ const hasControlChar = (value: string): boolean => {
   return false;
 };
 
-export const ClassifiedPhone = makeClassifiedSchema(
+export const ClassifiedPhone: ClassifiedSchema<"ClassifiedPhone"> = makeClassifiedSchema(
   "ClassifiedPhone",
   z
     .string()
@@ -122,9 +166,9 @@ export const ClassifiedPhone = makeClassifiedSchema(
         ),
     ),
 );
-export type ClassifiedPhone = z.infer<typeof ClassifiedPhone>;
+export type ClassifiedPhone = ClassifiedBox<"ClassifiedPhone">;
 
-export const ClassifiedSecret = makeClassifiedSchema(
+export const ClassifiedSecret: ClassifiedSchema<"ClassifiedSecret"> = makeClassifiedSchema(
   "ClassifiedSecret",
   z
     .string()
@@ -133,46 +177,16 @@ export const ClassifiedSecret = makeClassifiedSchema(
       message: "Secret must not be empty",
     }),
 );
-export type ClassifiedSecret = z.infer<typeof ClassifiedSecret>;
+export type ClassifiedSecret = ClassifiedBox<"ClassifiedSecret">;
 
 export type ClassifiedPII = ClassifiedBox<string>;
 
-const hasBoxShape = (value: object): value is ClassifiedBox<string> =>
-  "_tag" in value &&
-  typeof value._tag === "string" &&
-  "toJSON" in value &&
-  typeof value.toJSON === "function" &&
-  "toString" in value &&
-  typeof value.toString === "function" &&
-  "valueOf" in value &&
-  typeof value.valueOf === "function";
-
-export function isSealedClassifiedBox<Tag extends string>(
-  value: unknown,
-  tag: Tag,
-): value is ClassifiedBox<Tag>;
-export function isSealedClassifiedBox(
-  value: unknown,
-  tag?: string,
-): value is ClassifiedBox<string>;
-export function isSealedClassifiedBox(
-  value: unknown,
-  tag?: string,
-): value is ClassifiedBox<string> {
-  if (typeof value !== "object" || value === null) {
-    return false;
-  }
-  if (!sealedValues.has(value)) {
-    return false;
-  }
-  if (!hasBoxShape(value)) {
-    return false;
-  }
-  if (tag !== undefined && value._tag !== tag) {
-    return false;
-  }
-  return true;
+/** Runtime brand check for boxes sealed by this module. Does not reveal the secret. */
+export function hasSealedClassifiedBox(value: unknown): boolean {
+  return SealedBox.hasSecret(value);
 }
+
+export { isSealedClassifiedBox, type SealedClassifiedBoxGuard } from "../shared/type-guards.js";
 
 const entryLeaks = (entry: DeclassifyAuditEntry, secret: string): boolean =>
   containsValue(entry.actor, secret) ||
@@ -187,24 +201,12 @@ const entryLeaks = (entry: DeclassifyAuditEntry, secret: string): boolean =>
  * The entry records who (`actor`), why (`purpose`), and when (`Clock`).
  * It is refused when any recorded field would contain the value.
  */
-/**
- * Remove a sealed value from `text` when a failure happens before the
- * plaintext can be returned. An unsealed box is left unchanged.
- */
-export const redactSealedText = (box: ClassifiedPII, text: string): string => {
-  const secret = sealedValues.get(box);
-  if (secret === undefined || secret.length === 0) {
-    return text;
-  }
-  return redactSecret(text, secret);
-};
-
 export const declassify = (
   box: ClassifiedPII,
   audit: DeclassifyAudit,
 ): Effect.Effect<string, AuditError, AuditLog | Clock> =>
   Effect.gen(function* () {
-    const secret = sealedValues.get(box);
+    const secret = SealedBox.read(box);
     if (secret === undefined) {
       return yield* Effect.fail(
         new AuditError({

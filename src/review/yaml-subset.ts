@@ -33,7 +33,7 @@ const blockMark = (rest: string): BlockMark | undefined => {
 const leadingSpaces = (line: string): number => {
   let count = 0;
   while (count < line.length) {
-    const char = line[count];
+    const char = line.charAt(count);
     if (char !== " ") {
       break;
     }
@@ -57,8 +57,8 @@ const decodeDoubleQuoted = (
   let decoded = "";
   let index = 0;
   while (index < body.length) {
-    const char = body[index];
-    if (char === undefined) {
+    const char = body.charAt(index);
+    if (char === "") {
       break;
     }
     if (char !== "\\") {
@@ -66,7 +66,7 @@ const decodeDoubleQuoted = (
       index += 1;
       continue;
     }
-    const next = body[index + 1];
+    const next = body.charAt(index + 1);
     if (next === "n") {
       decoded += "\n";
     } else if (next === "t") {
@@ -100,11 +100,11 @@ const parseQuoted = (
   let index = 1;
   let decoded = "";
   while (index < rest.length) {
-    const char = rest[index];
-    if (char === undefined) {
+    const char = rest.charAt(index);
+    if (char === "") {
       break;
     }
-    if (quote === "'" && char === "'" && rest[index + 1] === "'") {
+    if (quote === "'" && char === "'" && rest.charAt(index + 1) === "'") {
       decoded += "'";
       index += 2;
       continue;
@@ -202,7 +202,7 @@ const collectBlock = (
   let index = start;
   const content: string[] = [];
   while (index < lines.length) {
-    const line = lines[index] ?? "";
+    const line = (index < 0 ? undefined : lines.at(index)) ?? "";
     if (line.trim().length === 0) {
       if (contentIndent !== -1) {
         content.push("");
@@ -234,10 +234,10 @@ export const parseFlatYaml = (text: string): Effect.Effect<YamlFields, Checklist
       );
     }
     const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
-    const fields: Record<string, YamlScalar> = {};
+    const fields = new Map<string, YamlScalar>();
     let index = 0;
     while (index < lines.length) {
-      const raw = lines[index] ?? "";
+      const raw = (index < 0 ? undefined : lines.at(index)) ?? "";
       const lineNumber = index + 1;
       const trimmed = raw.trim();
       if (trimmed.length === 0 || trimmed.startsWith("#")) {
@@ -259,7 +259,7 @@ export const parseFlatYaml = (text: string): Effect.Effect<YamlFields, Checklist
         );
       }
       const keyLine = yield* parseKeyLine(raw, lineNumber);
-      if (Object.prototype.hasOwnProperty.call(fields, keyLine.key)) {
+      if (fields.has(keyLine.key)) {
         return yield* Effect.fail(
           new ChecklistError({ details: `duplicate key ${keyLine.key}` }),
         );
@@ -276,12 +276,12 @@ export const parseFlatYaml = (text: string): Effect.Effect<YamlFields, Checklist
         const block = yield* collectBlock(lines, index + 1, keyLine.indent);
         const literal = block.value.replace(/\n+$/, "");
         const value = marked.kind === "folded" ? foldBlock(block.value.split("\n")) : literal;
-        fields[keyLine.key] = value;
+        fields.set(keyLine.key, value);
         index = block.next;
         continue;
       }
       if (keyLine.rest.startsWith("\"") || keyLine.rest.startsWith("'")) {
-        fields[keyLine.key] = yield* parseQuoted(keyLine.rest, lineNumber);
+        fields.set(keyLine.key, yield* parseQuoted(keyLine.rest, lineNumber));
       } else {
         const plain = parsePlain(keyLine.rest);
         if (typeof plain === "string" && plain.length === 0) {
@@ -291,9 +291,9 @@ export const parseFlatYaml = (text: string): Effect.Effect<YamlFields, Checklist
             }),
           );
         }
-        fields[keyLine.key] = plain;
+        fields.set(keyLine.key, plain);
       }
       index += 1;
     }
-    return fields;
+    return Object.fromEntries(fields);
   });

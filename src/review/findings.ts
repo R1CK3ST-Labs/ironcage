@@ -1,5 +1,6 @@
-import { Effect, type Schema } from "effect";
+import { Effect } from "effect";
 import { z } from "zod";
+import { isJsonRecord } from "../shared/type-guards.js";
 import type { AuthorSource } from "./author-manifest.js";
 import type { Checklist } from "./checklist.js";
 import { FindingsError, JsonParseError } from "./errors.js";
@@ -57,7 +58,7 @@ export const unwrapJsonDocument = (text: string): string => {
   }
   const lines = trimmed.split("\n");
   const first = lines[0];
-  const last = lines[lines.length - 1];
+  const last = lines.at(-1);
   if (first === undefined || last === undefined || lines.length < 2) {
     return trimmed;
   }
@@ -66,9 +67,6 @@ export const unwrapJsonDocument = (text: string): string => {
   }
   return lines.slice(1, -1).join("\n").trim();
 };
-
-const isRecord = (value: Schema.MutableJson): value is Schema.MutableJsonObject =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const shapeDetails = (path: readonly PropertyKey[]): string => {
   if (path.length === 0) {
@@ -89,7 +87,7 @@ export const parseFindings = (
     const json = yield* parseJsonValue(unwrapJsonDocument(text)).pipe(
       Effect.mapError((error: JsonParseError) => new FindingsError({ details: error.details })),
     );
-    if (!isRecord(json)) {
+    if (!isJsonRecord(json)) {
       return yield* Effect.fail(
         new FindingsError({ details: "reviewer findings did not match the expected shape" }),
       );

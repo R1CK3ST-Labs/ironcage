@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { GEMINI_API_BASE_URL, parseHttpsUrl } from "../shared/validation.js";
+import { GEMINI_API_BASE_URL, parsePublicHttpsUrl } from "../shared/validation.js";
 import { ReviewConfigError, ReviewProviderError } from "./errors.js";
 import type { ReviewPrompt } from "./prompt.js";
 import type { HttpCall, HttpResponse } from "../capabilities/llm-http.js";
@@ -24,8 +24,8 @@ const OPENAI_SUFFIX = "/chat/completions";
 const ANTHROPIC_SUFFIX = "/messages";
 const ANTHROPIC_VERSION = "2023-06-01";
 
-const isProviderKind = (value: string): value is ProviderKind =>
-  value === "openai" || value === "anthropic" || value === "gemini";
+const parseProviderKind = (value: string): ProviderKind | null =>
+  value === "openai" || value === "anthropic" || value === "gemini" ? value : null;
 
 const defaultUrlForKind = (kind: ProviderKind): string => {
   if (kind === "anthropic") {
@@ -37,11 +37,19 @@ const defaultUrlForKind = (kind: ProviderKind): string => {
   return OPENAI_DEFAULT_URL;
 };
 
-const assertHttpsUrl = (raw: string): Effect.Effect<void, ReviewConfigError> =>
-  parseHttpsUrl(raw, "review base URL").pipe(
+const assertHttpsUrl = (raw: string): Effect.Effect<void, ReviewConfigError> => {
+  if (raw.includes("?") || raw.includes("#")) {
+    return Effect.fail(
+      new ReviewConfigError({
+        details: "review base URL must not include query parameters or fragments",
+      }),
+    );
+  }
+  return parsePublicHttpsUrl(raw, "review base URL").pipe(
     Effect.asVoid,
     Effect.mapError((details) => new ReviewConfigError({ details })),
   );
+};
 
 /** Resolve the provider kind and https base URL. The API key is not read here. */
 export const resolveEndpoint = (
@@ -50,8 +58,8 @@ export const resolveEndpoint = (
 ): Effect.Effect<LlmEndpoint, ReviewConfigError> =>
   Effect.gen(function* () {
     const kindText = kindRaw.trim();
-    const kind = kindText.length === 0 ? "openai" : kindText;
-    if (!isProviderKind(kind)) {
+    const kind = parseProviderKind(kindText.length === 0 ? "openai" : kindText);
+    if (kind === null) {
       return yield* Effect.fail(
         new ReviewConfigError({
           details: "IRONCAGE_REVIEW_PROVIDER must be openai, anthropic, or gemini",

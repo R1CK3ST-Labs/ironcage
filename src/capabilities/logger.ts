@@ -1,4 +1,5 @@
 import { Context, Effect, Layer } from "effect";
+import { freezeServiceTag } from "../shared/type-guards.js";
 
 /**
  * Host logging capability.
@@ -17,6 +18,7 @@ export interface LoggerService {
 export class Logger extends Context.Service<Logger, LoggerService>()(
   "ironcage/Logger",
 ) {}
+freezeServiceTag(Logger);
 
 type ConsoleLevel = "log" | "info" | "warn" | "error";
 
@@ -44,9 +46,14 @@ const write =
       emit(level, label, message);
     });
 
-export const LoggerLive = Layer.succeed(Logger, {
-  log: write("log", "[IRONCAGE:LOG]"),
-  info: write("info", "[IRONCAGE:INFO]"),
-  warn: write("warn", "[IRONCAGE:WARN]"),
-  error: write("error", "[IRONCAGE:ERROR]"),
-});
+export const LoggerLive = Object.freeze(
+  Layer.succeed(
+    Logger,
+    Object.freeze({
+      log: write("log", "[IRONCAGE:LOG]"),
+      info: write("info", "[IRONCAGE:INFO]"),
+      warn: write("warn", "[IRONCAGE:WARN]"),
+      error: write("error", "[IRONCAGE:ERROR]"),
+    }),
+  ),
+);

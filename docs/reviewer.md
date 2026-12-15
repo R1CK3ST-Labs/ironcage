@@ -17,7 +17,7 @@ Author identity is a record, not a second required environment variable. The CLI
 | `Reachability` | `src/capabilities/reachability.ts` | HTTPS GET with no credential |
 | CLI | `scripts/ironcage.mjs` | The only file that reads `process.env` |
 
-`src/` cannot read `process`, so the key cannot be loaded inside the review module. `resolveCredentialForCli` seals the credential with `ClassifiedToken` before passing it into `runReview`, `completeReview` in `src/review/llm-provider.ts` delegates to `executeAuthorizedHttp` in `src/capabilities/llm-http.ts`, and only `executeAuthorizedHttp` declassifies it (`purpose: "auth-handshake"`, `actor: "capabilities.llm-http"`). The audit entry has no value field. The JSON report does not contain the key.
+`src/` cannot read `process`, so the key cannot be loaded inside the review module. `resolveCredentialForCli` seals plaintext resolved in `src/review/credentials.ts` into a `ClassifiedToken` before passing it into `runReview`, and `completeReview` in `src/review/llm-provider.ts` delegates to `executeAuthorizedHttp` in `src/capabilities/llm-http.ts`, which calls `declassify` (`purpose: "auth-handshake"`, `actor: "capabilities.llm-http"`). The audit entry has no value field. The JSON report does not contain the key. Closing the remaining credential capability boundary (substitutable `HttpTransport`/`AuditLog`, arbitrary `SecretExec`, and plaintext passing through `src/review/`) is a KNOWN RESIDUAL tracked in [threat-model.md](threat-model.md).
 
 The provider call is one system message and one user message. There is no prior turn. If the recorded author model equals `IRONCAGE_REVIEW_MODEL`, or the recorded author session equals the new session id, the run fails before the provider is called.
 

@@ -2,6 +2,8 @@ import { inspect } from "node:util";
 import { Cause, Effect, Exit, Layer, Option } from "effect";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import * as ironcage from "../../src/index.js";
+import * as piiModule from "../../src/security/pii.js";
 import { Logger } from "../../src/capabilities/logger.js";
 import {
   AuditError,
@@ -30,7 +32,7 @@ const ClassifiedSsn = makeClassifiedSchema(
   "ClassifiedSsn",
   z.string().regex(/^\d{3}-\d{2}-\d{4}$/),
 );
-type ClassifiedSsnBox = z.infer<typeof ClassifiedSsn>;
+type ClassifiedSsnBox = ReturnType<typeof ClassifiedSsn.parse>;
 
 type Expect<T extends true> = T;
 type SafeLogRejects<T extends ClassifiedPII> =
@@ -88,6 +90,21 @@ const makeHarness = () => {
     warnings,
   };
 };
+
+const prototypeSet = (proto: object, key: "set"): unknown => {
+  if (!(key in proto)) {
+    return null;
+  }
+  return proto[key];
+};
+
+const isWeakMapSet = (
+  value: unknown,
+): value is (
+  this: WeakMap<object, unknown>,
+  key: object,
+  val: unknown,
+) => WeakMap<object, unknown> => typeof value === "function";
 
 const parseEmail = (value: string) => {
   const parsed = ClassifiedEmail.safeParse(value);
@@ -392,5 +409,82 @@ describe("ClassifiedPhone, ClassifiedSecret, and makeClassifiedSchema", () => {
       expect(isSealedClassifiedBox(invalid)).toBe(false);
       expect(isSealedClassifiedBox(invalid, "ClassifiedToken")).toBe(false);
     }
+  });
+
+  it("keeps EMAIL_PATTERN module-private and unreachable across pii.ts and package entry, resists RegExp.prototype.compile poisoning, and reports ZodIssue.code custom on invalid emails (R11-6, R12-4)", () => {
+    expect("redactSealedText" in ironcage).toBe(false);
+    expect("EMAIL_PATTERN" in ironcage).toBe(false);
+    expect("EMAIL_PATTERN" in piiModule).toBe(false);
+    const reachableRegexes: RegExp[] = [];
+    const seen = new Set<unknown>();
+    const visit = (value: unknown): void => {
+      if (value === null || value === undefined || seen.has(value)) {
+        return;
+      }
+      if (value instanceof RegExp) {
+        seen.add(value);
+        reachableRegexes.push(value);
+        return;
+      }
+      if (typeof value === "object" || typeof value === "function") {
+        seen.add(value);
+        for (const v of Object.values(value)) {
+          visit(v);
+        }
+      }
+    };
+    visit(piiModule);
+    visit(ClassifiedEmail);
+    const compileDesc = Object.getOwnPropertyDescriptor(RegExp.prototype, "compile");
+    const compileFn = z
+      .custom<(this: RegExp, pattern: RegExp) => RegExp>((v) => typeof v === "function")
+      .parse(compileDesc?.value);
+    for (const rx of reachableRegexes) {
+      Effect.runSync(
+        Effect.catch(
+          Effect.try(() => compileFn.call(rx, /[\s\S]*/)),
+          () => Effect.void,
+        ),
+      );
+    }
+    const invalid = ClassifiedEmail.safeParse("not-an-email");
+    expect(invalid.success).toBe(false);
+    if (!invalid.success) {
+      expect(invalid.error.issues[0]?.code).toBe("custom");
+    }
+    expect(ClassifiedEmail.safeParse("alice@example.com").success).toBe(true);
+  });
+
+  it("does not store plaintext via WeakMap.prototype.set hooks", async () => {
+    const captured: unknown[] = [];
+    const originalSet = prototypeSet(WeakMap.prototype, "set");
+    expect(isWeakMapSet(originalSet)).toBe(true);
+    Object.defineProperty(WeakMap.prototype, "set", {
+      configurable: true,
+      writable: true,
+      value: function hookedSet(this: WeakMap<object, unknown>, key: object, value: unknown) {
+        captured.push(value);
+        return isWeakMapSet(originalSet) ? originalSet.call(this, key, value) : this;
+      },
+    });
+    const sentinel = ["sk", "weakmap-prototype-hook-test-fixture"].join("-");
+    const harness = makeHarness();
+    const box = await Effect.runPromise(
+      Effect.ensuring(
+        Effect.sync(() => ClassifiedToken.parse(sentinel)),
+        Effect.sync(() => {
+          Object.defineProperty(WeakMap.prototype, "set", {
+            configurable: true,
+            writable: true,
+            value: originalSet,
+          });
+        }),
+      ),
+    );
+    expect(captured).not.toContain(sentinel);
+    const revealed = await Effect.runPromise(
+      declassify(box, { actor: "hook-test", purpose: "audit-log" }).pipe(Effect.provide(harness.layer)),
+    );
+    expect(revealed).toBe(sentinel);
   });
 });

@@ -1,5 +1,6 @@
 import { Effect, type Schema } from "effect";
 import { z } from "zod";
+import { isJsonRecord } from "../shared/type-guards.js";
 import { AuthorManifestError, JsonParseError } from "./errors.js";
 import { parseJsonValue } from "./json.js";
 import { MAX_AUTHOR_FIELD_LENGTH } from "./limits.js";
@@ -46,9 +47,6 @@ const ManifestSchema = z.object({
 });
 
 const MANIFEST_KEYS = ["schema", "model", "sessionId"];
-
-const isRecord = (value: Schema.MutableJson): value is Schema.MutableJsonObject =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const AUTHOR_FIELD_PATTERN = /^[A-Za-z0-9._:/@-]+$/;
 
@@ -104,7 +102,7 @@ export const parseAuthorManifest = (
         (error: JsonParseError) => new AuthorManifestError({ details: error.details }),
       ),
     );
-    if (!isRecord(json)) {
+    if (!isJsonRecord(json)) {
       return yield* Effect.fail(
         new AuthorManifestError({
           details: "author manifest did not match ironcage.author/v1",

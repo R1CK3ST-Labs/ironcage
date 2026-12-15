@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { Context, Data, Effect, Layer } from "effect";
+import { freezeErrorClass, freezeServiceTag } from "../shared/type-guards.js";
 
 export const DEFAULT_MAX_SECRET_BYTES = 4_096;
 
@@ -22,6 +23,9 @@ export const SECRET_KILL_GRACE_MS = 200;
 export class SecretExecError extends Data.TaggedError("SecretExecError")<{
   readonly code: "spawn-failed" | "timeout" | "too-large";
 }> {}
+freezeErrorClass(SecretExecError);
+
+export type SecretExecEnvProfile = "default" | "credential-helper";
 
 export interface SecretExecRequest {
   readonly command: string;
@@ -29,6 +33,7 @@ export interface SecretExecRequest {
   readonly stdin: string;
   readonly timeoutMs: number;
   readonly maxBytes?: number;
+  readonly envProfile?: SecretExecEnvProfile;
 }
 
 export interface SecretExecResult {
@@ -45,6 +50,7 @@ export interface SecretExecService {
 export class SecretExec extends Context.Service<SecretExec, SecretExecService>()(
   "ironcage/SecretExec",
 ) {}
+freezeServiceTag(SecretExec);
 
 const bytesOf = (chunk: Buffer | string): Buffer =>
   typeof chunk === "string" ? Buffer.from(chunk) : chunk;
@@ -93,12 +99,104 @@ export interface SecretProcessHandles {
   readonly onClose: (listener: (code: number | null) => void) => void;
 }
 
-const startLiveProcess = (request: SecretExecRequest): SecretProcessHandles => {
-  const child = spawn(request.command, request.args, {
+const defineOwn = (target: object, key: string, value: string): void => {
+  Object.defineProperty(target, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+};
+
+const makeNullProtoStringRecord = (): Record<string, string> => {
+  const record: Record<string, string> = {};
+  Object.setPrototypeOf(record, null);
+  return record;
+};
+
+const makeAllowLookup = (keys: readonly string[]): Readonly<Record<string, true>> => {
+  const table: Record<string, true> = {};
+  Object.setPrototypeOf(table, null);
+  for (const key of keys) {
+    Object.defineProperty(table, key, {
+      value: true,
+      writable: false,
+      enumerable: true,
+      configurable: false,
+    });
+  }
+  return Object.freeze(table);
+};
+
+const ALLOWED_CHILD_ENV_TABLE = makeAllowLookup([
+  "path",
+  "home",
+  "user",
+  "logname",
+  "lang",
+  "lc_all",
+  "lc_ctype",
+  "tmpdir",
+  "tmp",
+  "temp",
+  "systemroot",
+  "systemdrive",
+  "windir",
+  "userprofile",
+  "appdata",
+  "localappdata",
+  "pathext",
+  "comspec",
+  "dbus_session_bus_address",
+  "xdg_runtime_dir",
+  "__cf_user_text_encoding",
+  "securitysessionid",
+]);
+
+const HELPER_EXTRA_ENV_TABLE = makeAllowLookup([
+  "ssh_auth_sock",
+  "gnupghome",
+  "gpg_agent_info",
+  "password_store_dir",
+  "xdg_config_home",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+]);
+
+export interface SecretSpawnOptions {
+  readonly shell: false;
+  readonly windowsHide: true;
+  readonly stdio: ["pipe", "pipe", "pipe"];
+  readonly env: Record<string, string>;
+  readonly cwd?: string;
+  readonly argv0?: string;
+}
+
+export const createSecretSpawnOptions = (
+  request: SecretExecRequest,
+  env?: Readonly<Record<string, string | undefined>>,
+): SecretSpawnOptions => {
+  const stdioPipes: ["pipe", "pipe", "pipe"] = ["pipe", "pipe", "pipe"];
+  const spawnOptions: SecretSpawnOptions = {
     shell: false,
     windowsHide: true,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+    stdio: stdioPipes,
+    env: childEnvironment(
+      env ?? makeNullProtoStringRecord(),
+      request.envProfile ?? "default",
+    ),
+  };
+  Object.setPrototypeOf(spawnOptions, null);
+  return spawnOptions;
+};
+
+const startLiveProcess = (
+  request: SecretExecRequest,
+  env?: Readonly<Record<string, string | undefined>>,
+): SecretProcessHandles => {
+  const spawnOptions = createSecretSpawnOptions(request, env);
+  const child = spawn(request.command, request.args, spawnOptions);
   return {
     kill: (signal) => child.kill(signal),
     stdin: {
@@ -146,7 +244,7 @@ const captureSecretProcess = (
     let exited = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let killTimer: ReturnType<typeof setTimeout> | null = null;
-    const chunks: Buffer[] = [];
+    let chunks: Buffer[] = [];
     let size = 0;
     const clear = (): void => {
       if (timer !== null) {
@@ -182,7 +280,7 @@ const captureSecretProcess = (
       }
       settled = true;
       clear();
-      chunks.length = 0;
+      chunks = [];
       reject(error);
     };
     const succeed = (value: SecretExecResult): void => {
@@ -204,7 +302,7 @@ const captureSecretProcess = (
       const bytes = bytesOf(chunk);
       size += bytes.byteLength;
       if (size > maxBytes) {
-        chunks.length = 0;
+        chunks = [];
         stopChild();
         fail(new SecretExecError({ code: "too-large" }));
         return;
@@ -218,7 +316,7 @@ const captureSecretProcess = (
       exited = true;
       clearKillTimer();
       if (code !== 0) {
-        chunks.length = 0;
+        chunks = [];
         succeed({ exitCode: code ?? 1, stdout: "" });
         return;
       }
@@ -268,10 +366,32 @@ const runCaptured = (
   });
 };
 
+export const childEnvironment = (
+  hostEnv: Readonly<Record<string, string | undefined>>,
+  profile: SecretExecEnvProfile = "default",
+): Record<string, string> => {
+  const allowHelperExtras = profile === "credential-helper";
+  const out = makeNullProtoStringRecord();
+  for (const [key, value] of Object.entries(hostEnv)) {
+    if (!Object.hasOwn(hostEnv, key) || typeof value !== "string") {
+      continue;
+    }
+    const lower = key.toLowerCase();
+    if (
+      Object.hasOwn(ALLOWED_CHILD_ENV_TABLE, lower) ||
+      (allowHelperExtras && Object.hasOwn(HELPER_EXTRA_ENV_TABLE, lower))
+    ) {
+      defineOwn(out, key, value);
+    }
+  }
+  return out;
+};
+
 export const executeSecretCommand = (
   request: SecretExecRequest,
+  env?: Readonly<Record<string, string | undefined>>,
 ): Effect.Effect<SecretExecResult, SecretExecError> =>
-  runCaptured(request, () => startLiveProcess(request));
+  runCaptured(request, () => startLiveProcess(request, env));
 
 /** Capture loop for a process the caller already started. */
 export const runSecretProcess = (
@@ -280,6 +400,31 @@ export const runSecretProcess = (
 ): Effect.Effect<SecretExecResult, SecretExecError> =>
   runCaptured(request, () => child);
 
-export const SecretExecLive = Layer.succeed(SecretExec, {
-  run: (request) => executeSecretCommand(request),
-});
+export const makeSecretExecLive = (
+  hostEnv: Readonly<Record<string, string | undefined>>,
+  configuredHelperPath?: string,
+): Layer.Layer<SecretExec> => {
+  const defaultEnv = childEnvironment(hostEnv, "default");
+  const helperEnv = childEnvironment(hostEnv, "credential-helper");
+  const allowedHelper =
+    typeof configuredHelperPath === "string" && configuredHelperPath.length > 0
+      ? configuredHelperPath
+      : null;
+  return Object.freeze(
+    Layer.succeed(
+      SecretExec,
+      Object.freeze({
+        run: (request: SecretExecRequest) => {
+          const useHelperEnv =
+            allowedHelper !== null &&
+            request.envProfile === "credential-helper" &&
+            request.command === allowedHelper;
+          return executeSecretCommand(
+            useHelperEnv ? request : { ...request, envProfile: "default" },
+            useHelperEnv ? helperEnv : defaultEnv,
+          );
+        },
+      }),
+    ),
+  );
+};

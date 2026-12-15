@@ -12,6 +12,10 @@ jobs:
   verify:
     name: lint, typecheck, test, fence lock
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [22.15.0, 22, 24]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -19,7 +23,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: ${{ matrix.node-version }}
           cache: npm
 
       - name: Install dependencies
@@ -79,3 +83,119 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check semgrep==1.182.1
           semgrep scan --config p/typescript --error --metrics=off --disable-version-check
+
+  effect-newest-in-range:
+    name: effect newest in-range
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Resolve and install newest in-range effect
+        run: |
+          node --input-type=module <<'EOF'
+          import { execFileSync, spawnSync } from "node:child_process";
+          import { readFileSync } from "node:fs";
+          import { isSupportedEffectVersion } from "./scripts/harden-intrinsics.mjs";
+
+          const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+          const range = pkg.peerDependencies?.effect;
+          if (typeof range !== "string" || range.trim().length === 0) {
+            console.error("Missing package.json peerDependencies.effect");
+            process.exit(1);
+          }
+
+          let raw;
+          try {
+            raw = execFileSync("npm", ["view", "effect", "versions", "--json"], {
+              encoding: "utf8",
+              stdio: ["ignore", "pipe", "inherit"],
+            });
+          } catch (error) {
+            console.error(`Failed to query npm registry for effect versions: ${String(error)}`);
+            process.exit(1);
+          }
+
+          if (raw.trim().length === 0) {
+            console.error("npm view effect versions --json returned empty output");
+            process.exit(1);
+          }
+
+          const parsed = JSON.parse(raw);
+          const versions = Array.isArray(parsed)
+            ? parsed
+            : typeof parsed === "string"
+              ? [parsed]
+              : [];
+          const stableRe = /^\d+\.\d+\.\d+$/;
+          const matching = versions
+            .filter(
+              (v) =>
+                typeof v === "string" &&
+                stableRe.test(v) &&
+                isSupportedEffectVersion(v, range),
+            )
+            .sort((a, b) => {
+              const pa = a.split(".").map(Number);
+              const pb = b.split(".").map(Number);
+              return pa[0] - pb[0] || pa[1] - pb[1] || pa[2] - pb[2];
+            });
+
+          if (matching.length === 0) {
+            console.error(
+              `No stable effect version matches peerDependencies.effect (${range})`,
+            );
+            process.exit(1);
+          }
+
+          const resolved = matching[matching.length - 1];
+          console.log(`Resolved newest in-range effect: ${resolved}`);
+
+          execFileSync(
+            "npm",
+            ["install", "--no-save", `effect@${resolved}`],
+            { stdio: "inherit" },
+          );
+          const ls = spawnSync("npm", ["ls", "effect"], { stdio: "inherit" });
+          if (ls.error) {
+            throw ls.error;
+          }
+
+          const installed = JSON.parse(
+            readFileSync("node_modules/effect/package.json", "utf8"),
+          ).version;
+          if (installed !== resolved) {
+            console.error(
+              `Expected installed effect ${resolved}, found ${installed}`,
+            );
+            process.exit(1);
+          }
+          EOF
+
+      - name: Build
+        run: npm run build
+
+      - name: CLI smoke
+        run: |
+          node scripts/ironcage.mjs --help
+          for var in $(compgen -e IRONCAGE_ || true); do
+            unset "$var"
+          done
+          status=0
+          node scripts/ironcage.mjs doctor || status=$?
+          if [ "$status" -ne 2 ]; then
+            echo "Expected 'ironcage doctor' without key to exit 2, got ${status}" >&2
+            exit 1
+          fi
+
+      - name: Test
+        run: npm test

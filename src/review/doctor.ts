@@ -23,6 +23,8 @@ export interface DoctorInput {
   readonly endpoint: LlmEndpoint;
   readonly offline: boolean;
   readonly author: AuthorRecord;
+  readonly systemRoot?: string | undefined;
+  readonly windir?: string | undefined;
 }
 
 export interface DoctorKeyReport {
@@ -91,6 +93,8 @@ export const runDoctor = (
       helperPath: input.helperPath,
       envSecret: input.envSecret,
       endpoint: input.endpoint,
+      systemRoot: input.systemRoot,
+      windir: input.windir,
     });
     const host = yield* endpointHost(input.endpoint.url);
     let provider: DoctorProviderReport;

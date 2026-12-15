@@ -248,6 +248,32 @@ describe("endpoint configuration", () => {
       expect(rendered.includes(sampleCredential)).toBe(false);
     }
   });
+
+  it("rejects loopback, private, metadata hosts, and query or fragment parameters", async () => {
+    for (const ssrfUrl of [
+      "https://127.0.0.1/v1",
+      "https://169.254.169.254/v1",
+      "https://metadata.google.internal/v1",
+      "https://[::1]/v1",
+      "https://localhost/v1",
+    ]) {
+      const exit = await Effect.runPromiseExit(resolveEndpoint("openai", ssrfUrl));
+      expect(Exit.isFailure(exit)).toBe(true);
+    }
+
+    for (const badParamUrl of [
+      "https://api.example.com/v1?x=1",
+      "https://api.example.com/v1#frag",
+    ]) {
+      const exit = await Effect.runPromiseExit(resolveEndpoint("openai", badParamUrl));
+      expect(Exit.isFailure(exit)).toBe(true);
+      if (Exit.isFailure(exit)) {
+        expect(renderFailure(exit.cause)).toContain(
+          "review base URL must not include query parameters or fragments",
+        );
+      }
+    }
+  });
 });
 
 describe("gemini provider", () => {

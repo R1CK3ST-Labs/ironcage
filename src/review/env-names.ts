@@ -36,3 +36,9 @@ export const DECISION_CREDENTIAL_ENV = "IRONCAGE_DECISION_API_KEY";
 
 /** Optional HTTPS base URL override for Gemini Decision 1 (default: Google AI Studio v1beta). */
 export const DECISION_BASE_URL_ENV = "IRONCAGE_DECISION_BASE_URL";
+
+/** Windows system directory root validated alongside `windir` for PowerShell keychain reads. */
+export const SYSTEM_ROOT_ENV = "SystemRoot";
+
+/** Secondary Windows directory environment variable that must agree with `SystemRoot`. */
+export const WINDIR_ENV = "windir";

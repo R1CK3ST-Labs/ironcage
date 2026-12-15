@@ -35,21 +35,51 @@ export const MAX_DECISION_BODY_BYTES = 12_000_000;
 export const DECISION_TIMEOUT_MS = 30_000;
 export const MAX_DECISION_RESPONSE_BYTES = 2_000_000;
 
-const VALIDATED_REQUEST_BRAND: unique symbol = Symbol("ironcage.ValidatedDecisionRequest");
-
-export interface ValidatedDecisionRequest {
-  readonly [VALIDATED_REQUEST_BRAND]: true;
+class SealedValidatedDecisionRequest {
+  readonly #validatedBrand = true;
   readonly model: string;
-  readonly input: DecisionInput;
+  readonly #input: DecisionInput;
   readonly questions: Readonly<Record<string, DecisionQuestion>>;
+
+  constructor(
+    model: string,
+    input: DecisionInput,
+    questions: Readonly<Record<string, DecisionQuestion>>,
+  ) {
+    this.model = model;
+    this.#input = input;
+    this.questions = questions;
+    Object.freeze(this);
+  }
+
+  get input(): DecisionInput {
+    return this.#input;
+  }
+
+  toWirePayload(): {
+    readonly model: string;
+    readonly input: DecisionInput;
+    readonly questions: Readonly<Record<string, DecisionQuestion>>;
+  } {
+    return {
+      model: this.model,
+      input: this.#input,
+      questions: this.questions,
+    };
+  }
+
+  static hasBrand(candidate: object): boolean {
+    return #validatedBrand in candidate;
+  }
 }
+
+export type ValidatedDecisionRequest = SealedValidatedDecisionRequest;
 
 const QUESTION_KEY_PATTERN = /^[A-Za-z0-9_.:-]+$/;
 const MODEL_PATTERN = /^[A-Za-z0-9._-]+$/;
 const SUBTYPE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}$/;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
-const MEDIA_KINDS: ReadonlySet<string> = new Set(["image", "audio", "video", "document"]);
-const validatedRequests = new WeakSet<ValidatedDecisionRequest>();
+const validatedRequests = new WeakMap<object, ValidatedDecisionRequest>();
 
 const hasValidMediaMime = (kind: DecisionMediaKind, mime: string): boolean => {
   if (kind === "document") {
@@ -63,7 +93,7 @@ const hasValidMediaMime = (kind: DecisionMediaKind, mime: string): boolean => {
 };
 
 const validateInputPart = (
-  part: DecisionInputPart,
+  part: unknown,
 ): Effect.Effect<
   { readonly part: DecisionInputPart; readonly chars: number; readonly mediaBytes: number },
   DecisionConfigError
@@ -73,8 +103,9 @@ const validateInputPart = (
       new DecisionConfigError({ details: "decision input part must be a plain data object" }),
     );
   }
-  if (part.type === "text") {
-    const text = part.text;
+  const kind = "type" in part ? part.type : undefined;
+  if (kind === "text") {
+    const text = "text" in part ? part.text : undefined;
     if (typeof text !== "string" || text.trim().length === 0) {
       return Effect.fail(
         new DecisionConfigError({ details: "decision text part must not be empty" }),
@@ -86,9 +117,18 @@ const validateInputPart = (
       mediaBytes: 0,
     });
   }
-  const kind = part.type;
-  const mime = part.mime_type;
-  if (!MEDIA_KINDS.has(kind) || typeof mime !== "string" || !hasValidMediaMime(kind, mime)) {
+  if (
+    kind !== "image" &&
+    kind !== "audio" &&
+    kind !== "video" &&
+    kind !== "document"
+  ) {
+    return Effect.fail(
+      new DecisionConfigError({ details: "decision media mime_type is not supported" }),
+    );
+  }
+  const mime = "mime_type" in part ? part.mime_type : undefined;
+  if (typeof mime !== "string" || !hasValidMediaMime(kind, mime)) {
     return Effect.fail(
       new DecisionConfigError({ details: "decision media mime_type is not supported" }),
     );
@@ -141,30 +181,30 @@ const validateInputPart = (
 };
 
 const validateInput = (
-  input: DecisionInput,
+  raw: unknown,
 ): Effect.Effect<DecisionInput, DecisionConfigError> =>
   Effect.gen(function* () {
-    if (typeof input === "string") {
-      if (input.trim().length === 0) {
+    if (typeof raw === "string") {
+      if (raw.trim().length === 0) {
         return yield* Effect.fail(
           new DecisionConfigError({ details: "decision input must not be empty" }),
         );
       }
-      if (input.length > MAX_DECISION_INPUT_CHARS) {
+      if (raw.length > MAX_DECISION_INPUT_CHARS) {
         return yield* Effect.fail(
           new DecisionConfigError({
             details: `decision input exceeds ${String(MAX_DECISION_INPUT_CHARS)} characters`,
           }),
         );
       }
-      return input;
+      return raw;
     }
-    if (!isPlainArray(input) || hasUnsafeDescriptors(input)) {
+    if (!isPlainArray(raw) || hasUnsafeDescriptors(raw)) {
       return yield* Effect.fail(
         new DecisionConfigError({ details: "decision input must be a string or plain array" }),
       );
     }
-    if (input.length === 0 || input.length > MAX_DECISION_INPUT_PARTS) {
+    if (raw.length === 0 || raw.length > MAX_DECISION_INPUT_PARTS) {
       return yield* Effect.fail(
         new DecisionConfigError({
           details: `decision input parts must include 1 to ${String(MAX_DECISION_INPUT_PARTS)} items`,
@@ -174,8 +214,8 @@ const validateInput = (
     let totalChars = 0;
     let totalMediaBytes = 0;
     const clonedParts: DecisionInputPart[] = [];
-    for (let i = 0; i < input.length; i += 1) {
-      const part = input[i];
+    for (let i = 0; i < raw.length; i += 1) {
+      const part: unknown = raw.at(i);
       if (part === undefined) {
         return yield* Effect.fail(
           new DecisionConfigError({ details: "decision input parts must not contain holes" }),
@@ -220,7 +260,7 @@ const cloneChoiceCriteria = (
       }),
     );
   }
-  const cloned: Record<string, string> = {};
+  const cloned = new Map<string, string>();
   for (const [label, description] of entries) {
     if (
       isForbiddenObjectKey(label) ||
@@ -236,9 +276,9 @@ const cloneChoiceCriteria = (
         }),
       );
     }
-    cloned[label] = description;
+    cloned.set(label, description);
   }
-  return Effect.succeed(Object.freeze(cloned));
+  return Effect.succeed(Object.freeze(Object.fromEntries(cloned)));
 };
 
 const cloneScoreCriteria = (
@@ -258,8 +298,7 @@ const cloneScoreCriteria = (
     );
   }
   const cloned: string[] = [];
-  for (let i = 0; i < criteria.length; i += 1) {
-    const level = criteria[i];
+  for (const level of criteria) {
     if (
       typeof level !== "string" ||
       level.trim().length === 0 ||
@@ -352,7 +391,8 @@ export const validateDecisionRequest = (
         new DecisionConfigError({ details: "decision model identifier is invalid" }),
       );
     }
-    const normalizedInput = yield* validateInput(request.input);
+    const rawInput: unknown = new Map<string, unknown>(Object.entries(request)).get("input");
+    const normalizedInput = yield* validateInput(rawInput);
     const entries = Object.entries(rawQuestions);
     if (entries.length === 0 || entries.length > MAX_DECISION_QUESTIONS) {
       return yield* Effect.fail(
@@ -361,32 +401,28 @@ export const validateDecisionRequest = (
         }),
       );
     }
-    const clonedQuestions: Record<string, DecisionQuestion> = {};
+    const clonedQuestions = new Map<string, DecisionQuestion>();
     for (const [key, question] of entries) {
-      clonedQuestions[key] = yield* cloneValidatedQuestion(key, question);
+      clonedQuestions.set(key, yield* cloneValidatedQuestion(key, question));
     }
-    const validated: ValidatedDecisionRequest = Object.freeze<ValidatedDecisionRequest>({
-      [VALIDATED_REQUEST_BRAND]: true,
+    const validated: ValidatedDecisionRequest = new SealedValidatedDecisionRequest(
       model,
-      input: normalizedInput,
-      questions: Object.freeze(clonedQuestions),
-    });
-    validatedRequests.add(validated);
+      normalizedInput,
+      Object.freeze(Object.fromEntries(clonedQuestions)),
+    );
+    validatedRequests.set(validated, validated);
     return validated;
   });
 
-/** Verify WeakSet provenance or re-validate an unverified request object. */
+/** Verify WeakMap provenance or re-validate an unverified request object. */
 export const ensureValidatedDecisionRequest = (
   request: DecisionRequest | ValidatedDecisionRequest,
 ): Effect.Effect<ValidatedDecisionRequest, DecisionConfigError> => {
-  const candidate: unknown = request;
-  if (
-    typeof candidate === "object" &&
-    candidate !== null &&
-    VALIDATED_REQUEST_BRAND in request &&
-    validatedRequests.has(request)
-  ) {
-    return Effect.succeed(request);
+  if (SealedValidatedDecisionRequest.hasBrand(request)) {
+    const existing = validatedRequests.get(request);
+    if (existing !== undefined) {
+      return Effect.succeed(existing);
+    }
   }
   return validateDecisionRequest(request);
 };

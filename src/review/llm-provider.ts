@@ -64,9 +64,10 @@ export const makeReviewLayer = (
     Layer.succeed(AuditLog, audit),
     ClockLive,
   );
-  const service: ReviewProviderService = {
+  const service: ReviewProviderService = Object.freeze({
     id: endpoint.kind,
-    complete: (prompt, apiKey) => completeReview(endpoint, prompt, apiKey).pipe(Effect.provide(deps)),
-  };
-  return Layer.succeed(ReviewProvider, service);
+    complete: (prompt: ReviewPrompt, apiKey: ClassifiedToken) =>
+      completeReview(endpoint, prompt, apiKey).pipe(Effect.provide(deps)),
+  });
+  return Object.freeze(Layer.succeed(ReviewProvider, service));
 };

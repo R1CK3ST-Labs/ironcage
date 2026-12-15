@@ -2,6 +2,7 @@ import { Context, type Effect } from "effect";
 import type { ReviewProviderError } from "./errors.js";
 import type { ReviewPrompt } from "./prompt.js";
 import type { ClassifiedToken } from "../security/pii.js";
+import { freezeServiceTag } from "../shared/type-guards.js";
 
 /**
  * One completion from a provider that is not the authoring session.
@@ -21,3 +22,4 @@ export interface ReviewProviderService {
 export class ReviewProvider extends Context.Service<ReviewProvider, ReviewProviderService>()(
   "ironcage/ReviewProvider",
 ) {}
+freezeServiceTag(ReviewProvider);

@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Quality gate for AI-written TypeScript: a locked AST fence, classified data, and an independent BYOK reviewer.",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.15.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
@@ -13,9 +13,9 @@
     "pretest": "npm run build",
     "test": "vitest run",
     "verify-fence": "node scripts/verify-fence.mjs",
-    "review": "npm run build && node scripts/ironcage.mjs review",
-    "gate": "npm run build && node scripts/ironcage.mjs gate",
-    "doctor": "npm run build && node scripts/ironcage.mjs doctor",
+    "review": "npm run build && node --disallow-code-generation-from-strings scripts/ironcage.mjs review",
+    "gate": "npm run build && node --disallow-code-generation-from-strings scripts/ironcage.mjs gate",
+    "doctor": "npm run build && node --disallow-code-generation-from-strings scripts/ironcage.mjs doctor",
     "prepublishOnly": "npm run build",
     "ci": "npm run lint && npm run check && npm run test && npm run verify-fence"
   },
@@ -44,10 +44,22 @@
   "files": [
     "dist",
     "scripts/ironcage.mjs",
+    "scripts/bootstrap-codegen.mjs",
+    "scripts/bootstrap-harden.mjs",
+    "scripts/harden-intrinsics.mjs",
+    "scripts/harden-intrinsics.d.mts",
+    "scripts/ironcage-cli-main.mjs",
     "scripts/cli-init.mjs",
     "scripts/cli-gate.mjs",
+    "scripts/cli-review.mjs",
+    "scripts/cli-runtime.mjs",
+    "scripts/cli-runtime.d.mts",
+    "scripts/effect-containment.mjs",
+    "scripts/effect-containment.d.mts",
+    "scripts/eslint-worker.mjs",
     "scripts/load-checklist.mjs",
-    "scripts/load-checklist.d.mts",
+    "scripts/fence-constants.mjs",
+    "scripts/fence-constants.d.mts",
     "scripts/fence-policy.mjs",
     "scripts/fence-invariants.mjs",
     "scripts/verify-fence.mjs",
@@ -73,12 +85,15 @@
     "ironcage": "./scripts/ironcage.mjs"
   },
   "dependencies": {
-    "effect": "^4.1.2",
     "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "effect": ">=4.1.4 <4.1.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.6",
+    "effect": "4.1.4",
     "eslint": "^10.14.0",
     "eslint-plugin-ai-guard": "^1.4.3",
     "typescript": "^6.0.3",
@@ -106,6 +121,10 @@
     "./decision": {
       "types": "./dist/decision/index.d.ts",
       "import": "./dist/decision/index.js"
+    },
+    "./harden": {
+      "types": "./scripts/harden-intrinsics.d.mts",
+      "import": "./scripts/harden-intrinsics.mjs"
     }
   },
   "overrides": {

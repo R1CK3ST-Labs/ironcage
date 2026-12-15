@@ -1,4 +1,5 @@
 import type { Layer } from "effect";
+import type { SecretExec } from "../src/capabilities/secret-exec.js";
 import type { DecisionProvider, GateDecision } from "../src/decision/index.js";
 import type { ChecklistFile } from "../src/review/checklist.js";
 import type { SourceMode } from "../src/review/key-sources.js";
@@ -11,6 +12,9 @@ export interface GateCliContext {
   readonly providerEnvSecret: string;
   readonly reviewProvider: string;
   readonly decisionBaseUrl: string;
+  readonly systemRoot?: string | undefined;
+  readonly windir?: string | undefined;
+  readonly secretExecLayer: Layer.Layer<SecretExec>;
   readonly isStdinTty: boolean;
   readonly stdinStream?: AsyncIterable<Uint8Array | string>;
   readonly writeOut: (text: string) => void;

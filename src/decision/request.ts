@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import type { HttpCall } from "../capabilities/llm-http.js";
-import { parseHttpsUrl } from "../shared/validation.js";
+import { parsePublicHttpsUrl } from "../shared/validation.js";
 import { DecisionConfigError } from "./errors.js";
 import {
   ensureValidatedDecisionRequest,
@@ -33,16 +33,16 @@ export const resolveDecisionEndpoint = (
         }),
       );
     }
-    const url = yield* parseHttpsUrl(raw, "decision base URL").pipe(
+    const url = yield* parsePublicHttpsUrl(raw, "decision base URL").pipe(
       Effect.mapError((details) => new DecisionConfigError({ details })),
     );
     const trimmedPath = url.pathname.endsWith("/")
       ? url.pathname.slice(0, -1)
       : url.pathname;
-    url.pathname = trimmedPath.endsWith(DECISIONS_SUFFIX)
+    const finalPath = trimmedPath.endsWith(DECISIONS_SUFFIX)
       ? trimmedPath
       : `${trimmedPath}${DECISIONS_SUFFIX}`;
-    return url.toString();
+    return `${url.origin}${finalPath}`;
   });
 
 /** Internal builder returning the frozen validated snapshot + deferred `HttpCall`. */
@@ -53,11 +53,7 @@ export const prepareValidatedDecisionHttpCall = (
   Effect.gen(function* () {
     const validated = yield* ensureValidatedDecisionRequest(request);
     const url = yield* resolveDecisionEndpoint(endpointUrl);
-    const body = JSON.stringify({
-      model: validated.model,
-      input: validated.input,
-      questions: validated.questions,
-    });
+    const body = JSON.stringify(validated.toWirePayload());
     if (utf8Encoder.encode(body).byteLength > MAX_DECISION_BODY_BYTES) {
       return yield* Effect.fail(
         new DecisionConfigError({

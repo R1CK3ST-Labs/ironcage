@@ -1,24 +1,71 @@
 import { closeSync, openSync, readSync } from "node:fs";
 import { Cause, Effect, Exit, Option } from "effect";
-import { SecretExecLive } from "../dist/capabilities/secret-exec.js";
-import {
-  buildActionGateRequest,
-  buildDiffChecklistRequest,
-  evaluateActionGateResult,
-  evaluateDiffChecklistResult,
-  gateExitCode,
-  makeDecisionLayer,
-  parseGatePolicyFile,
-  resolveDecisionEndpoint,
-  runFailClosedGate,
-  validateDecisionRequest,
-} from "../dist/decision/index.js";
-import { parseChecklist } from "../dist/review/checklist.js";
-import { resolveCredentialForCli } from "../dist/review/credentials.js";
-import { parseDiff } from "../dist/review/diff.js";
-import { renderFailure } from "../dist/review/errors.js";
-import { DECISION_KEYCHAIN_ACCOUNT } from "../dist/review/key-sources.js";
-import { makeMemoryAuditLog } from "../dist/security/audit.js";
+import { isEvalBlockedByBehavior } from "./bootstrap-codegen.mjs";
+import { runContainedPromise, runContainedPromiseExit } from "./cli-runtime.mjs";
+
+if (!isEvalBlockedByBehavior()) {
+  throw new Error("ironcage: CLI module requires --disallow-code-generation-from-strings");
+}
+
+let cachedGateDepsPromise = null;
+
+const loadGateDeps = () => {
+  if (!isEvalBlockedByBehavior()) {
+    throw new Error("ironcage: CLI module requires --disallow-code-generation-from-strings");
+  }
+  if (cachedGateDepsPromise === null) {
+    cachedGateDepsPromise = Promise.all([
+      import("../dist/decision/index.js"),
+      import("../dist/review/checklist.js"),
+      import("../dist/review/credentials.js"),
+      import("../dist/review/diff.js"),
+      import("../dist/review/errors.js"),
+      import("../dist/review/key-sources.js"),
+      import("../dist/security/audit.js"),
+    ]).then(
+      ([
+        {
+          buildActionGateRequest,
+          buildDiffChecklistRequest,
+          evaluateActionGateResult,
+          evaluateDiffChecklistResult,
+          gateExitCode,
+          makeDecisionLayer,
+          parseGatePolicyFile,
+          resolveDecisionEndpoint,
+          runFailClosedGate,
+          STEALTH_UNICODE_QUESTION_ID,
+          validateDecisionRequest,
+        },
+        { parseChecklist },
+        { resolveCredentialForCli },
+        { parseDiff },
+        { renderFailure },
+        { DECISION_KEYCHAIN_ACCOUNT },
+        { makeMemoryAuditLog },
+      ]) => ({
+        buildActionGateRequest,
+        buildDiffChecklistRequest,
+        evaluateActionGateResult,
+        evaluateDiffChecklistResult,
+        gateExitCode,
+        makeDecisionLayer,
+        parseGatePolicyFile,
+        resolveDecisionEndpoint,
+        runFailClosedGate,
+        STEALTH_UNICODE_QUESTION_ID,
+        validateDecisionRequest,
+        parseChecklist,
+        resolveCredentialForCli,
+        parseDiff,
+        renderFailure,
+        DECISION_KEYCHAIN_ACCOUNT,
+        makeMemoryAuditLog,
+      }),
+    );
+  }
+  return cachedGateDepsPromise;
+};
 
 const MAX_POLICY_READ_BYTES = 256_000;
 const MAX_INPUT_READ_BYTES = 2_000_000;
@@ -114,7 +161,7 @@ const readGateInput = async (inputPath, ctx) => {
   return read;
 };
 
-const renderDecisionCause = (cause) => {
+const renderDecisionCause = (cause, renderFailure) => {
   const err = Cause.findErrorOption(cause);
   if (Option.isSome(err) && typeof err.value === "object" && err.value !== null && "details" in err.value) {
     return String(err.value.details);
@@ -130,7 +177,7 @@ const missingCredentialText = (credential) => {
   return lines.join("\n");
 };
 
-const resolveDecisionCredential = async (mode, endpointUrl, ctx) => {
+const resolveDecisionCredential = async (mode, endpointUrl, ctx, deps) => {
   const fallbackEnv =
     ctx.decisionEnvSecret.length > 0
       ? ctx.decisionEnvSecret
@@ -141,18 +188,24 @@ const resolveDecisionCredential = async (mode, endpointUrl, ctx) => {
     ? endpointUrl.slice(0, -"/decisions".length)
     : endpointUrl;
   const endpoint = { kind: "gemini", url: baseEndpointUrl };
-  const exit = await Effect.runPromiseExit(
-    resolveCredentialForCli({
+  const execLayer = ctx.secretExecLayer;
+  if (execLayer === undefined || execLayer === null) {
+    return { ok: false, details: "no SecretExec layer wired in GateCliContext" };
+  }
+  const exit = await runContainedPromiseExit(
+    deps.resolveCredentialForCli({
       mode,
       platform: ctx.platform,
       helperPath: ctx.helperPath,
       envSecret: fallbackEnv,
       endpoint,
-      account: DECISION_KEYCHAIN_ACCOUNT,
-    }).pipe(Effect.provide(SecretExecLive)),
+      account: deps.DECISION_KEYCHAIN_ACCOUNT,
+      systemRoot: ctx.systemRoot,
+      windir: ctx.windir,
+    }).pipe(Effect.provide(execLayer)),
   );
   if (Exit.isFailure(exit)) {
-    return { ok: false, details: renderFailure(exit.cause) };
+    return { ok: false, details: deps.renderFailure(exit.cause) };
   }
   const cred = exit.value;
   if (cred.presence !== "set" || cred.token === null) {
@@ -165,7 +218,7 @@ const resolveDecisionCredential = async (mode, endpointUrl, ctx) => {
 };
 
 const emitAuditEntries = async (audit, redact, writeErr) => {
-  const entries = await Effect.runPromise(audit.read());
+  const entries = await runContainedPromise(audit.read());
   for (const entry of entries) {
     writeErr(
       redact(`audit event=${entry.event} tag=${entry.tag} purpose=${entry.purpose} actor=${entry.actor} at=${entry.at}\n`),
@@ -174,14 +227,15 @@ const emitAuditEntries = async (audit, redact, writeErr) => {
 };
 
 export const runGateCommand = async (parsed, ctx) => {
+  const deps = await loadGateDeps();
   const policyRead = readBoundedFile(parsed.policyPath, MAX_POLICY_READ_BYTES);
   if (!policyRead.ok) {
     ctx.writeErr(`unable to read policy file (${policyRead.code})\n`);
     return 2;
   }
-  const policyExit = await Effect.runPromiseExit(parseGatePolicyFile(policyRead.text));
+  const policyExit = await runContainedPromiseExit(deps.parseGatePolicyFile(policyRead.text));
   if (Exit.isFailure(policyExit)) {
-    ctx.writeErr(`${renderDecisionCause(policyExit.cause)}\n`);
+    ctx.writeErr(`${renderDecisionCause(policyExit.cause, deps.renderFailure)}\n`);
     return 2;
   }
   const inputRead = await readGateInput(parsed.inputPath, ctx);
@@ -189,38 +243,38 @@ export const runGateCommand = async (parsed, ctx) => {
     ctx.writeErr(`${inputRead.details}\n`);
     return 2;
   }
-  const endpointExit = await Effect.runPromiseExit(resolveDecisionEndpoint(ctx.decisionBaseUrl));
+  const endpointExit = await runContainedPromiseExit(deps.resolveDecisionEndpoint(ctx.decisionBaseUrl));
   if (Exit.isFailure(endpointExit)) {
-    ctx.writeErr(`${renderDecisionCause(endpointExit.cause)}\n`);
+    ctx.writeErr(`${renderDecisionCause(endpointExit.cause, deps.renderFailure)}\n`);
     return 2;
   }
-  const loaded = await resolveDecisionCredential(ctx.mode, endpointExit.value, ctx);
+  const loaded = await resolveDecisionCredential(ctx.mode, endpointExit.value, ctx, deps);
   if (!loaded.ok) {
     ctx.writeErr(`${loaded.details}\n`);
     return 2;
   }
-  const reqExit = await Effect.runPromiseExit(
-    buildActionGateRequest(inputRead.text, policyExit.value.checks),
+  const reqExit = await runContainedPromiseExit(
+    deps.buildActionGateRequest(inputRead.text, policyExit.value.checks),
   );
   if (Exit.isFailure(reqExit)) {
-    ctx.writeErr(`${renderDecisionCause(reqExit.cause)}\n`);
+    ctx.writeErr(`${renderDecisionCause(reqExit.cause, deps.renderFailure)}\n`);
     return 2;
   }
   const request =
     policyExit.value.model !== undefined
       ? { ...reqExit.value, model: policyExit.value.model }
       : reqExit.value;
-  const validReqExit = await Effect.runPromiseExit(validateDecisionRequest(request));
+  const validReqExit = await runContainedPromiseExit(deps.validateDecisionRequest(request));
   if (Exit.isFailure(validReqExit)) {
-    ctx.writeErr(`${renderDecisionCause(validReqExit.cause)}\n`);
+    ctx.writeErr(`${renderDecisionCause(validReqExit.cause, deps.renderFailure)}\n`);
     return 2;
   }
-  const audit = makeMemoryAuditLog();
-  const layer = ctx.providerLayer ?? makeDecisionLayer(audit, endpointExit.value);
+  const audit = deps.makeMemoryAuditLog();
+  const layer = ctx.providerLayer ?? deps.makeDecisionLayer(audit, endpointExit.value);
   let summary = null;
-  const decision = await Effect.runPromise(
-    runFailClosedGate(request, loaded.credential.token, (result) => {
-      summary = evaluateActionGateResult(result, policyExit.value);
+  const decision = await runContainedPromise(
+    deps.runFailClosedGate(request, loaded.credential.token, (result) => {
+      summary = deps.evaluateActionGateResult(result, policyExit.value);
       return {
         verdict: summary.verdict,
         reason: summary.reason,
@@ -232,35 +286,38 @@ export const runGateCommand = async (parsed, ctx) => {
   await emitAuditEntries(audit, loaded.credential.redact, ctx.writeErr);
   const payload = summary ?? decision;
   ctx.writeOut(`${loaded.credential.redact(JSON.stringify(payload, null, 2))}\n`);
-  return gateExitCode(decision.verdict);
+  return deps.gateExitCode(decision.verdict);
 };
 
 export const runFastGatePreflight = async (diffText, checklistFiles, sessionId, ctx) => {
-  const endpointExit = await Effect.runPromiseExit(resolveDecisionEndpoint(ctx.decisionBaseUrl));
+  const deps = await loadGateDeps();
+  const endpointExit = await runContainedPromiseExit(deps.resolveDecisionEndpoint(ctx.decisionBaseUrl));
   if (Exit.isFailure(endpointExit)) {
-    return { ok: false, details: renderDecisionCause(endpointExit.cause) };
+    return { ok: false, details: renderDecisionCause(endpointExit.cause, deps.renderFailure) };
   }
-  const loaded = await resolveDecisionCredential(ctx.mode, endpointExit.value, ctx);
+  const loaded = await resolveDecisionCredential(ctx.mode, endpointExit.value, ctx, deps);
   if (!loaded.ok) {
     return { ok: false, details: loaded.details };
   }
-  const parsedChecklist = await Effect.runPromiseExit(parseChecklist(checklistFiles));
+  const parsedChecklist = await runContainedPromiseExit(deps.parseChecklist(checklistFiles));
   if (Exit.isFailure(parsedChecklist)) {
-    return { ok: false, details: renderFailure(parsedChecklist.cause) };
+    return { ok: false, details: deps.renderFailure(parsedChecklist.cause) };
   }
-  const parsedDiff = await Effect.runPromiseExit(parseDiff(diffText));
+  const parsedDiff = await runContainedPromiseExit(deps.parseDiff(diffText));
   if (Exit.isFailure(parsedDiff)) {
-    return { ok: false, details: renderFailure(parsedDiff.cause) };
+    return { ok: false, details: deps.renderFailure(parsedDiff.cause) };
   }
-  const req = buildDiffChecklistRequest(parsedChecklist.value, parsedDiff.value, sessionId);
+  const req = deps.buildDiffChecklistRequest(parsedChecklist.value, parsedDiff.value, sessionId);
   const expectedRuleIds = parsedChecklist.value.rules
     .filter((rule) => rule.enforcement === "reviewer")
     .map((rule) => rule.id);
-  const audit = makeMemoryAuditLog();
-  const layer = ctx.providerLayer ?? makeDecisionLayer(audit, endpointExit.value);
-  const decision = await Effect.runPromise(
-    runFailClosedGate(req, loaded.credential.token, (result) =>
-      evaluateDiffChecklistResult(result, undefined, expectedRuleIds),
+  const audit = deps.makeMemoryAuditLog();
+  const layer = ctx.providerLayer ?? deps.makeDecisionLayer(audit, endpointExit.value);
+  const decision = await runContainedPromise(
+    deps.runFailClosedGate(req, loaded.credential.token, (result) =>
+      deps.evaluateDiffChecklistResult(result, undefined, expectedRuleIds, {
+        requireStealthUnicode: Object.hasOwn(req.questions, deps.STEALTH_UNICODE_QUESTION_ID),
+      }),
     ).pipe(Effect.provide(layer)),
   );
   await emitAuditEntries(audit, loaded.credential.redact, ctx.writeErr);

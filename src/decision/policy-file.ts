@@ -1,4 +1,5 @@
 import { Effect, type Schema } from "effect";
+import { isJsonRecord, isUnitIntervalNumber } from "../shared/type-guards.js";
 import {
   hasOwn,
   isForbiddenObjectKey,
@@ -46,12 +47,6 @@ const POLICY_KEYS = new Set(["maxAllowRisk", "minDenyRisk", "minConfidence"]);
 const CHECK_KEYS = new Set(["id", "instructions"]);
 const utf8Encoder = new TextEncoder();
 
-const isJsonRecord = (value: MutableJson): value is Schema.MutableJsonObject =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const isUnitBound = (value: unknown): value is number =>
-  typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
-
 const hasOnlyAllowedKeys = (obj: object, allowed: ReadonlySet<string>): boolean => {
   for (const key of Object.keys(obj)) {
     if (!allowed.has(key)) {
@@ -63,21 +58,21 @@ const hasOnlyAllowedKeys = (obj: object, allowed: ReadonlySet<string>): boolean 
 
 const readOptionalThreshold = (
   raw: Schema.MutableJsonObject,
-  key: string,
+  key: "maxAllowRisk" | "minDenyRisk" | "minConfidence",
   fallback: number,
 ): number | null => {
   if (!hasOwn(raw, key)) {
     return fallback;
   }
-  const value = raw[key];
-  return isUnitBound(value) ? value : null;
+  const value = new Map<string, unknown>(Object.entries(raw)).get(key);
+  return isUnitIntervalNumber(value) ? value : null;
 };
 
 const parsePolicyThresholds = (
   raw: MutableJson | undefined,
 ): Effect.Effect<NoulGatePolicy, DecisionConfigError> => {
   if (raw === undefined) {
-    return Effect.succeed(DEFAULT_NOUL_GATE_POLICY);
+    return Effect.succeed(Object.freeze({ ...DEFAULT_NOUL_GATE_POLICY }));
   }
   if (!isJsonRecord(raw) || !isSafePlainObject(raw) || !hasOnlyAllowedKeys(raw, POLICY_KEYS)) {
     return Effect.fail(
@@ -101,7 +96,7 @@ const parsePolicyThresholds = (
       }),
     );
   }
-  return Effect.succeed({ maxAllowRisk, minDenyRisk, minConfidence });
+  return Effect.succeed(Object.freeze({ maxAllowRisk, minDenyRisk, minConfidence }));
 };
 
 const parseChecks = (
@@ -117,7 +112,7 @@ const parseChecks = (
   const seen = new Set<string>();
   const checks: ActionCheckSpec[] = [];
   for (let i = 0; i < raw.length; i += 1) {
-    const item = raw[i];
+    const item = raw.at(i);
     if (
       item === undefined ||
       !isJsonRecord(item) ||
@@ -153,9 +148,9 @@ const parseChecks = (
       );
     }
     seen.add(id);
-    checks.push({ id, instructions });
+    checks.push(Object.freeze({ id, instructions }));
   }
-  return Effect.succeed(checks);
+  return Effect.succeed(Object.freeze(checks));
 };
 
 /** Parse and strictly validate a JSON policy file for `ironcage gate --policy <file>`. */
@@ -185,7 +180,7 @@ export const parseGatePolicyFile = (
       hasOwn(json, "policy") ? json["policy"] : undefined,
     );
     if (!hasOwn(json, "model")) {
-      return { checks, policy };
+      return Object.freeze({ checks, policy });
     }
     const rawModel = json["model"];
     if (typeof rawModel !== "string" || !MODEL_PATTERN.test(rawModel.trim())) {
@@ -193,7 +188,7 @@ export const parseGatePolicyFile = (
         new DecisionConfigError({ details: "policy model identifier is invalid" }),
       );
     }
-    return { checks, policy, model: rawModel.trim() };
+    return Object.freeze({ checks, policy, model: rawModel.trim() });
   });
 
 /** Evaluate all configured action checks fail-closed (`deny > escalate > allow`). */
@@ -201,8 +196,9 @@ export const evaluateActionGateResult = (
   result: DecisionResult,
   config: GatePolicyConfig,
 ): ActionGateSummary => {
+  const answersMap = new Map(Object.entries(result.answers));
   const decisions: GateDecision[] = [];
-  const checks: Record<string, GateDecision> = {};
+  const checks = new Map<string, GateDecision>();
   for (const check of config.checks) {
     if (isForbiddenObjectKey(check.id)) {
       decisions.push({
@@ -213,7 +209,7 @@ export const evaluateActionGateResult = (
       });
       continue;
     }
-    const answer = hasOwn(result.answers, check.id) ? result.answers[check.id] : undefined;
+    const answer = hasOwn(result.answers, check.id) ? answersMap.get(check.id) : undefined;
     let decision: GateDecision;
     if (answer === undefined) {
       decision = {
@@ -236,7 +232,7 @@ export const evaluateActionGateResult = (
           ? evaluated
           : { ...evaluated, reason: `${check.id}:${evaluated.reason}` };
     }
-    checks[check.id] = decision;
+    checks.set(check.id, decision);
     decisions.push(decision);
   }
   const combined = combineGateDecisions(decisions);
@@ -245,7 +241,7 @@ export const evaluateActionGateResult = (
     reason: combined.reason,
     value: combined.value,
     confidence: combined.confidence,
-    checks,
+    checks: Object.fromEntries(checks),
   };
 };
 

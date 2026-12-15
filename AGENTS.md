@@ -25,6 +25,7 @@ Any agent modifying or extending this repository must follow the user request an
 * `console.*` is banned everywhere except `src/capabilities/logger.ts`. Log through the `Logger` capability.
 * Accessing system environment variables or network I/O requires explicit Effect capability services (`Context.Service` / `Layer`). Effect 4 has no `Context.Tag`.
 * Member access and computed bracket access on globals (for example `globalThis.process` or `globalThis["process"]`) are blocked via AST selectors.
+* Prototype-chain escape properties — `.__proto__` (member, destructured, object-literal, and TypeScript property keys) and legacy `Object.prototype` accessors (`__defineGetter__`, `__defineSetter__`, `__lookupGetter__`, `__lookupSetter__`) — are banned by the AST fence and deleted from `Object.prototype` before runtime hardening freezes it.
 * Inline disable comments do not suppress fence rules (`noInlineConfig`). Do not emit them.
 
 ### 4. Host I/O Isolation (`src/capabilities/`)

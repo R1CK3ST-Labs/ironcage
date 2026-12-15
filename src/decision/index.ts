@@ -1,7 +1,6 @@
 export {
   HttpTransport,
   HttpTransportError,
-  HttpTransportLive,
   type ExecuteHttpsOptions,
   type HttpCall,
   type HttpResponse,
@@ -73,7 +72,9 @@ export {
   DIFF_SEVERITY_QUESTION_ID,
   evaluateDiffChecklistResult,
   PROMPT_INJECTION_QUESTION_ID,
+  STEALTH_UNICODE_QUESTION_ID,
   type ActionCheckSpec,
+  type DiffChecklistEvalOptions,
   type DiffChecklistInput,
   type DiffChecklistRule,
   type DiffGatePolicy,
