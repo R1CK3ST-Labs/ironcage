@@ -8923,6 +8923,24 @@ export const probeEffectDuplicateR20 = (section = "all") =>
         );
       }
 
+      if (want("a3")) {
+        const a3App = createRealConsumerApp(
+          dir,
+          "a3-app",
+          { name: "a3-app", private: true, type: "module" },
+          linkedPaths,
+        );
+        copyEffectFixture(path.join(a3App, "fake", "node_modules"), {
+          pkgJson: { name: "effect", version: "4.1.4", type: "module" },
+        });
+        out.a3_nodeModulesRootDup = runPrePostProbe(
+          a3App,
+          "a3-nm",
+          "./fake/node_modules/dist/index.mjs",
+          hardenUrl,
+        );
+      }
+
       return out;
     } finally {
       for (const linked of linkedPaths) {

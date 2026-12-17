@@ -388,10 +388,6 @@ const findEnclosingEffectPkgMeta = (filePath) => {
   let baseValue = null;
   let seenBoundary = false;
   while (true) {
-    if (isNodeModulesDirName(cur)) {
-      baseValue = null;
-      break;
-    }
     const key = normalizeComparablePath(cur);
     if (dirToEffectPkgMetaCache.has(key)) {
       baseValue = dirToEffectPkgMetaCache.get(key) ?? null;
@@ -473,6 +469,10 @@ const findEnclosingEffectPkgMeta = (filePath) => {
       seenBoundary = true;
     }
     steps.push({ key, selfMatch, hadSkippedPkgError });
+    if (isNodeModulesDirName(cur)) {
+      baseValue = null;
+      break;
+    }
     const parent = path.dirname(cur);
     if (parent === cur) {
       baseValue = null;

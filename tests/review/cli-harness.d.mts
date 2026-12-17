@@ -471,7 +471,7 @@ export interface PrePostCliResult {
 }
 
 export function probeEffectDuplicateR20(
-  section?: "all" | "r20-1" | "r20-2" | "r20-3" | "r20-5" | "a2",
+  section?: "all" | "r20-1" | "r20-2" | "r20-3" | "r20-5" | "a2" | "a3",
 ): {
   readonly supportsAllowInspector: boolean;
   readonly r20_1_vendorEffect?: PrePostCliResult;
@@ -492,6 +492,7 @@ export function probeEffectDuplicateR20(
   readonly r20_5_myToolAndMyDep?: PrePostCliResult;
   readonly a2_nestedAppGreen?: PrePostCliResult;
   readonly a2_ancestorWithDistDup?: PrePostCliResult;
+  readonly a3_nodeModulesRootDup?: PrePostCliResult;
 };
 
 export function captureHostConsoleCalls<T>(

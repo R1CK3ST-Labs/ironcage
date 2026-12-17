@@ -6785,4 +6785,9 @@ describe("duplicate-Effect detection, bounded package.json walk, and CLI contain
     expectR20Green("A2 nested app without dist/Effect.js", res.a2_nestedAppGreen);
     expectR20Duplicate("A2 ancestor name=effect with dist/Effect.js", res.a2_ancestorWithDistDup);
   }, 90_000);
+
+  it("evaluates package.json on a node_modules directory before stopping walk (A3)", () => {
+    const res = probeEffectDuplicateR20("a3");
+    expectR20Duplicate("A3 fake/node_modules Effect root", res.a3_nodeModulesRootDup);
+  }, 90_000);
 });
