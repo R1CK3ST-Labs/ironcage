@@ -6807,4 +6807,32 @@ describe("duplicate-Effect detection, bounded package.json walk, and CLI contain
       }
     }
   }, 60_000);
+
+  it("blocks Object.prototype pollution from bypassing duplicate-Effect detection or ForTest overrides (F1)", () => {
+    const F1Schema = z.object({
+      forTestEmpty: z.array(z.string()).nullable(),
+      forTestInherited: z.array(z.string()).nullable(),
+      threw: z.boolean(),
+      message: z.string().nullable(),
+      failed: z.array(z.object({ label: z.string(), error: z.string() })),
+    });
+    const res = probeEffectDuplicateR20("f1");
+    for (const [label, r, checkForTest] of [
+      ["F1 non-enumerable Object.prototype pollution", res.f1_nonEnumPollution, true],
+      ["F1 enumerable Object.prototype pollution", res.f1_enumPollution, true],
+      ["F1 clean control", res.f1_cleanControl, false],
+    ] as const) {
+      expect(r, `${label} missing`).toBeDefined();
+      if (r !== undefined) {
+        expect(r.status, `${label} stderr: ${r.stderr}`).toBe(0);
+        const parsed = F1Schema.parse(parseLastJson(r.stdout));
+        expect(parsed.threw, `${label} must throw effect.duplicateInstance`).toBe(true);
+        expect(parsed.message).toContain("ironcage/harden check failed (effect.duplicateInstance)");
+        if (checkForTest) {
+          expect(parsed.forTestEmpty).toContain("effect.duplicateInstance");
+          expect(parsed.forTestInherited).toContain("effect.duplicateInstance");
+        }
+      }
+    }
+  }, 90_000);
 });

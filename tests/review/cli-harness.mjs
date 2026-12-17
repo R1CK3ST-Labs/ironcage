@@ -8963,6 +8963,70 @@ export const probeEffectDuplicateR20 = (section = "all") =>
         );
       }
 
+      if (want("f1")) {
+        const f1App = createRealConsumerApp(
+          dir,
+          "f1-app",
+          { name: "f1-app", private: true, type: "module" },
+          linkedPaths,
+        );
+        copyEffectFixture(path.join(f1App, "second-effect"), {
+          pkgJson: { name: "effect", version: "4.1.4", type: "module" },
+        });
+        const runF1Case = (tag, beforeImportLines, afterImportLines, runForTest) => {
+          const scriptPath = path.join(f1App, `${tag}.mjs`);
+          writeFileSync(
+            scriptPath,
+            [
+              'import * as secondCopy from "./second-effect/dist/index.mjs";',
+              "void secondCopy;",
+              ...beforeImportLines,
+              `const { hardenRuntime, checkEffectDuplicateInstancesForTest, collectZodHardeningTargets } = await import(${JSON.stringify(hardenUrl)});`,
+              "void collectZodHardeningTargets;",
+              ...afterImportLines,
+              ...(runForTest
+                ? [
+                    "const forTestEmpty = checkEffectDuplicateInstancesForTest({}).map((f) => f.label);",
+                    "const forTestInherited = checkEffectDuplicateInstancesForTest(Object.create({ collectInspectorUrls: () => ({ ok: true, urls: [] }), requireCacheKeys: [], loadedUrls: [] })).map((f) => f.label);",
+                  ]
+                : [
+                    "const forTestEmpty = null;",
+                    "const forTestInherited = null;",
+                  ]),
+              "let threw = false, message = null, failed = [];",
+              "try { failed = hardenRuntime({ throwOnFailure: true }).failed; } catch (e) { threw = true; message = e instanceof Error ? e.message : String(e); }",
+              "console.log(JSON.stringify({ forTestEmpty, forTestInherited, threw, message, failed }));",
+            ].join("\n"),
+            "utf8",
+          );
+          return runNodeScriptFile(scriptPath, f1App);
+        };
+        out.f1_nonEnumPollution = runF1Case(
+          "f1-nonenum",
+          [
+            "Object.defineProperties(Object.prototype, {",
+            "  collectInspectorUrls: { value: () => ({ ok: true, urls: [] }), configurable: true, writable: true, enumerable: false },",
+            "  requireCacheKeys: { value: [], configurable: true, writable: true, enumerable: false },",
+            "  loadedUrls: { value: [], configurable: true, writable: true, enumerable: false },",
+            "});",
+          ],
+          [],
+          true,
+        );
+        out.f1_enumPollution = runF1Case(
+          "f1-enum",
+          [],
+          [
+            "collectZodHardeningTargets();",
+            "Object.prototype.collectInspectorUrls = () => ({ ok: true, urls: [] });",
+            "Object.prototype.requireCacheKeys = [];",
+            "Object.prototype.loadedUrls = [];",
+          ],
+          true,
+        );
+        out.f1_cleanControl = runF1Case("f1-control", [], [], false);
+      }
+
       return out;
     } finally {
       for (const linked of linkedPaths) {
