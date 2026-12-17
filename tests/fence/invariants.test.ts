@@ -6835,4 +6835,40 @@ describe("duplicate-Effect detection, bounded package.json walk, and CLI contain
       }
     }
   }, 90_000);
+
+  it("isolates checkEffectDuplicateInstancesForTest directory cache so negative lookups cannot unblock later duplicate imports (F3(a))", () => {
+    const res = probeEffectDuplicateR20("f3");
+    expect(res.f3a_cacheIsolation).toBeDefined();
+    if (res.f3a_cacheIsolation !== undefined) {
+      expect(res.f3a_cacheIsolation.status, res.f3a_cacheIsolation.stderr).toBe(0);
+      expect(res.f3a_cacheIsolation.stdout).not.toContain("SECOND_EFFECT_EXECUTED");
+      const parsed = z
+        .object({
+          initialFailedCount: z.number(),
+          afterHardenCacheSize: z.number(),
+          forTestFailures: z.array(z.unknown()),
+          afterForTestCacheSize: z.number(),
+          importThrew: z.boolean(),
+          importMessage: z.string().nullable(),
+        })
+        .parse(parseLastJson(res.f3a_cacheIsolation.stdout));
+      expect(parsed.initialFailedCount).toBe(0);
+      expect(parsed.afterHardenCacheSize).toBe(0);
+      expect(parsed.forTestFailures).toEqual([]);
+      expect(parsed.afterForTestCacheSize).toBe(0);
+      expect(parsed.importThrew, "late duplicate import after ForTest negative lookup must throw").toBe(true);
+      expect(parsed.importMessage).toContain("ironcage/harden check failed (effect.duplicateInstance)");
+    }
+  }, 150_000);
+
+  it("requires dist/Effect.js to be a regular file (following symlinks) and ignores directories at dist/Effect.js (F3(b))", () => {
+    const res = probeEffectDuplicateR20("f3");
+    expectR20Green("F3(b) directory at dist/Effect.js", res.f3b_dirMarker);
+    expectR20Duplicate("F3(b) real file at dist/Effect.js", res.f3b_fileMarker);
+    expectR20Duplicate(
+      `F3(b) symlinked dist/Effect.js (${String(res.f3b_symlinkMode)})`,
+      res.f3b_symlinkMarker,
+    );
+    expect(["file-symlink", "win32-dist-junction"]).toContain(res.f3b_symlinkMode);
+  }, 150_000);
 });

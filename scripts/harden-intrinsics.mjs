@@ -366,7 +366,7 @@ const resolveCandidateFsPath = (urlOrPath) => {
 };
 
 const MAX_DIR_EFFECT_META_CACHE_ENTRIES = 256;
-const dirToEffectPkgMetaCache = new Map();
+let dirToEffectPkgMetaCache = new Map();
 
 const setDirEffectPkgMetaCache = (key, value) => {
   if (
@@ -430,7 +430,13 @@ const findEnclosingEffectPkgMeta = (filePath) => {
     const rawPkgName =
       pkgJsonExists && typeof parsed.name === "string" ? parsed.name.trim() : "";
     const hasOtherPkgName = rawPkgName.length > 0 && rawPkgName !== "effect";
-    const hasDistEffectMarker = () => existsSync(path.join(cur, "dist", "Effect.js"));
+    const hasDistEffectMarker = () => {
+      try {
+        return statSync(path.join(cur, "dist", "Effect.js")).isFile();
+      } catch {
+        return false;
+      }
+    };
     const matchesByPkgName =
       rawPkgName === "effect" && (matchesByNmRoot || hasDistEffectMarker());
     const matchesBySignature =
@@ -840,7 +846,13 @@ export const checkEffectDuplicateInstancesForTest = (overrides = Object.create(n
       allowed.loadedUrls = overrides.loadedUrls;
     }
   }
-  return checkEffectDuplicateInstancesImpl(allowed);
+  const prevCache = dirToEffectPkgMetaCache;
+  dirToEffectPkgMetaCache = new Map();
+  try {
+    return checkEffectDuplicateInstancesImpl(allowed);
+  } finally {
+    dirToEffectPkgMetaCache = prevCache;
+  }
 };
 
 export const inspectDuplicateEffectHookStateForTest = () =>
