@@ -434,11 +434,13 @@ const findEnclosingEffectPkgMeta = (filePath) => {
     const rawPkgName =
       pkgJsonExists && typeof parsed.name === "string" ? parsed.name.trim() : "";
     const hasOtherPkgName = rawPkgName.length > 0 && rawPkgName !== "effect";
-    const matchesByPkgName = rawPkgName === "effect";
+    const hasDistEffectMarker = () => existsSync(path.join(cur, "dist", "Effect.js"));
+    const matchesByPkgName =
+      rawPkgName === "effect" && (matchesByNmRoot || hasDistEffectMarker());
     const matchesBySignature =
       pkgJsonExists &&
       hasEffectPackageSignature(parsed) &&
-      (!hasOtherPkgName || existsSync(path.join(cur, "dist", "Effect.js")));
+      (!hasOtherPkgName || hasDistEffectMarker());
     let selfMatch = null;
     if (matchesByNmRoot || matchesByPkgName || matchesBySignature) {
       let pkgDirRealPath;

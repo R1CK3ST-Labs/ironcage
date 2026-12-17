@@ -6779,4 +6779,10 @@ describe("duplicate-Effect detection, bounded package.json walk, and CLI contain
     const res = probeEffectDuplicateR20("r20-5");
     expectR20Green("R20-5 my-tool & my-dep", res.r20_5_myToolAndMyDep);
   }, 90_000);
+
+  it("requires dist/Effect.js for rule (ii) name=effect outside node_modules/effect (A2)", () => {
+    const res = probeEffectDuplicateR20("a2");
+    expectR20Green("A2 nested app without dist/Effect.js", res.a2_nestedAppGreen);
+    expectR20Duplicate("A2 ancestor name=effect with dist/Effect.js", res.a2_ancestorWithDistDup);
+  }, 90_000);
 });

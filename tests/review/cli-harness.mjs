@@ -8670,10 +8670,9 @@ export const probeEffectDuplicateR20 = (section = "all") =>
         }
 
         if (want("r20-2")) {
-          // R20-2(1) Mutant D: node_modules/effect-alias with name "effect" only (exports & repo stripped)
+          // R20-2(1) Mutant D: node_modules/effect-alias with name "effect" + dist/Effect.js (exports & repo stripped)
           copyEffectFixture(path.join(appDir, "node_modules", "effect-alias"), {
             pkgJson: { name: "effect", version: "4.1.4", type: "module" },
-            noDist: true,
           });
           // R20-2(2) Mutant A + R20-5: vendor/fx-repo with repository signature + dist/Effect.js
           copyEffectFixture(path.join(appDir, "vendor", "fx-repo"), {
@@ -8708,14 +8707,15 @@ export const probeEffectDuplicateR20 = (section = "all") =>
           symlinkSync(storeEffectDir, secondLink, LINK_TYPE);
           linkedPaths.push(secondLink);
 
-          // R20-2(4) Mutant F: <outer>/package.json name:"effect" above <outer>/app/node_modules/plain-dep
+          // R20-2(4) Mutant F: <outer>/package.json name:"effect" (+ dist/Effect.js) above <outer>/app/node_modules/plain-dep
           const outerDir = path.join(dir, "outer-effect");
-          mkdirSync(outerDir, { recursive: true });
+          mkdirSync(path.join(outerDir, "dist"), { recursive: true });
           writeFileSync(
             path.join(outerDir, "package.json"),
             JSON.stringify({ name: "effect", version: "0.0.0-outer", private: true }),
             "utf8",
           );
+          writeFileSync(path.join(outerDir, "dist", "Effect.js"), "export const marker = true;\n", "utf8");
           const outerAppDir = createRealConsumerApp(
             outerDir,
             "app",
@@ -8760,7 +8760,7 @@ export const probeEffectDuplicateR20 = (section = "all") =>
           out.r20_2_aliasMutantD = runPrePostProbe(
             appDir,
             "r20-2d",
-            "./node_modules/effect-alias/index.mjs",
+            "./node_modules/effect-alias/dist/index.mjs",
             hardenUrl,
           );
           out.r20_2_repoMutantA = runPrePostProbe(
@@ -8891,6 +8891,34 @@ export const probeEffectDuplicateR20 = (section = "all") =>
           myToolApp,
           "r20-5",
           "./node_modules/my-dep/index.mjs",
+          hardenUrl,
+        );
+      }
+
+      if (want("a2")) {
+        const outerNoDist = path.join(dir, "a2-outer-nodist");
+        mkdirSync(outerNoDist, { recursive: true });
+        writeFileSync(
+          path.join(outerNoDist, "package.json"),
+          JSON.stringify({ name: "effect", version: "1.0.0", type: "module" }),
+          "utf8",
+        );
+        const nestedApp = createRealConsumerApp(
+          outerNoDist,
+          "app",
+          { name: "a2-nested-app", private: true, type: "module" },
+          linkedPaths,
+        );
+        writeFileSync(path.join(nestedApp, "ok.mjs"), "export const ok = 1;\n", "utf8");
+        out.a2_nestedAppGreen = runPrePostProbe(nestedApp, "a2-ok", "./ok.mjs", hardenUrl);
+        const outerWithDist = path.join(dir, "a2-outer-dist");
+        copyEffectFixture(outerWithDist, {
+          pkgJson: { name: "effect", version: "1.0.0", type: "module" },
+        });
+        out.a2_ancestorWithDistDup = runPrePostProbe(
+          nestedApp,
+          "a2-dup",
+          "../../a2-outer-dist/dist/index.mjs",
           hardenUrl,
         );
       }
