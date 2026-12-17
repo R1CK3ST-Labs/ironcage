@@ -8941,6 +8941,28 @@ export const probeEffectDuplicateR20 = (section = "all") =>
         );
       }
 
+      if (want("a4")) {
+        const importExpr = (spec) =>
+          `const m = await import(${JSON.stringify(spec)}); console.log(JSON.stringify({ ok: typeof m.hardenRuntime === "function" }));`;
+        out.a4_frozenIntrinsicsBare = runNodeWithArgs(
+          [CODEGEN_FLAG, "--frozen-intrinsics", "--input-type=module", "-e", importExpr("ironcage/harden")],
+          repoRoot,
+        );
+        out.a4_frozenIntrinsicsFileUrl = runNodeWithArgs(
+          [CODEGEN_FLAG, "--frozen-intrinsics", "--input-type=module", "-e", importExpr(hardenUrl)],
+          dir,
+        );
+        out.a4_frozenError = runNodeWithArgs(
+          [
+            CODEGEN_FLAG,
+            "--input-type=module",
+            "-e",
+            `Object.defineProperty(Error, "stackTraceLimit", { value: 10, writable: false, configurable: false }); Object.defineProperty(Error, "prepareStackTrace", { value: undefined, writable: false, configurable: false }); Object.freeze(Error); const m1 = await import("ironcage/harden"); const m2 = await import(${JSON.stringify(hardenUrl)}); console.log(JSON.stringify({ ok: typeof m1.hardenRuntime === "function" && typeof m2.hardenRuntime === "function", frozen: Object.isFrozen(Error) }));`,
+          ],
+          repoRoot,
+        );
+      }
+
       return out;
     } finally {
       for (const linked of linkedPaths) {

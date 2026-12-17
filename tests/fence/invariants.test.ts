@@ -6790,4 +6790,20 @@ describe("duplicate-Effect detection, bounded package.json walk, and CLI contain
     const res = probeEffectDuplicateR20("a3");
     expectR20Duplicate("A3 fake/node_modules Effect root", res.a3_nodeModulesRootDup);
   }, 90_000);
+
+  it("loads ironcage/harden cleanly under --frozen-intrinsics and pre-frozen Error (A4)", () => {
+    const res = probeEffectDuplicateR20("a4");
+    for (const [label, r] of [
+      ["--frozen-intrinsics bare", res.a4_frozenIntrinsicsBare],
+      ["--frozen-intrinsics file URL", res.a4_frozenIntrinsicsFileUrl],
+      ["pre-frozen Error", res.a4_frozenError],
+    ] as const) {
+      expect(r, `${label} missing`).toBeDefined();
+      if (r !== undefined) {
+        expect(r.status, `${label} stderr: ${r.stderr}`).toBe(0);
+        expect(r.stderr).not.toContain("TypeError");
+        expect(z.object({ ok: z.boolean() }).parse(parseLastJson(r.stdout)).ok).toBe(true);
+      }
+    }
+  }, 60_000);
 });
