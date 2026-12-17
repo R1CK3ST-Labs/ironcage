@@ -16,7 +16,6 @@ import {
   isRegisteredCliContainmentGetter,
   notifyHardeningCompleted,
   notifyHardeningStarted,
-  registerDuplicateCheckTestHooks,
   runContainedFork,
   runContainedSync,
   silentConsole,
@@ -823,7 +822,7 @@ const checkEffectDuplicateInstancesImpl = (sources = {}) => {
 
 const checkEffectDuplicateInstances = () => checkEffectDuplicateInstancesImpl();
 
-const checkEffectDuplicateInstancesForTestInternal = (overrides = {}) => {
+export const checkEffectDuplicateInstancesForTest = (overrides = {}) => {
   const allowed = {};
   if (overrides !== null && typeof overrides === "object") {
     if ("collectInspectorUrls" in overrides) {
@@ -839,18 +838,12 @@ const checkEffectDuplicateInstancesForTestInternal = (overrides = {}) => {
   return checkEffectDuplicateInstancesImpl(allowed);
 };
 
-const inspectDuplicateEffectHookStateForTestInternal = () =>
+export const inspectDuplicateEffectHookStateForTest = () =>
   Object.freeze({
     loadedModuleFileUrlsSize: loadedModuleFileUrls.size,
     loadedModuleFileUrlsOverflowed,
     dirToEffectPkgMetaCacheSize: dirToEffectPkgMetaCache.size,
   });
-
-registerDuplicateCheckTestHooks({
-  sourceUrl: import.meta.url,
-  checkForTest: checkEffectDuplicateInstancesForTestInternal,
-  inspectHookState: inspectDuplicateEffectHookStateForTestInternal,
-});
 
 const {
   Arbitrary,

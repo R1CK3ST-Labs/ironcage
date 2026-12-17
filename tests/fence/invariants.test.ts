@@ -46,6 +46,7 @@ import {
   runCodegenBootstrap,
   stripCodegenFlags,
 } from "../../scripts/bootstrap-codegen.mjs";
+import * as effectContainmentModule from "../../scripts/effect-containment.mjs";
 import { assertRegisterHooksSupported } from "../../scripts/effect-containment.mjs";
 import * as hardenIntrinsicsModule from "../../scripts/harden-intrinsics.mjs";
 import {
@@ -5806,7 +5807,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
 });
 
 describe("duplicate-Effect detection, bounded package.json walk, and CLI containment hardening (R18, R19)", () => {
-  it("fails closed in assertRegisterHooksSupported when node:module.registerHooks is unavailable, installs no hooks, rejects non-harden-intrinsics test-hook registration, and allows re-importing harden-intrinsics.mjs?reload=1 (R18-1, R20-8, R21-2)", () => {
+  it("fails closed in assertRegisterHooksSupported, removes test-hook registry against vm spoof, and keeps reload closures isolated (R18-1, R20-8, A1)", () => {
     expect(() => {
       assertRegisterHooksSupported({});
     }).toThrow(Error);
@@ -5829,86 +5830,49 @@ describe("duplicate-Effect detection, bounded package.json walk, and CLI contain
     }).not.toThrow();
     expect(registerCalled, "assertRegisterHooksSupported must not install any hook").toBe(false);
 
-    const AttemptSchema = z.object({
-      threw: z.boolean(),
-      name: z.string().nullable(),
-      message: z.string().nullable(),
-    });
     const HookStateSchema = z.object({
       loadedModuleFileUrlsSize: z.number(),
       loadedModuleFileUrlsOverflowed: z.boolean(),
       dirToEffectPkgMetaCacheSize: z.number(),
     });
-    const FailureSchema = z.object({
-      label: z.string(),
-      error: z.string(),
-    });
-
+    const FailureSchema = z.object({ label: z.string(), error: z.string() });
     const probeRes = probeHardenIntrinsicsReloadR20();
-
-    expect(probeRes.externalReject.status, probeRes.externalReject.stderr).toBe(0);
-    const externalParsed = z
+    expect(probeRes.spoofAndReload.status, probeRes.spoofAndReload.stderr).toBe(0);
+    const parsed = z
       .object({
-        ownSourceUrl: AttemptSchema,
-        omittedSourceUrl: AttemptSchema,
-        spoofedSourceUrl: AttemptSchema,
-        dataUrlSpoof: AttemptSchema,
-        hookState: z.record(z.string(), z.unknown()),
-        hookStateFrozen: z.boolean(),
-        duplicateFailures: z.array(FailureSchema),
-      })
-      .parse(JSON.parse(probeRes.externalReject.stdout.trim()));
-
-    for (const [label, attempt] of [
-      ["ownSourceUrl", externalParsed.ownSourceUrl],
-      ["omittedSourceUrl", externalParsed.omittedSourceUrl],
-      ["spoofedSourceUrl", externalParsed.spoofedSourceUrl],
-      ["dataUrlSpoof", externalParsed.dataUrlSpoof],
-    ] as const) {
-      expect(attempt.threw, `${label} must throw TypeError`).toBe(true);
-      expect(attempt.name, `${label} must throw TypeError`).toBe("TypeError");
-      expect(attempt.message, `${label} error message`).toMatch(
-        /only be registered by scripts\/harden-intrinsics\.mjs/,
-      );
-    }
-    const realHookState = HookStateSchema.parse(externalParsed.hookState);
-    expect(externalParsed.hookStateFrozen).toBe(true);
-    expect(realHookState.loadedModuleFileUrlsOverflowed).toBe(false);
-    expect(externalParsed.duplicateFailures.length).toBe(1);
-    expect(externalParsed.duplicateFailures[0]?.label).toBe("effect.duplicateInstance");
-    expect(externalParsed.duplicateFailures[0]?.error).not.toBe("FAKE");
-
-    expect(probeRes.reloadAccept.status, probeRes.reloadAccept.stderr).toBe(0);
-    const reloadParsed = z
-      .object({
-        reloaded: z.boolean(),
+        hasRegContainment: z.boolean(),
+        hasRegHarden: z.boolean(),
+        spoofResult: z.object({
+          mutateCheck: z.string().nullable(),
+          mutateInspect: z.string().nullable(),
+        }),
+        beforeState: HookStateSchema,
+        beforeFrozen: z.boolean(),
+        beforeDupes: z.array(FailureSchema),
         hardenFailedCount: z.number(),
-        prepareLocked: z.boolean(),
-        postHardenSpoof: AttemptSchema,
-        beforeHardenState: HookStateSchema,
-        afterHardenState: HookStateSchema,
-        afterReloadState: HookStateSchema,
-        afterReloadFrozen: z.boolean(),
-        duplicateFailures: z.array(FailureSchema),
+        afterHarden1State: HookStateSchema,
+        afterHarden2State: HookStateSchema,
+        afterHarden2Frozen: z.boolean(),
+        reloadDupes: z.array(FailureSchema),
       })
-      .parse(JSON.parse(probeRes.reloadAccept.stdout.trim()));
+      .parse(JSON.parse(probeRes.spoofAndReload.stdout.trim()));
 
-    expect(reloadParsed.reloaded).toBe(true);
-    expect(reloadParsed.hardenFailedCount).toBe(0);
-    expect(reloadParsed.prepareLocked).toBe(true);
-    expect(reloadParsed.postHardenSpoof.threw, "postHardenSpoof must throw TypeError").toBe(true);
-    expect(reloadParsed.postHardenSpoof.name, "postHardenSpoof must throw TypeError").toBe(
-      "TypeError",
-    );
-    expect(reloadParsed.postHardenSpoof.message, "postHardenSpoof error message").toMatch(
-      /only be registered by scripts\/harden-intrinsics\.mjs/,
-    );
-    expect(reloadParsed.beforeHardenState.loadedModuleFileUrlsSize).toBeGreaterThan(0);
-    expect(reloadParsed.afterHardenState.loadedModuleFileUrlsSize).toBe(0);
-    expect(reloadParsed.afterReloadFrozen).toBe(true);
-    expect(reloadParsed.afterReloadState.loadedModuleFileUrlsSize).toBeGreaterThan(0);
-    expect(reloadParsed.duplicateFailures.length).toBe(1);
-    expect(reloadParsed.duplicateFailures[0]?.label).toBe("effect.duplicateInstance");
+    expect(parsed.hasRegContainment).toBe(false);
+    expect(parsed.hasRegHarden).toBe(false);
+    expect(parsed.spoofResult).toEqual({ mutateCheck: "TypeError", mutateInspect: "TypeError" });
+    expect(parsed.beforeFrozen).toBe(true);
+    expect(parsed.beforeState.loadedModuleFileUrlsSize).toBeGreaterThan(0);
+    expect(parsed.beforeState.dirToEffectPkgMetaCacheSize).toBeGreaterThanOrEqual(0);
+    expect(parsed.beforeState.loadedModuleFileUrlsOverflowed).toBe(false);
+    expect(parsed.beforeDupes.length).toBe(1);
+    expect(parsed.beforeDupes[0]?.label).toBe("effect.duplicateInstance");
+    expect(parsed.beforeDupes[0]?.error).not.toBe("FAKE");
+    expect(parsed.hardenFailedCount).toBe(0);
+    expect(parsed.afterHarden1State.loadedModuleFileUrlsSize).toBe(0);
+    expect(parsed.afterHarden2Frozen).toBe(true);
+    expect(parsed.afterHarden2State.loadedModuleFileUrlsSize).toBeGreaterThan(0);
+    expect(parsed.reloadDupes.length).toBe(1);
+    expect(parsed.reloadDupes[0]?.label).toBe("effect.duplicateInstance");
   }, 60_000);
 
   it("fails closed with effect.duplicateCheckUnavailable when --permission blocks node:inspector and passes/detects with --allow-inspector on Node 24+ (R18-2(a))", () => {
@@ -6371,7 +6335,13 @@ describe("duplicate-Effect detection, bounded package.json walk, and CLI contain
     expect(runtimeKeys).not.toContain("registerCliContainmentHook");
     expect(runtimeKeys).not.toContain("installEffectDuplicateLoadHook");
     expect(runtimeKeys).not.toContain("assertRegisterHooksSupported");
-    expect(runtimeKeys).not.toContain("checkEffectDuplicateInstancesForTest");
+    expect(runtimeKeys).not.toContain("registerDuplicateCheckTestHooks");
+    expect(runtimeKeys).toContain("checkEffectDuplicateInstancesForTest");
+    expect(runtimeKeys).toContain("inspectDuplicateEffectHookStateForTest");
+    const containmentKeys = Object.keys(effectContainmentModule);
+    expect(containmentKeys).not.toContain("registerDuplicateCheckTestHooks");
+    expect(containmentKeys).not.toContain("checkEffectDuplicateInstancesForTest");
+    expect(containmentKeys).not.toContain("inspectDuplicateEffectHookStateForTest");
     expect(declaredKeys).toContain("SUPPORTED_EFFECT_RANGE");
     expect(declaredKeys).toContain("isSupportedEffectVersion");
     expect(declaredKeys).toContain("enumerateEffectZeroAritySingletons");

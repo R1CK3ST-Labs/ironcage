@@ -195,3 +195,30 @@ export function inspectZodFreezeStatus(
  * fatal.
  */
 export function hardenRuntime(options?: HardenOptions): HardenReport;
+
+/** @internal Overrides for duplicate-Effect check legs in tests. */
+export interface DuplicateCheckTestOverrides {
+  /** Override `node:inspector` script URL collection. */
+  readonly collectInspectorUrls?: () =>
+    | { readonly ok: true; readonly urls: readonly string[] }
+    | {
+        readonly ok: false;
+        readonly failure: { readonly label: string; readonly error: string };
+      };
+  /** Override CJS `require.cache` candidate keys. */
+  readonly requireCacheKeys?: Iterable<string>;
+  /** Override pre-hardening `loadedModuleFileUrls` candidates. */
+  readonly loadedUrls?: Iterable<string>;
+}
+
+/** @internal Run duplicate-Effect checks with optional leg overrides (test seam). */
+export function checkEffectDuplicateInstancesForTest(
+  overrides?: DuplicateCheckTestOverrides,
+): readonly { readonly label: string; readonly error: string }[];
+
+/** @internal Inspect this module instance's duplicate-Effect hook counters (test seam). */
+export function inspectDuplicateEffectHookStateForTest(): {
+  readonly loadedModuleFileUrlsSize: number;
+  readonly loadedModuleFileUrlsOverflowed: boolean;
+  readonly dirToEffectPkgMetaCacheSize: number;
+};

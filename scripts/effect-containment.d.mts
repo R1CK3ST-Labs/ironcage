@@ -1,8 +1,8 @@
 /**
- * Internal-only runtime containment & duplicate-check test-hook registry (unexported from
+ * Internal-only runtime containment & `registerHooks` support helper (unexported from
  * `package.json` `"exports"`). Split from `scripts/harden-intrinsics.mjs` so the public
  * `ironcage/harden` entry keeps a minimal, audited export surface while `scripts/cli-runtime.mjs`,
- * `scripts/bootstrap-harden.mjs`, and fence tests share private WeakMap/test-hook seams.
+ * `scripts/bootstrap-harden.mjs`, and fence tests share private WeakMap containment seams.
  */
 import type { ConfigProvider, Console, Effect, Fiber, Layer } from "effect";
 
@@ -72,45 +72,5 @@ export function runContainedSync<A, E>(effect: Effect.Effect<A, E, never>): A;
 
 export function runContainedFork<A, E>(effect: Effect.Effect<A, E, never>): Fiber.Fiber<A, E>;
 
-/** @internal */
-export interface DuplicateCheckTestOverrides {
-  readonly collectInspectorUrls?: () =>
-    | { readonly ok: true; readonly urls: readonly string[] }
-    | {
-        readonly ok: false;
-        readonly failure: { readonly label: string; readonly error: string };
-      };
-  readonly requireCacheKeys?: Iterable<string>;
-  readonly loadedUrls?: Iterable<string>;
-}
-
-/** @internal */
-export interface DuplicateCheckTestHooks {
-  readonly sourceUrl: string;
-  readonly checkForTest: (
-    overrides?: DuplicateCheckTestOverrides,
-  ) => readonly { readonly label: string; readonly error: string }[];
-  readonly inspectHookState: () => {
-    readonly loadedModuleFileUrlsSize: number;
-    readonly loadedModuleFileUrlsOverflowed: boolean;
-    readonly dirToEffectPkgMetaCacheSize: number;
-  };
-}
-
-/** @internal */
+/** Verify node:module.registerHooks is available (Node.js >=22.15.0). @internal */
 export function assertRegisterHooksSupported(mod: { readonly registerHooks?: unknown }): void;
-
-/** @internal */
-export function registerDuplicateCheckTestHooks(hooks: DuplicateCheckTestHooks): void;
-
-/** @internal */
-export function checkEffectDuplicateInstancesForTest(
-  overrides?: DuplicateCheckTestOverrides,
-): readonly { readonly label: string; readonly error: string }[];
-
-/** @internal */
-export function inspectDuplicateEffectHookStateForTest(): {
-  readonly loadedModuleFileUrlsSize: number;
-  readonly loadedModuleFileUrlsOverflowed: boolean;
-  readonly dirToEffectPkgMetaCacheSize: number;
-};
