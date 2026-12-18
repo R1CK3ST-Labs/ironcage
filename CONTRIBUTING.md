@@ -7,7 +7,7 @@ Thanks for working on Ironcage. The project is a quality gate for AI-written Typ
 Node.js 22.15.0 or newer.
 
 ```bash
-git clone https://github.com/THE-R1CK3ST-RICK/ironcage.git
+git clone https://github.com/R1CK3ST-Labs/ironcage.git
 cd ironcage
 npm ci
 npm run build
@@ -53,14 +53,6 @@ Commit the updated lock with the change. Do not add a switch that skips the chec
 - Describe the user-visible change and how you tested it.
 - Merges into `main` are **squash-merge only**: a squash commit carries only the final tree onto `main`, so intermediate commits (such as commit-pinned `.gitleaks.toml` allowlist entries like `4798f92`) never enter `main` history and remain inert on `main`, keeping `gitleaks` on `main` green; reverting the single squash commit is safe because `.gitleaks.toml` and the final tree revert together (whereas a plain merge commit followed by `git revert -m 1` would revert `.gitleaks.toml` while leaving the intermediate commit in `main` history, turning `gitleaks` red).
 - `@THE-R1CK3ST-RICK` is the code owner in `.github/CODEOWNERS`. Maintainer branch protection on `main` must require a pull request, the CI checks, and a review from code owners so `.github/CODEOWNERS` blocks a merge (`.gitleaks.toml` is read from the pull request checkout in CI, so code-owner review is what protects it). Until branch protection is turned on, request code-owner review anyway.
-
-### Citadel Sentinel Standard v2.0.1 (Pilot)
-
-Internal maintainer pull requests follow **Citadel Sentinel Standard `v2.0.1`** configured in `.citadel/sentinel.yml`:
-
-- **Stage 0 (Pass/Fail, Unscored):** `npm run check`, `npm run lint`, `npm test`, `npm run build`, `npm run verify-fence`, `gitleaks` secret scan + `forbidden_secret_globs`, `placeholder_scan.mjs` (`src tests scripts eslint.config.mjs vitest.config.mjs`), diff-aware `audit_diff.mjs` vs. base, and the `1,500`-line file ceiling.
-- **Risk Tiers (`T0`–`T2`):** Assigned automatically by the highest-risk path touched in `.citadel/sentinel.yml`. Changes to security, fence, compiler, packaging, governance, or CI files are **`T2`** and require cross-model Red-Team review, cross-agent review, and explicit `@THE-R1CK3ST-RICK` sign-off.
-- **Pilot Mode & Rollback:** Until `@THE-R1CK3ST-RICK` sets the formal cutover date from existing CI + `ironcage review` gates to blocking `SRI ≥ 90`, Sentinel `v2.0.1` runs in **advisory pilot mode** alongside `.github/workflows/ci.yml` and `.github/workflows/review.yml`. Rollback is a clean `git revert` of the pilot commit (no runtime or npm-published files depend on `.citadel/sentinel.yml`).
 
 ## Security reports
 

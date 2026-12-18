@@ -6,7 +6,7 @@ Ironcage is a quality gate. It locks an ESLint fence, keeps classified values ou
 
 Use a private GitHub security advisory:
 
-[https://github.com/THE-R1CK3ST-RICK/ironcage/security/advisories/new](https://github.com/THE-R1CK3ST-RICK/ironcage/security/advisories/new)
+[https://github.com/R1CK3ST-Labs/ironcage/security/advisories/new](https://github.com/R1CK3ST-Labs/ironcage/security/advisories/new)
 
 Include the version or commit, the component (`fence`, `ClassifiedBox`, `review`, `doctor`, `credential source`), and a minimal reproduction. Do not include a live provider credential. If a credential was exposed, revoke it at the provider and mention that you revoked it, not the value.
 

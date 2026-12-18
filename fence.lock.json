@@ -7,7 +7,7 @@
     ".gitleaks.toml": "6bae9fa80bfcdb396222793c7b5de9966df1230d330fde9d69883fea90d8a0c7",
     ".npmrc": "8cfae409332055fb4f28951c7edcc28541fcd70dc6c393ce45f7d129f5481eeb",
     "eslint.config.mjs": "409cd382d971ab0fd5ed507ab21ba34ed41ff6fc092334ac567ccee5f9062ae9",
-    "package.json": "2f400aa21288c50e32aaca5abca7cb51219325b3f420a5372a2e021cac996e89",
+    "package.json": "e82669133137e0c00e70ea1931b23e6214c389403353a3cfb129eabc07503965",
     "package-lock.json": "1cc3321a40f7d3bc5bc66f922b45d481131c5bab983c6acec47989a5e028211b",
     "scripts/bootstrap-harden.mjs": "d68c2e152f5f0f328d8ad0a394dc50d5160392c29b42bdbd22a5e4e69e1b628c",
     "scripts/harden-intrinsics.d.mts": "8ed8e9dc5407597299395c732fd4e47df9f1f1d31eb68969ded6157c50a0cf0f",
