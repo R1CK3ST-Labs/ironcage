@@ -8,7 +8,7 @@
     ".npmrc": "8cfae409332055fb4f28951c7edcc28541fcd70dc6c393ce45f7d129f5481eeb",
     "eslint.config.mjs": "409cd382d971ab0fd5ed507ab21ba34ed41ff6fc092334ac567ccee5f9062ae9",
     "package.json": "2f400aa21288c50e32aaca5abca7cb51219325b3f420a5372a2e021cac996e89",
-    "package-lock.json": "d75e034a614f6874936cbed5698742b9a4a1050e142c2041619eab2c86a4757d",
+    "package-lock.json": "1cc3321a40f7d3bc5bc66f922b45d481131c5bab983c6acec47989a5e028211b",
     "scripts/bootstrap-harden.mjs": "d68c2e152f5f0f328d8ad0a394dc50d5160392c29b42bdbd22a5e4e69e1b628c",
     "scripts/harden-intrinsics.d.mts": "8ed8e9dc5407597299395c732fd4e47df9f1f1d31eb68969ded6157c50a0cf0f",
     "scripts/harden-intrinsics.mjs": "ec1c6e102e97e5a6211cb73d93023f6633d81992695fb242384afdb2e6ce71f6",
