@@ -32,11 +32,11 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/THE-R1CK3ST-RICK/ironcage.git"
+    "url": "git+https://github.com/R1CK3ST-Labs/ironcage.git"
   },
-  "homepage": "https://github.com/THE-R1CK3ST-RICK/ironcage#readme",
+  "homepage": "https://github.com/R1CK3ST-Labs/ironcage#readme",
   "bugs": {
-    "url": "https://github.com/THE-R1CK3ST-RICK/ironcage/issues"
+    "url": "https://github.com/R1CK3ST-Labs/ironcage/issues"
   },
   "publishConfig": {
     "access": "public"

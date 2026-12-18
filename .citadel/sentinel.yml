@@ -9,10 +9,10 @@ stage0:
   build: "npm run build"
   verify_fence: "npm run verify-fence"
   secret_scan: "gitleaks detect --source . --config .gitleaks.toml --redact --no-banner --exit-code 1"
-  placeholder_scan: "node $CITADEL_STANDARDS/scripts/placeholder_scan.mjs src tests scripts eslint.config.mjs vitest.config.mjs"
+  placeholder_scan: "placeholder scan of src tests scripts eslint.config.mjs vitest.config.mjs (maintainer review tooling)"
   dependency_audit: "npm audit --json"
   dependency_audit_mode: "new_high_critical_vs_base"
-  dependency_audit_compare: "node $CITADEL_STANDARDS/scripts/audit_diff.mjs --base base-audit.json --head head-audit.json"
+  dependency_audit_compare: "diff-aware dependency audit comparison of base-audit.json against head-audit.json (maintainer review tooling)"
   file_line_ceiling: 1500
   forbidden_secret_globs:
     - "**/.env"

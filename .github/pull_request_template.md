@@ -9,7 +9,7 @@ Ironcage-Author-Session: <session-id>
 - **Framework Version:** `2.0.1`
 - **Risk Tier:** `T0` / `T1` / `T2` *(from `.citadel/sentinel.yml` path map)*
 - **Release & Ops Sentinel Triggered:** `Yes` / `No`
-- **Hotfix Lane:** `No` / `Yes (Ricky approved + incident link + 24h follow-up required)`
+- **Hotfix Lane:** `No` / `Yes (maintainer approved + incident link + 24h follow-up required)`
 - **Head SHA Reviewed:** `<full-or-7-char-sha>`
 
 ## Stage 0 Mechanical Gates (Pass/Fail)
@@ -33,9 +33,9 @@ Band: <Approve (90-100) | Approve w/ Conditions (80-89) | Revise (70-79) | Block
 ## Findings & Waivers
 - **New Findings Logged:** None / `IRON-<ID>`
 - **Carried Findings in Touched Files:** None / `IRON-<ID>`
-- **Waivers (High only, Ricky approved, ≤14d; a valid waiver deducts like a Medium and shows as `W`):** None / `IRON-<ID> (expires YYYY-MM-DD, follow-up IRON-<ID>)`
+- **Waivers (High only, maintainer approved, ≤14d; a valid waiver deducts like a Medium and shows as `W`):** None / `IRON-<ID> (expires YYYY-MM-DD, follow-up IRON-<ID>)`
 
 ## Post-Merge Verification (Stage 4)
 - [ ] CI & release checks succeeded
 - [ ] Smoke tests green
-- [ ] Notion Sentinel Audit Log updated to `Final`
+- [ ] Sentinel Audit Log updated to `Final`

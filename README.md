@@ -3,14 +3,14 @@
 > Deterministic TypeScript and Effect-TS harness for autonomous AI coding agents.
 
 [![TypeScript](https://img.shields.io/badge/TypeScript-6.0-blue.svg?logo=typescript)](https://www.typescriptlang.org/)
-[![Effect-TS](https://img.shields.io/badge/Effect--TS-4.0-black.svg?logo=effect)](https://effect.website/)
+[![Effect-TS](https://img.shields.io/badge/Effect--TS-4.1-black.svg?logo=effect)](https://effect.website/)
 [![ESLint](https://img.shields.io/badge/AST%20Guard-ESLint%2010-4B32C3.svg?logo=eslint)](https://eslint.org/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-green.svg)](LICENSE)
 [![Zero-Escape AST](https://img.shields.io/badge/Type%20Escapes-0%20Allowed-red.svg)](#guarantees)
 
 Ironcage is a quality gate for AI-written TypeScript. The fence is ESLint plus a strict compiler. Host I/O is an Effect capability. Personal data is a `ClassifiedBox` that does not stringify, inspect, or log as plaintext. `ironcage review` sends a diff to a model that is not the author, using a key you supply. `ironcage doctor` checks that key and the provider, and it prints `set` or `missing`.
 
-Start with [docs/walkthrough.md](docs/walkthrough.md). The license is [Apache-2.0](LICENSE). Publishing to npm and changing repository visibility are maintainer steps in [docs/launch-checklist.md](docs/launch-checklist.md). Report security issues through [SECURITY.md](SECURITY.md).
+Start with [docs/walkthrough.md](docs/walkthrough.md). The license is [Apache-2.0](LICENSE). Publishing to npm and changing repository visibility are maintainer steps in [docs/launch-checklist.md](docs/launch-checklist.md). Report security issues through [SECURITY.md](SECURITY.md). The decision gate is described in [docs/decision-gate.md](docs/decision-gate.md).
 
 ## Agent guidance
 
@@ -182,12 +182,9 @@ Actions are pinned to full commit SHAs. Dependabot opens updates for npm and for
 
 `package.json` is publish-ready (`bin`, `files`, `engines`, `repository`) and this tree does not publish itself. The public name is Ironcage. Branch protection, the npm account, CodeQL, and repository visibility are listed in [docs/launch-checklist.md](docs/launch-checklist.md). [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) are the contribution and conduct documents.
 
-## Fence follow-ups
+## Repository policy
 
 - Turn on branch protection on `main` requiring a pull request, the CI checks, and a review from code owners so `.github/CODEOWNERS` blocks a merge (`.gitleaks.toml` is read from the pull request checkout in CI, so code-owner review is what protects it). Until then, `CODEOWNERS` does not block a push. The owner is `@THE-R1CK3ST-RICK`.
 - Restrict merges into `main` to **squash-merge only**: a squash commit carries only the final tree onto `main`, so intermediate commits (such as commit-pinned `.gitleaks.toml` allowlist entries like `4798f92`) never enter `main` history and remain inert on `main`, keeping `gitleaks` on `main` green; reverting the single squash commit is safe because `.gitleaks.toml` and the final tree revert together (whereas a plain merge commit followed by `git revert -m 1` would revert `.gitleaks.toml` while leaving the intermediate commit in `main` history, turning `gitleaks` red).
-- Treat the checksum as review-gated, not as a signature.
-- Add FileSystem and Config capabilities. Do not widen the logger exemption. Review HTTPS, the reachability probe, and credential commands are the host capabilities for this phase.
-- Persist the audit log. The current log and the `safeLog` drop counter are process-local memory.
-- Decide a stronger seal than a `WeakMap` / private field. A debugger can still read the value in heap memory; runtime hardening (`scripts/harden-intrinsics.mjs`) uses `node:inspector` intentionally for pre-import duplicate-`effect` inspection while ESLint fence rules still ban `src/` consumer code from importing `inspector`/`node:inspector`.
-- Values shorter than 4 characters are compared by equality so they do not collide with an actor name. Substring matching starts at 4 characters. Timestamps are compared by exact equality.
+
+Other follow-ups are tracked as issues.

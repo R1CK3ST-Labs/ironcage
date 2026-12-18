@@ -9,7 +9,7 @@ This repository is the source. The npm package is not published yet. See [launch
 Node.js 22.15.0 or newer.
 
 ```bash
-git clone https://github.com/THE-R1CK3ST-RICK/ironcage.git
+git clone https://github.com/R1CK3ST-Labs/ironcage.git
 cd ironcage
 npm ci
 npm run build
