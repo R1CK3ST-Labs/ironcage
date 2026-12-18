@@ -471,7 +471,7 @@ export interface PrePostCliResult {
 }
 
 export function probeEffectDuplicateR20(
-  section?: "all" | "r20-1" | "r20-2" | "r20-3" | "r20-5" | "a2" | "a3" | "a4",
+  section?: "all" | "r20-1" | "r20-2" | "r20-3" | "r20-5" | "a2" | "a3" | "a4" | "f1" | "f3",
 ): {
   readonly supportsAllowInspector: boolean;
   readonly r20_1_vendorEffect?: PrePostCliResult;
@@ -496,6 +496,14 @@ export function probeEffectDuplicateR20(
   readonly a4_frozenIntrinsicsBare?: CliResult;
   readonly a4_frozenIntrinsicsFileUrl?: CliResult;
   readonly a4_frozenError?: CliResult;
+  readonly f1_nonEnumPollution?: CliResult;
+  readonly f1_enumPollution?: CliResult;
+  readonly f1_cleanControl?: CliResult;
+  readonly f3a_cacheIsolation?: CliResult;
+  readonly f3b_dirMarker?: PrePostCliResult;
+  readonly f3b_fileMarker?: PrePostCliResult;
+  readonly f3b_symlinkMarker?: PrePostCliResult;
+  readonly f3b_symlinkMode?: "file-symlink" | "win32-dist-junction";
 };
 
 export function captureHostConsoleCalls<T>(

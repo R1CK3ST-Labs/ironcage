@@ -8963,6 +8963,176 @@ export const probeEffectDuplicateR20 = (section = "all") =>
         );
       }
 
+      if (want("f1")) {
+        const f1App = createRealConsumerApp(
+          dir,
+          "f1-app",
+          { name: "f1-app", private: true, type: "module" },
+          linkedPaths,
+        );
+        copyEffectFixture(path.join(f1App, "second-effect"), {
+          pkgJson: { name: "effect", version: "4.1.4", type: "module" },
+        });
+        const runF1Case = (tag, beforeImportLines, afterImportLines, runForTest) => {
+          const scriptPath = path.join(f1App, `${tag}.mjs`);
+          writeFileSync(
+            scriptPath,
+            [
+              'import * as secondCopy from "./second-effect/dist/index.mjs";',
+              "void secondCopy;",
+              ...beforeImportLines,
+              `const { hardenRuntime, checkEffectDuplicateInstancesForTest, collectZodHardeningTargets } = await import(${JSON.stringify(hardenUrl)});`,
+              "void collectZodHardeningTargets;",
+              ...afterImportLines,
+              ...(runForTest
+                ? [
+                    "const forTestEmpty = checkEffectDuplicateInstancesForTest({}).map((f) => f.label);",
+                    "const forTestInherited = checkEffectDuplicateInstancesForTest(Object.create({ collectInspectorUrls: () => ({ ok: true, urls: [] }), requireCacheKeys: [], loadedUrls: [] })).map((f) => f.label);",
+                  ]
+                : [
+                    "const forTestEmpty = null;",
+                    "const forTestInherited = null;",
+                  ]),
+              "let threw = false, message = null, failed = [];",
+              "try { failed = hardenRuntime({ throwOnFailure: true }).failed; } catch (e) { threw = true; message = e instanceof Error ? e.message : String(e); }",
+              "console.log(JSON.stringify({ forTestEmpty, forTestInherited, threw, message, failed }));",
+            ].join("\n"),
+            "utf8",
+          );
+          return runNodeScriptFile(scriptPath, f1App);
+        };
+        out.f1_nonEnumPollution = runF1Case(
+          "f1-nonenum",
+          [
+            "Object.defineProperties(Object.prototype, {",
+            "  collectInspectorUrls: { value: () => ({ ok: true, urls: [] }), configurable: true, writable: true, enumerable: false },",
+            "  requireCacheKeys: { value: [], configurable: true, writable: true, enumerable: false },",
+            "  loadedUrls: { value: [], configurable: true, writable: true, enumerable: false },",
+            "});",
+          ],
+          [],
+          true,
+        );
+        out.f1_enumPollution = runF1Case(
+          "f1-enum",
+          [],
+          [
+            "collectZodHardeningTargets();",
+            "Object.prototype.collectInspectorUrls = () => ({ ok: true, urls: [] });",
+            "Object.prototype.requireCacheKeys = [];",
+            "Object.prototype.loadedUrls = [];",
+          ],
+          true,
+        );
+        out.f1_cleanControl = runF1Case("f1-control", [], [], false);
+      }
+
+      if (want("f3")) {
+        const f3App = createRealConsumerApp(
+          dir,
+          "f3-app",
+          { name: "f3-app", private: true, type: "module" },
+          linkedPaths,
+        );
+        // F3(a): ForTest must not poison shared dirToEffectPkgMetaCache
+        const f3aScript = path.join(f3App, "f3a-cache-isolation.mjs");
+        writeFileSync(
+          f3aScript,
+          [
+            'import { mkdirSync, writeFileSync } from "node:fs";',
+            'import path from "node:path";',
+            'import { pathToFileURL } from "node:url";',
+            `import { hardenRuntime, checkEffectDuplicateInstancesForTest, inspectDuplicateEffectHookStateForTest } from ${JSON.stringify(hardenUrl)};`,
+            "const report = hardenRuntime({ throwOnFailure: false });",
+            "const afterHardenCacheSize = inspectDuplicateEffectHookStateForTest().dirToEffectPkgMetaCacheSize;",
+            `const lateDir = path.join(${JSON.stringify(f3App)}, "late-effect");`,
+            'const lateDistDir = path.join(lateDir, "dist");',
+            "mkdirSync(lateDistDir, { recursive: true });",
+            'writeFileSync(path.join(lateDir, "package.json"), JSON.stringify({ name: "effect", version: "4.1.4", type: "module" }), "utf8");',
+            'const lateIndexPath = path.join(lateDistDir, "index.mjs");',
+            'writeFileSync(lateIndexPath, "process.stdout.write(\\"SECOND_EFFECT_EXECUTED\\\\n\\");\\nexport const secondCopy = true;\\n", "utf8");',
+            "const lateIndexUrl = pathToFileURL(lateIndexPath).href;",
+            "const forTestFailures = checkEffectDuplicateInstancesForTest({ collectInspectorUrls: () => ({ ok: true, urls: [] }), requireCacheKeys: [], loadedUrls: [lateIndexUrl] });",
+            "const afterForTestCacheSize = inspectDuplicateEffectHookStateForTest().dirToEffectPkgMetaCacheSize;",
+            'writeFileSync(path.join(lateDistDir, "Effect.js"), "export const marker = true;\\n", "utf8");',
+            "let importThrew = false, importMessage = null;",
+            "try { await import(lateIndexUrl); } catch (e) { importThrew = true; importMessage = e instanceof Error ? e.message : String(e); }",
+            "console.log(JSON.stringify({ initialFailedCount: report.failed.length, afterHardenCacheSize, forTestFailures, afterForTestCacheSize, importThrew, importMessage }));",
+          ].join("\n"),
+          "utf8",
+        );
+        out.f3a_cacheIsolation = runNodeScriptFile(f3aScript, f3App);
+
+        // F3(b): dist/Effect.js marker must be a regular file (follows symlinks), not a directory
+        const dirMarkerRoot = path.join(f3App, "f3b-dir-marker");
+        copyEffectFixture(dirMarkerRoot, {
+          pkgJson: { name: "effect", version: "4.1.4", type: "module" },
+          withDistEffectJs: false,
+        });
+        mkdirSync(path.join(dirMarkerRoot, "dist", "Effect.js"), { recursive: true });
+        out.f3b_dirMarker = runPrePostProbe(
+          f3App,
+          "f3b-dir",
+          "./f3b-dir-marker/dist/index.mjs",
+          hardenUrl,
+        );
+
+        const fileMarkerRoot = path.join(f3App, "f3b-file-marker");
+        copyEffectFixture(fileMarkerRoot, {
+          pkgJson: { name: "effect", version: "4.1.4", type: "module" },
+        });
+        out.f3b_fileMarker = runPrePostProbe(
+          f3App,
+          "f3b-file",
+          "./f3b-file-marker/dist/index.mjs",
+          hardenUrl,
+        );
+
+        const realDistDir = path.join(f3App, "f3b-real-dist");
+        mkdirSync(realDistDir, { recursive: true });
+        writeFileSync(path.join(realDistDir, "Effect.js"), "export const marker = true;\n", "utf8");
+        const symMarkerRoot = path.join(f3App, "f3b-symlink-marker");
+        const symDistDir = path.join(symMarkerRoot, "dist");
+        mkdirSync(symDistDir, { recursive: true });
+        writeFileSync(
+          path.join(symMarkerRoot, "package.json"),
+          JSON.stringify({ name: "effect", version: "4.1.4", type: "module" }),
+          "utf8",
+        );
+        writeFileSync(
+          path.join(symMarkerRoot, "index.mjs"),
+          'process.stdout.write("SECOND_EFFECT_EXECUTED\\n");\nexport const secondCopy = true;\n',
+          "utf8",
+        );
+        const symEffectJs = path.join(symDistDir, "Effect.js");
+        try {
+          symlinkSync(path.join(realDistDir, "Effect.js"), symEffectJs, "file");
+          linkedPaths.push(symEffectJs);
+          out.f3b_symlinkMode = "file-symlink";
+        } catch (err) {
+          if (
+            process.platform === "win32" &&
+            err !== null &&
+            typeof err === "object" &&
+            "code" in err &&
+            err.code === "EPERM"
+          ) {
+            rmSync(symDistDir, { recursive: true, force: true });
+            symlinkSync(realDistDir, symDistDir, "junction");
+            linkedPaths.push(symDistDir);
+            out.f3b_symlinkMode = "win32-dist-junction";
+          } else {
+            throw err;
+          }
+        }
+        out.f3b_symlinkMarker = runPrePostProbe(
+          f3App,
+          "f3b-sym",
+          "./f3b-symlink-marker/index.mjs",
+          hardenUrl,
+        );
+      }
+
       return out;
     } finally {
       for (const linked of linkedPaths) {

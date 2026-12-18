@@ -366,7 +366,7 @@ const resolveCandidateFsPath = (urlOrPath) => {
 };
 
 const MAX_DIR_EFFECT_META_CACHE_ENTRIES = 256;
-const dirToEffectPkgMetaCache = new Map();
+let dirToEffectPkgMetaCache = new Map();
 
 const setDirEffectPkgMetaCache = (key, value) => {
   if (
@@ -430,7 +430,13 @@ const findEnclosingEffectPkgMeta = (filePath) => {
     const rawPkgName =
       pkgJsonExists && typeof parsed.name === "string" ? parsed.name.trim() : "";
     const hasOtherPkgName = rawPkgName.length > 0 && rawPkgName !== "effect";
-    const hasDistEffectMarker = () => existsSync(path.join(cur, "dist", "Effect.js"));
+    const hasDistEffectMarker = () => {
+      try {
+        return statSync(path.join(cur, "dist", "Effect.js")).isFile();
+      } catch {
+        return false;
+      }
+    };
     const matchesByPkgName =
       rawPkgName === "effect" && (matchesByNmRoot || hasDistEffectMarker());
     const matchesBySignature =
@@ -732,13 +738,14 @@ const collectInspectorLoadedScriptUrls = (inspectorMod = INSPECTOR_MODULE) => {
   }
 };
 
-const checkEffectDuplicateInstancesImpl = (sources = {}) => {
+const checkEffectDuplicateInstancesImpl = (sources = Object.create(null)) => {
   const failures = [];
   if (OWN_EFFECT_PKG_META === null) {
     return failures;
   }
 
   const collectInspector =
+    Object.hasOwn(sources, "collectInspectorUrls") &&
     typeof sources.collectInspectorUrls === "function"
       ? sources.collectInspectorUrls
       : () => collectInspectorLoadedScriptUrls(INSPECTOR_MODULE);
@@ -767,7 +774,7 @@ const checkEffectDuplicateInstancesImpl = (sources = {}) => {
   }
 
   let requireCacheKeys = [];
-  if (sources.requireCacheKeys !== undefined) {
+  if (Object.hasOwn(sources, "requireCacheKeys") && sources.requireCacheKeys !== undefined) {
     requireCacheKeys = Array.from(sources.requireCacheKeys);
   } else {
     try {
@@ -790,7 +797,9 @@ const checkEffectDuplicateInstancesImpl = (sources = {}) => {
   }
 
   const loadedUrls =
-    sources.loadedUrls !== undefined ? Array.from(sources.loadedUrls) : [...loadedModuleFileUrls];
+    Object.hasOwn(sources, "loadedUrls") && sources.loadedUrls !== undefined
+      ? Array.from(sources.loadedUrls)
+      : [...loadedModuleFileUrls];
 
   const candidates = [...inspectorUrls, ...requireCacheKeys, ...loadedUrls];
   const seenDirRealPaths = new Set();
@@ -824,20 +833,26 @@ const checkEffectDuplicateInstancesImpl = (sources = {}) => {
 
 const checkEffectDuplicateInstances = () => checkEffectDuplicateInstancesImpl();
 
-export const checkEffectDuplicateInstancesForTest = (overrides = {}) => {
-  const allowed = {};
+export const checkEffectDuplicateInstancesForTest = (overrides = Object.create(null)) => {
+  const allowed = Object.create(null);
   if (overrides !== null && typeof overrides === "object") {
-    if ("collectInspectorUrls" in overrides) {
+    if (Object.hasOwn(overrides, "collectInspectorUrls")) {
       allowed.collectInspectorUrls = overrides.collectInspectorUrls;
     }
-    if ("requireCacheKeys" in overrides) {
+    if (Object.hasOwn(overrides, "requireCacheKeys")) {
       allowed.requireCacheKeys = overrides.requireCacheKeys;
     }
-    if ("loadedUrls" in overrides) {
+    if (Object.hasOwn(overrides, "loadedUrls")) {
       allowed.loadedUrls = overrides.loadedUrls;
     }
   }
-  return checkEffectDuplicateInstancesImpl(allowed);
+  const prevCache = dirToEffectPkgMetaCache;
+  dirToEffectPkgMetaCache = new Map();
+  try {
+    return checkEffectDuplicateInstancesImpl(allowed);
+  } finally {
+    dirToEffectPkgMetaCache = prevCache;
+  }
 };
 
 export const inspectDuplicateEffectHookStateForTest = () =>
