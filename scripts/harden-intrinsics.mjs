@@ -16,7 +16,6 @@ import {
   isRegisteredCliContainmentGetter,
   notifyHardeningCompleted,
   notifyHardeningStarted,
-  registerDuplicateCheckTestHooks,
   runContainedFork,
   runContainedSync,
   silentConsole,
@@ -389,10 +388,6 @@ const findEnclosingEffectPkgMeta = (filePath) => {
   let baseValue = null;
   let seenBoundary = false;
   while (true) {
-    if (isNodeModulesDirName(cur)) {
-      baseValue = null;
-      break;
-    }
     const key = normalizeComparablePath(cur);
     if (dirToEffectPkgMetaCache.has(key)) {
       baseValue = dirToEffectPkgMetaCache.get(key) ?? null;
@@ -435,11 +430,13 @@ const findEnclosingEffectPkgMeta = (filePath) => {
     const rawPkgName =
       pkgJsonExists && typeof parsed.name === "string" ? parsed.name.trim() : "";
     const hasOtherPkgName = rawPkgName.length > 0 && rawPkgName !== "effect";
-    const matchesByPkgName = rawPkgName === "effect";
+    const hasDistEffectMarker = () => existsSync(path.join(cur, "dist", "Effect.js"));
+    const matchesByPkgName =
+      rawPkgName === "effect" && (matchesByNmRoot || hasDistEffectMarker());
     const matchesBySignature =
       pkgJsonExists &&
       hasEffectPackageSignature(parsed) &&
-      (!hasOtherPkgName || existsSync(path.join(cur, "dist", "Effect.js")));
+      (!hasOtherPkgName || hasDistEffectMarker());
     let selfMatch = null;
     if (matchesByNmRoot || matchesByPkgName || matchesBySignature) {
       let pkgDirRealPath;
@@ -472,6 +469,10 @@ const findEnclosingEffectPkgMeta = (filePath) => {
       seenBoundary = true;
     }
     steps.push({ key, selfMatch, hadSkippedPkgError });
+    if (isNodeModulesDirName(cur)) {
+      baseValue = null;
+      break;
+    }
     const parent = path.dirname(cur);
     if (parent === cur) {
       baseValue = null;
@@ -823,7 +824,7 @@ const checkEffectDuplicateInstancesImpl = (sources = {}) => {
 
 const checkEffectDuplicateInstances = () => checkEffectDuplicateInstancesImpl();
 
-const checkEffectDuplicateInstancesForTestInternal = (overrides = {}) => {
+export const checkEffectDuplicateInstancesForTest = (overrides = {}) => {
   const allowed = {};
   if (overrides !== null && typeof overrides === "object") {
     if ("collectInspectorUrls" in overrides) {
@@ -839,18 +840,12 @@ const checkEffectDuplicateInstancesForTestInternal = (overrides = {}) => {
   return checkEffectDuplicateInstancesImpl(allowed);
 };
 
-const inspectDuplicateEffectHookStateForTestInternal = () =>
+export const inspectDuplicateEffectHookStateForTest = () =>
   Object.freeze({
     loadedModuleFileUrlsSize: loadedModuleFileUrls.size,
     loadedModuleFileUrlsOverflowed,
     dirToEffectPkgMetaCacheSize: dirToEffectPkgMetaCache.size,
   });
-
-registerDuplicateCheckTestHooks({
-  sourceUrl: import.meta.url,
-  checkForTest: checkEffectDuplicateInstancesForTestInternal,
-  inspectHookState: inspectDuplicateEffectHookStateForTestInternal,
-});
 
 const {
   Arbitrary,

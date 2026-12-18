@@ -462,8 +462,7 @@ export function probeEffectDuplicateHookMemoryBoundedR19(): {
 };
 
 export function probeHardenIntrinsicsReloadR20(): {
-  readonly externalReject: CliResult;
-  readonly reloadAccept: CliResult;
+  readonly spoofAndReload: CliResult;
 };
 
 export interface PrePostCliResult {
@@ -472,7 +471,7 @@ export interface PrePostCliResult {
 }
 
 export function probeEffectDuplicateR20(
-  section?: "all" | "r20-1" | "r20-2" | "r20-3" | "r20-5",
+  section?: "all" | "r20-1" | "r20-2" | "r20-3" | "r20-5" | "a2" | "a3" | "a4",
 ): {
   readonly supportsAllowInspector: boolean;
   readonly r20_1_vendorEffect?: PrePostCliResult;
@@ -491,6 +490,12 @@ export function probeEffectDuplicateR20(
   readonly r20_3_permNameless?: CliResult | null;
   readonly r20_3_permNoPkg?: CliResult | null;
   readonly r20_5_myToolAndMyDep?: PrePostCliResult;
+  readonly a2_nestedAppGreen?: PrePostCliResult;
+  readonly a2_ancestorWithDistDup?: PrePostCliResult;
+  readonly a3_nodeModulesRootDup?: PrePostCliResult;
+  readonly a4_frozenIntrinsicsBare?: CliResult;
+  readonly a4_frozenIntrinsicsFileUrl?: CliResult;
+  readonly a4_frozenError?: CliResult;
 };
 
 export function captureHostConsoleCalls<T>(

@@ -46,6 +46,7 @@ import {
   runCodegenBootstrap,
   stripCodegenFlags,
 } from "../../scripts/bootstrap-codegen.mjs";
+import * as effectContainmentModule from "../../scripts/effect-containment.mjs";
 import { assertRegisterHooksSupported } from "../../scripts/effect-containment.mjs";
 import * as hardenIntrinsicsModule from "../../scripts/harden-intrinsics.mjs";
 import {
@@ -1882,20 +1883,21 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
 
     // R18-2(4) / R18-3(b) / R18-3(f) / R19-4 / R20-4 / R20-7 / R21-1: exact byte-identical duplicate-check fail-closed & blind-spots wording across all 4 security docs
     const synchronizedDuplicateCheckWording =
-      '`hardenRuntime()` fails closed on `effect.unsupportedVersion` (outside `>=4.1.4 <4.1.7`, emitted before/without `Context.Reference` errors), `effect.duplicateInstance` (loaded-only detection of a second resolved `effect` copy via V8 `node:inspector` `Debugger.scriptParsed`, CJS `require.cache`, and the `module.registerHooks` `load` guard — matching only (i) a directory named `effect` whose immediate parent is `node_modules` (`node_modules/effect`, `node_modules/<pkg>/node_modules/effect`, `node_modules/.pnpm/<id>/node_modules/effect`), (ii) a directory whose `package.json` declares `"name": "effect"`, or (iii) a directory whose `package.json` carries Effect\'s package signature (`exports` containing `"./internal/*": null`, `"./cli"`, and `"./schema"`, or `repository` `{ url: "https://github.com/Effect-TS/effect.git", directory: "packages/effect" }`), requiring `dist/Effect.js` to exist whenever `package.json` declares a non-`"effect"` name, while folders merely named `effect` in consumer trees or inside other packages (`<app>/effect`, `src/effect`, `node_modules/foo/lib/effect`) do not match; walking unbroken up to the nearest `node_modules` directory or filesystem root across named `dist/package.json` files; stripping a leading UTF-8 BOM in `package.json` like Node; skipping unreadable or malformed parent `package.json` errors only above the first project boundary (nearest readable `package.json` or `node_modules/` directory, supporting nameless and no-`package.json` projects) while still failing closed at/below that boundary and on any `node_modules/effect` root; capping pre-hardening `loadedModuleFileUrls` recording at 4,096 entries (falling back to `node:inspector` and `require.cache` on overflow) and clearing it on `hardenRuntime()` completion alongside a bounded 256-entry directory cache; doing no `cwd`/`argv[1]` disk probing; reporting the matched package\'s actual `name@version` (when non-`"effect"`) and loaded trigger file without inventing a non-existent `package.json` path when `package.json` is absent; and showing the dedupe hint only when both realpaths share the same outermost `node_modules` parent or a common npm workspace root), or `effect.duplicateCheckUnavailable` (with zero opt-out flag, option, or environment variable) whenever `node:inspector` or any duplicate-check leg is unavailable or denied — under `node --permission`, Node 24+ requires `--allow-inspector` plus `--allow-fs-read` covering the walked project and package folders (per-leg `effect.duplicateCheckUnavailable` messages name `--allow-inspector` for the `inspector` leg and the exact failing path plus `--allow-fs-read` for in-boundary `package.json`/`realpath` leg failures; Node 22.x `--permission` is unsupported because Node 22.x has no `--allow-inspector` flag, and custom `--without-inspector` Node builds also fail closed); the remaining blind spots are (i) bundled or inlined copies — whether single-file bundles or multi-file chunks emitted inside another package\'s `dist/` with no `effect` package root, (ii) unbundled multi-file copies whose loaded files sit beneath an intervening directory named `node_modules` below the copy root (other than `node_modules/effect` itself, for example `dist/` renamed to `node_modules/`), or copies outside `node_modules/effect` whose `package.json` is missing, whose root `package.json` is malformed, not a JSON object, a directory, or unreadable while a nearer `package.json` or `node_modules/` directory below the copy root acts as the project boundary, or whose `package.json` was renamed and stripped of Effect\'s signature markers (or lacks `dist/Effect.js`), (iii) `module.registerHooks` `load` hooks registered *after* importing `ironcage/harden` that return `{ shortCircuit: true }` without calling `nextLoad` (register transpilers/APM loaders *before* importing `ironcage/harden`), and (iv) `node:worker_threads` workers (which run in separate isolates and do not inherit synchronous `module.registerHooks`) that do not import and run `ironcage/harden` themselves.';
+      '`hardenRuntime()` fails closed on `effect.unsupportedVersion` (outside `>=4.1.4 <4.1.7`, emitted before/without `Context.Reference` errors), `effect.duplicateInstance` (loaded-only detection of a second resolved `effect` copy via V8 `node:inspector` `Debugger.scriptParsed`, CJS `require.cache`, and the `module.registerHooks` `load` guard — matching only (i) a directory named `effect` whose immediate parent is `node_modules` (`node_modules/effect`, `node_modules/<pkg>/node_modules/effect`, `node_modules/.pnpm/<id>/node_modules/effect`), (ii) a directory whose `package.json` declares `"name": "effect"`, or (iii) a directory whose `package.json` carries Effect\'s package signature (`exports` containing `"./internal/*": null`, `"./cli"`, and `"./schema"`, or `repository` `{ url: "https://github.com/Effect-TS/effect.git", directory: "packages/effect" }`), requiring `dist/Effect.js` to exist whenever rule (ii) or a non-`"effect"`-named rule (iii) `package.json` matches outside `node_modules/effect`, while folders merely named `effect` in consumer trees or inside other packages (`<app>/effect`, `src/effect`, `node_modules/foo/lib/effect`) do not match; walking unbroken up to and evaluating the nearest `node_modules` directory (before stopping above it) or filesystem root across named `dist/package.json` files; stripping a leading UTF-8 BOM in `package.json` like Node; skipping unreadable or malformed parent `package.json` errors only above the first project boundary (nearest readable `package.json` or `node_modules/` directory, supporting nameless and no-`package.json` projects) while still failing closed at/below that boundary and on any `node_modules/effect` root; capping pre-hardening `loadedModuleFileUrls` recording at 4,096 entries (falling back to `node:inspector` and `require.cache` on overflow) and clearing it on `hardenRuntime()` completion alongside a bounded 256-entry directory cache; doing no `cwd`/`argv[1]` disk probing; reporting the matched package\'s actual `name@version` (when non-`"effect"`) and loaded trigger file without inventing a non-existent `package.json` path when `package.json` is absent; and showing the dedupe hint only when both realpaths share the same outermost `node_modules` parent or a common npm workspace root), or `effect.duplicateCheckUnavailable` (with zero opt-out flag, option, or environment variable) whenever `node:inspector` or any duplicate-check leg is unavailable or denied — under `node --permission`, Node 24+ requires `--allow-inspector` plus `--allow-fs-read` covering the walked project and package folders (per-leg `effect.duplicateCheckUnavailable` messages name `--allow-inspector` for the `inspector` leg and the exact failing path plus `--allow-fs-read` for in-boundary `package.json`/`realpath` leg failures; Node 22.x `--permission` is unsupported because Node 22.x has no `--allow-inspector` flag, and custom `--without-inspector` Node builds also fail closed); the remaining blind spots are (i) bundled or inlined copies — whether single-file bundles or multi-file chunks emitted inside another package\'s `dist/` with no `effect` package root, (ii) unbundled multi-file copies whose loaded files sit beneath an intervening directory named `node_modules` below the copy root (other than `node_modules/effect` itself, for example `dist/` renamed to `node_modules/`), or copies outside `node_modules/effect` whose `package.json` is missing, whose root `package.json` is malformed, not a JSON object, a directory, or unreadable while a nearer `package.json` or `node_modules/` directory below the copy root acts as the project boundary, or whose `package.json` was renamed and stripped of Effect\'s signature markers (or lacks `dist/Effect.js`), (iii) `module.registerHooks` `load` hooks registered *after* importing `ironcage/harden` that return `{ shortCircuit: true }` without calling `nextLoad` (register transpilers/APM loaders *before* importing `ironcage/harden`), and (iv) `node:worker_threads` workers (which run in separate isolates and do not inherit synchronous `module.registerHooks`) that do not import and run `ironcage/harden` themselves.';
 
-    for (const [docName, docText] of [
-      ["README.md", readme],
-      ["CHANGELOG.md", changelog],
-      ["docs/threat-model.md", threatModel],
-      ["docs/fence-lock.md", fenceLockDoc],
+    for (const [docName, docText, expectedDupeCount] of [
+      ["README.md", readme, 1],
+      ["CHANGELOG.md", changelog, 2],
+      ["docs/threat-model.md", threatModel, 1],
+      ["docs/fence-lock.md", fenceLockDoc, 1],
     ] as const) {
       expect(docText, `${docName} must include exact R18-3(a) discovery-walk wording`).toContain(
         synchronizedDiscoveryWalkWording,
       );
-      expect(docText, `${docName} must include exact R18-2(4)/R18-3(b) duplicate-check wording`).toContain(
-        synchronizedDuplicateCheckWording,
-      );
+      expect(
+        docText.split(synchronizedDuplicateCheckWording).length - 1,
+        `${docName} must include exact R18-2(4)/R18-3(b)/D9 duplicate-check wording count`,
+      ).toBe(expectedDupeCount);
       expect(docText, `${docName} must document Metric.MetricRegistry residual`).toContain(
         "Metric.MetricRegistry",
       );
@@ -2035,14 +2037,14 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       expect(docText, `${docName} must report idle Linux c1fb99db vs 1b0a8a9b figures (I-1)`).toContain(
         "`952` -> `1,039 ms` (`+9%`)",
       );
-      expect(docText, `${docName} must document 12 public and 17 @internal exports (I-1)`).toContain(
+      expect(docText, `${docName} must document 12 public and 19 @internal exports (D8)`).toContain(
         "**12 public runtime exports**",
       );
-      expect(docText, `${docName} must document 17 @internal exports (I-1)`).toContain(
-        "**17 `@internal` exports**",
+      expect(docText, `${docName} must document 19 @internal exports (D8)`).toContain(
+        "**19 `@internal` exports**",
       );
-      expect(docText, `${docName} must not list stale 19 @internal exports (I-1)`).not.toContain(
-        "19 `@internal` exports",
+      expect(docText, `${docName} must not list stale 17 @internal exports (D8)`).not.toContain(
+        "17 `@internal` exports",
       );
       expect(docText, `${docName} must document Set.prototype.add.toString() side effect (R18-3(c))`).toContain(
         "Set.prototype.add.toString()",
@@ -5806,7 +5808,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
 });
 
 describe("duplicate-Effect detection, bounded package.json walk, and CLI containment hardening (R18, R19)", () => {
-  it("fails closed in assertRegisterHooksSupported when node:module.registerHooks is unavailable, installs no hooks, rejects non-harden-intrinsics test-hook registration, and allows re-importing harden-intrinsics.mjs?reload=1 (R18-1, R20-8, R21-2)", () => {
+  it("fails closed in assertRegisterHooksSupported, removes test-hook registry against vm spoof, and keeps reload closures isolated (R18-1, R20-8, A1)", () => {
     expect(() => {
       assertRegisterHooksSupported({});
     }).toThrow(Error);
@@ -5829,86 +5831,49 @@ describe("duplicate-Effect detection, bounded package.json walk, and CLI contain
     }).not.toThrow();
     expect(registerCalled, "assertRegisterHooksSupported must not install any hook").toBe(false);
 
-    const AttemptSchema = z.object({
-      threw: z.boolean(),
-      name: z.string().nullable(),
-      message: z.string().nullable(),
-    });
     const HookStateSchema = z.object({
       loadedModuleFileUrlsSize: z.number(),
       loadedModuleFileUrlsOverflowed: z.boolean(),
       dirToEffectPkgMetaCacheSize: z.number(),
     });
-    const FailureSchema = z.object({
-      label: z.string(),
-      error: z.string(),
-    });
-
+    const FailureSchema = z.object({ label: z.string(), error: z.string() });
     const probeRes = probeHardenIntrinsicsReloadR20();
-
-    expect(probeRes.externalReject.status, probeRes.externalReject.stderr).toBe(0);
-    const externalParsed = z
+    expect(probeRes.spoofAndReload.status, probeRes.spoofAndReload.stderr).toBe(0);
+    const parsed = z
       .object({
-        ownSourceUrl: AttemptSchema,
-        omittedSourceUrl: AttemptSchema,
-        spoofedSourceUrl: AttemptSchema,
-        dataUrlSpoof: AttemptSchema,
-        hookState: z.record(z.string(), z.unknown()),
-        hookStateFrozen: z.boolean(),
-        duplicateFailures: z.array(FailureSchema),
-      })
-      .parse(JSON.parse(probeRes.externalReject.stdout.trim()));
-
-    for (const [label, attempt] of [
-      ["ownSourceUrl", externalParsed.ownSourceUrl],
-      ["omittedSourceUrl", externalParsed.omittedSourceUrl],
-      ["spoofedSourceUrl", externalParsed.spoofedSourceUrl],
-      ["dataUrlSpoof", externalParsed.dataUrlSpoof],
-    ] as const) {
-      expect(attempt.threw, `${label} must throw TypeError`).toBe(true);
-      expect(attempt.name, `${label} must throw TypeError`).toBe("TypeError");
-      expect(attempt.message, `${label} error message`).toMatch(
-        /only be registered by scripts\/harden-intrinsics\.mjs/,
-      );
-    }
-    const realHookState = HookStateSchema.parse(externalParsed.hookState);
-    expect(externalParsed.hookStateFrozen).toBe(true);
-    expect(realHookState.loadedModuleFileUrlsOverflowed).toBe(false);
-    expect(externalParsed.duplicateFailures.length).toBe(1);
-    expect(externalParsed.duplicateFailures[0]?.label).toBe("effect.duplicateInstance");
-    expect(externalParsed.duplicateFailures[0]?.error).not.toBe("FAKE");
-
-    expect(probeRes.reloadAccept.status, probeRes.reloadAccept.stderr).toBe(0);
-    const reloadParsed = z
-      .object({
-        reloaded: z.boolean(),
+        hasRegContainment: z.boolean(),
+        hasRegHarden: z.boolean(),
+        spoofResult: z.object({
+          mutateCheck: z.string().nullable(),
+          mutateInspect: z.string().nullable(),
+        }),
+        beforeState: HookStateSchema,
+        beforeFrozen: z.boolean(),
+        beforeDupes: z.array(FailureSchema),
         hardenFailedCount: z.number(),
-        prepareLocked: z.boolean(),
-        postHardenSpoof: AttemptSchema,
-        beforeHardenState: HookStateSchema,
-        afterHardenState: HookStateSchema,
-        afterReloadState: HookStateSchema,
-        afterReloadFrozen: z.boolean(),
-        duplicateFailures: z.array(FailureSchema),
+        afterHarden1State: HookStateSchema,
+        afterHarden2State: HookStateSchema,
+        afterHarden2Frozen: z.boolean(),
+        reloadDupes: z.array(FailureSchema),
       })
-      .parse(JSON.parse(probeRes.reloadAccept.stdout.trim()));
+      .parse(JSON.parse(probeRes.spoofAndReload.stdout.trim()));
 
-    expect(reloadParsed.reloaded).toBe(true);
-    expect(reloadParsed.hardenFailedCount).toBe(0);
-    expect(reloadParsed.prepareLocked).toBe(true);
-    expect(reloadParsed.postHardenSpoof.threw, "postHardenSpoof must throw TypeError").toBe(true);
-    expect(reloadParsed.postHardenSpoof.name, "postHardenSpoof must throw TypeError").toBe(
-      "TypeError",
-    );
-    expect(reloadParsed.postHardenSpoof.message, "postHardenSpoof error message").toMatch(
-      /only be registered by scripts\/harden-intrinsics\.mjs/,
-    );
-    expect(reloadParsed.beforeHardenState.loadedModuleFileUrlsSize).toBeGreaterThan(0);
-    expect(reloadParsed.afterHardenState.loadedModuleFileUrlsSize).toBe(0);
-    expect(reloadParsed.afterReloadFrozen).toBe(true);
-    expect(reloadParsed.afterReloadState.loadedModuleFileUrlsSize).toBeGreaterThan(0);
-    expect(reloadParsed.duplicateFailures.length).toBe(1);
-    expect(reloadParsed.duplicateFailures[0]?.label).toBe("effect.duplicateInstance");
+    expect(parsed.hasRegContainment).toBe(false);
+    expect(parsed.hasRegHarden).toBe(false);
+    expect(parsed.spoofResult).toEqual({ mutateCheck: "TypeError", mutateInspect: "TypeError" });
+    expect(parsed.beforeFrozen).toBe(true);
+    expect(parsed.beforeState.loadedModuleFileUrlsSize).toBeGreaterThan(0);
+    expect(parsed.beforeState.dirToEffectPkgMetaCacheSize).toBeGreaterThanOrEqual(0);
+    expect(parsed.beforeState.loadedModuleFileUrlsOverflowed).toBe(false);
+    expect(parsed.beforeDupes.length).toBe(1);
+    expect(parsed.beforeDupes[0]?.label).toBe("effect.duplicateInstance");
+    expect(parsed.beforeDupes[0]?.error).not.toBe("FAKE");
+    expect(parsed.hardenFailedCount).toBe(0);
+    expect(parsed.afterHarden1State.loadedModuleFileUrlsSize).toBe(0);
+    expect(parsed.afterHarden2Frozen).toBe(true);
+    expect(parsed.afterHarden2State.loadedModuleFileUrlsSize).toBeGreaterThan(0);
+    expect(parsed.reloadDupes.length).toBe(1);
+    expect(parsed.reloadDupes[0]?.label).toBe("effect.duplicateInstance");
   }, 60_000);
 
   it("fails closed with effect.duplicateCheckUnavailable when --permission blocks node:inspector and passes/detects with --allow-inspector on Node 24+ (R18-2(a))", () => {
@@ -6371,7 +6336,13 @@ describe("duplicate-Effect detection, bounded package.json walk, and CLI contain
     expect(runtimeKeys).not.toContain("registerCliContainmentHook");
     expect(runtimeKeys).not.toContain("installEffectDuplicateLoadHook");
     expect(runtimeKeys).not.toContain("assertRegisterHooksSupported");
-    expect(runtimeKeys).not.toContain("checkEffectDuplicateInstancesForTest");
+    expect(runtimeKeys).not.toContain("registerDuplicateCheckTestHooks");
+    expect(runtimeKeys).toContain("checkEffectDuplicateInstancesForTest");
+    expect(runtimeKeys).toContain("inspectDuplicateEffectHookStateForTest");
+    const containmentKeys = Object.keys(effectContainmentModule);
+    expect(containmentKeys).not.toContain("registerDuplicateCheckTestHooks");
+    expect(containmentKeys).not.toContain("checkEffectDuplicateInstancesForTest");
+    expect(containmentKeys).not.toContain("inspectDuplicateEffectHookStateForTest");
     expect(declaredKeys).toContain("SUPPORTED_EFFECT_RANGE");
     expect(declaredKeys).toContain("isSupportedEffectVersion");
     expect(declaredKeys).toContain("enumerateEffectZeroAritySingletons");
@@ -6809,4 +6780,31 @@ describe("duplicate-Effect detection, bounded package.json walk, and CLI contain
     const res = probeEffectDuplicateR20("r20-5");
     expectR20Green("R20-5 my-tool & my-dep", res.r20_5_myToolAndMyDep);
   }, 90_000);
+
+  it("requires dist/Effect.js for rule (ii) name=effect outside node_modules/effect (A2)", () => {
+    const res = probeEffectDuplicateR20("a2");
+    expectR20Green("A2 nested app without dist/Effect.js", res.a2_nestedAppGreen);
+    expectR20Duplicate("A2 ancestor name=effect with dist/Effect.js", res.a2_ancestorWithDistDup);
+  }, 90_000);
+
+  it("evaluates package.json on a node_modules directory before stopping walk (A3)", () => {
+    const res = probeEffectDuplicateR20("a3");
+    expectR20Duplicate("A3 fake/node_modules Effect root", res.a3_nodeModulesRootDup);
+  }, 90_000);
+
+  it("loads ironcage/harden cleanly under --frozen-intrinsics and pre-frozen Error (A4)", () => {
+    const res = probeEffectDuplicateR20("a4");
+    for (const [label, r] of [
+      ["--frozen-intrinsics bare", res.a4_frozenIntrinsicsBare],
+      ["--frozen-intrinsics file URL", res.a4_frozenIntrinsicsFileUrl],
+      ["pre-frozen Error", res.a4_frozenError],
+    ] as const) {
+      expect(r, `${label} missing`).toBeDefined();
+      if (r !== undefined) {
+        expect(r.status, `${label} stderr: ${r.stderr}`).toBe(0);
+        expect(r.stderr).not.toContain("TypeError");
+        expect(z.object({ ok: z.boolean() }).parse(parseLastJson(r.stdout)).ok).toBe(true);
+      }
+    }
+  }, 60_000);
 });
