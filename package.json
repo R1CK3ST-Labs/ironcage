@@ -73,6 +73,7 @@
     "docs/examples",
     "docs/fence-lock.md",
     "docs/reviewer.md",
+    "docs/runtime-hardening.md",
     "docs/threat-model.md",
     "docs/walkthrough.md",
     "eslint.config.mjs",
