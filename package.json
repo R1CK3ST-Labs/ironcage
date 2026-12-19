@@ -96,7 +96,7 @@
     "@types/node": "^26.6.6",
     "effect": "4.1.4",
     "eslint": "^10.14.0",
-    "eslint-plugin-ai-guard": "^1.4.3",
+    "eslint-plugin-ai-guard": "^1.4.10",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.72.1",
     "vitest": "^5.0.5"
