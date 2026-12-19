@@ -94,7 +94,7 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.6",
-    "effect": "4.1.4",
+    "effect": "4.1.6",
     "eslint": "^10.14.0",
     "eslint-plugin-ai-guard": "^1.4.3",
     "typescript": "^6.0.3",
