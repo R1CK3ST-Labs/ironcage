@@ -25,3 +25,11 @@ commits = ["4798f9263cf163162f810cb73872b518121c339d"]
 paths = ['''^tests/review/cli-harness\.mjs$''']
 regexTarget = "line"
 regexes = ['''^\s*keyRenamed:\s*runSub\(makeCase\('Effect\.spanAnnotations\.key = "ironcage/ForgedKey";'\)\),?\s*$''']
+
+[[allowlists]]
+description = "SHA-256 file checksum entry for src/capabilities/secret-exec.ts in fence.lock.json."
+condition = "AND"
+paths = ['''^fence\.lock\.json$''']
+regexTarget = "line"
+regexes = ['''^\s*"src/capabilities/secret-exec\.ts":\s*"[0-9a-f]{64}",?\s*$''']
+

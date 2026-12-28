@@ -44,6 +44,31 @@ jobs:
       - name: Verify fence lock
         run: npm run verify-fence
 
+      - name: Warn on fence lock drift vs base branch
+        if: github.event_name == 'pull_request' && matrix.node-version == 22
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags --depth=1 origin "${BASE_REF}"
+          node --input-type=module <<'EOF'
+          import { execFileSync } from "node:child_process";
+          import { readFileSync } from "node:fs";
+          const base = process.env.BASE_REF;
+          let baseFiles = {};
+          try {
+            baseFiles = JSON.parse(execFileSync("git", ["show", `origin/${base}:fence.lock.json`], { encoding: "utf8" })).files ?? {};
+          } catch { process.exit(0); }
+          const headFiles = JSON.parse(readFileSync("fence.lock.json", "utf8")).files ?? {};
+          for (const f of new Set([...Object.keys(baseFiles), ...Object.keys(headFiles)])) {
+            if (!(f in headFiles)) console.log(`::warning file=${f}::Locked fence file removed vs ${base}`);
+            else if (!(f in baseFiles)) console.log(`::warning file=${f}::New locked fence file added vs ${base}`);
+            else if (baseFiles[f] !== headFiles[f]) console.log(`::warning file=${f}::Locked fence file changed vs ${base} (code-owner review required)`);
+          }
+          for (const f of execFileSync("git", ["diff", "--name-only", `origin/${base}`, "HEAD", "--", "scripts/verify-fence.mjs", "scripts/fence-invariants.mjs"], { encoding: "utf8" }).trim().split(/\r?\n/).filter(Boolean)) {
+            console.log(`::warning file=${f}::Fence verifier modified vs ${base} (code-owner review required)`);
+          }
+          EOF
+
   secrets:
     name: gitleaks
     runs-on: ubuntu-latest
@@ -162,7 +187,7 @@ jobs:
 
           execFileSync(
             "npm",
-            ["install", "--no-save", `effect@${resolved}`],
+            ["install", "--no-save", "--ignore-scripts", `effect@${resolved}`],
             { stdio: "inherit" },
           );
           const ls = spawnSync("npm", ["ls", "effect"], { stdio: "inherit" });
