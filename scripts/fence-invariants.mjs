@@ -66,6 +66,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 export const LOCK_FILES = [
   ".github/CODEOWNERS",
+  ".github/dependabot.yml",
   ".github/workflows/ci.yml",
   ".github/workflows/review.yml",
   ".gitleaks.toml",
@@ -103,6 +104,21 @@ export const LOCK_FILES = [
   "tsconfig.build.json",
   "tsconfig.json",
   "vitest.config.mjs",
+  "scripts/bootstrap-codegen.d.mts",
+  "scripts/bootstrap-harden.d.mts",
+  "scripts/cli-gate.d.mts",
+  "scripts/cli-review.d.mts",
+  "scripts/fence-invariants.d.mts",
+  "scripts/fence-policy.d.mts",
+  "scripts/load-checklist.d.mts",
+  "src/capabilities/llm-http.ts",
+  "src/capabilities/logger.ts",
+  "src/capabilities/reachability.ts",
+  "src/capabilities/secret-exec.ts",
+  "src/decision/provider.ts",
+  "src/review/llm-provider.ts",
+  "src/security/audit.ts",
+  "src/security/redact.ts",
 ];
 
 const TOOLCHAIN_LOCK_PACKAGES = [
@@ -394,13 +410,54 @@ const walkSourceTree = (dir, repoRoot, problems) => {
   }
 };
 
+const EXACT_CAPABILITY_FILES = ["llm-http.ts", "logger.ts", "reachability.ts", "secret-exec.ts"];
+const SKIP_WALK_DIRS = new Set([".git", "node_modules", "dist", "coverage"]);
+
+const walkRepoTree = (dir, repoRoot, problems) => {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue;
+    const fullPath = path.join(dir, entry.name);
+    const rel = path.relative(repoRoot, fullPath).replaceAll("\\", "/");
+    if (entry.isDirectory()) {
+      if (!SKIP_WALK_DIRS.has(entry.name)) walkRepoTree(fullPath, repoRoot, problems);
+    } else if (entry.isFile()) {
+      if (/^eslint\.config\./i.test(entry.name) && rel !== "eslint.config.mjs") {
+        problems.push(`stray ESLint config outside root eslint.config.mjs: ${rel}`);
+      }
+      if ((rel.startsWith("scripts/") || rel.startsWith("tests/")) && /\.d\.[cm]?ts$/i.test(entry.name) && !LOCK_FILES.includes(rel)) {
+        problems.push(`unlisted declaration file outside LOCK_FILES: ${rel}`);
+      }
+    }
+  }
+};
+
 export const sourceTreeProblems = (repoRoot = root) => {
   const srcDir = path.join(repoRoot, "src");
-  if (!existsSync(srcDir)) {
-    return ["src/ directory is missing"];
-  }
+  if (!existsSync(srcDir)) return ["src/ directory is missing"];
   const problems = [];
   walkSourceTree(srcDir, repoRoot, problems);
+  walkRepoTree(repoRoot, repoRoot, problems);
+  const capsDir = path.join(srcDir, "capabilities");
+  if (existsSync(capsDir)) {
+    const seen = new Set();
+    for (const entry of readdirSync(capsDir, { withFileTypes: true })) {
+      if (entry.isSymbolicLink() || !entry.isFile() || !EXACT_CAPABILITY_FILES.includes(entry.name)) {
+        problems.push(`src/capabilities/ contains unlisted entry: src/capabilities/${entry.name}`);
+      } else seen.add(entry.name);
+    }
+    for (const req of EXACT_CAPABILITY_FILES) {
+      if (!seen.has(req)) problems.push(`src/capabilities/ is missing required file: src/capabilities/${req}`);
+    }
+  } else if (repoRoot === root) problems.push("src/capabilities/ directory is missing");
+  const wfDir = path.join(repoRoot, ".github", "workflows");
+  if (existsSync(wfDir)) {
+    for (const entry of readdirSync(wfDir, { withFileTypes: true })) {
+      const rel = `.github/workflows/${entry.name}`;
+      if (entry.isSymbolicLink() || !entry.isFile() || !LOCK_FILES.includes(rel)) {
+        problems.push(`.github/workflows/ contains unlisted entry: ${rel}`);
+      }
+    }
+  } else if (repoRoot === root) problems.push(".github/workflows/ directory is missing");
   return problems;
 };
 
@@ -630,7 +687,14 @@ export const capabilityExportProblems = (
     }
     const valueExports = readValueExports(filePath);
     const facade = Array.isArray(entry.auditedFacadeExports) ? entry.auditedFacadeExports : [];
-    const expectedFacade = entry.modulePath === "src/capabilities/llm-http" ? ["executeAuthorizedHttp"] : [];
+    const expectedFacade =
+      entry.modulePath === "src/capabilities/llm-http"
+        ? ["executeAuthorizedHttp"]
+        : entry.modulePath === "src/review/llm-provider"
+          ? ["completeReview"]
+          : entry.modulePath === "src/decision/provider"
+            ? ["executeDecision"]
+            : [];
     if (facade.length !== expectedFacade.length || !expectedFacade.every((n) => facade.includes(n))) {
       problems.push(`${entry.modulePath} auditedFacadeExports widened beyond ${expectedFacade.join(", ")}`);
     }
@@ -688,16 +752,32 @@ const checkImportPolicy = (label, rules, allowedImports, expectedAllowHttpLive, 
     if (!importGroups.has(group)) problems.push(`${label} host import ban is missing ${group}`);
   }
   for (const restriction of CAPABILITY_RUNNER_RESTRICTIONS) {
+    const expectedRestricted = restriction.importNames.filter((name) => !allowedImports.includes(name));
+    if (expectedRestricted.length === 0) {
+      continue;
+    }
     const match = importPatterns.find((p) => p !== null && typeof p === "object" && p.regex === restriction.regex);
     if (match === undefined) {
       problems.push(`${label} capability import ban is missing pattern ${restriction.regex}`);
       continue;
     }
     const restricted = Array.isArray(match.importNames) ? match.importNames : [];
-    for (const name of restriction.importNames) {
-      if (!allowedImports.includes(name) && !restricted.includes(name)) {
+    for (const name of expectedRestricted) {
+      if (!restricted.includes(name)) {
         problems.push(`${label} capability import ban for ${restriction.regex} is missing ${name}`);
       }
+    }
+  }
+  if (!allowedImports.includes("makeDecisionLayer")) {
+    const decisionBarrel = importPatterns.find(
+      (p) => p !== null && typeof p === "object" && p.regex === "(^|/)decision(/index)?(\\.[cm]?[jt]sx?)?$",
+    );
+    if (
+      decisionBarrel === undefined ||
+      !Array.isArray(decisionBarrel.importNames) ||
+      !decisionBarrel.importNames.includes("makeDecisionLayer")
+    ) {
+      problems.push(`${label} capability import ban is missing makeDecisionLayer barrel restriction`);
     }
   }
   if (severityOf(rules["fence/module-boundary"]) !== "error") {
@@ -719,7 +799,7 @@ const checkImportPolicy = (label, rules, allowedImports, expectedAllowHttpLive, 
   checkNamedImportsOption(label, mb, problems);
 };
 
-const checkTsAgentRules = (label, config, { allowPredicate = false, allowHttpLive = false } = {}, problems) => {
+const checkTsAgentRules = (label, config, { allowPredicate = false, allowHttpLive = false, allowDecisionLayer = false } = {}, problems) => {
   if (config.linterOptions?.noInlineConfig !== true) problems.push(`${label} must set linterOptions.noInlineConfig`);
   const unused = config.linterOptions?.reportUnusedDisableDirectives;
   if (unused !== "error" && unused !== 2) problems.push(`${label} must report unused disable directives as errors`);
@@ -731,7 +811,7 @@ const checkTsAgentRules = (label, config, { allowPredicate = false, allowHttpLiv
     "@typescript-eslint/no-unsafe-member-access", "@typescript-eslint/no-unsafe-return",
     "@typescript-eslint/consistent-type-assertions", "@typescript-eslint/ban-ts-comment",
     "@typescript-eslint/no-require-imports", "@typescript-eslint/no-implied-eval",
-    "@typescript-eslint/restrict-template-expressions",
+    "@typescript-eslint/restrict-template-expressions", "@typescript-eslint/method-signature-style",
     "no-restricted-syntax", "no-restricted-globals", "no-restricted-imports",
     "no-restricted-properties", "no-warning-comments",
     ...Object.keys(aiGuard.configs.strict.rules),
@@ -743,7 +823,10 @@ const checkTsAgentRules = (label, config, { allowPredicate = false, allowHttpLiv
     (o) => o !== null && typeof o === "object" && o.assertionStyle === "never",
   );
   if (!bansAssertions) problems.push(`${label} must set consistent-type-assertions to never`);
-  pushMissing(problems, `${label} restricted globals`, namedOptions(rules["no-restricted-globals"], "name"), AGENT_GLOBAL_NAMES);
+  if (!ruleOptions(rules["@typescript-eslint/method-signature-style"]).includes("property")) {
+    problems.push(`${label} must set @typescript-eslint/method-signature-style to property`);
+  }
+  pushMissing(problems, `${label} restricted globals`, namedOptions(rules["no-restricted-globals"], "name"), [...AGENT_GLOBAL_NAMES, "Buffer"]);
   const expectedSelectors = allowPredicate
     ? REQUIRED_SRC_SYNTAX_SELECTORS.filter((s) => !SYNTAX_TYPE_GUARD_EXEMPT_SELECTORS.includes(s))
     : REQUIRED_SRC_SYNTAX_SELECTORS;
@@ -770,7 +853,11 @@ const checkTsAgentRules = (label, config, { allowPredicate = false, allowHttpLiv
   if (severityOf(rules["fence/no-regexp-legacy-statics"]) !== "error") {
     problems.push(`${label} must error on fence/no-regexp-legacy-statics`);
   }
-  checkImportPolicy(label, rules, allowHttpLive ? ["HttpTransportLive"] : [], allowHttpLive, problems);
+  const allowedImports = [
+    ...(allowHttpLive ? ["HttpTransportLive"] : []),
+    ...(allowDecisionLayer ? ["makeDecisionLayer"] : []),
+  ];
+  checkImportPolicy(label, rules, allowedImports, allowHttpLive, problems);
 };
 
 const checkLoggerConfig = (logger, problems) => {
@@ -789,6 +876,9 @@ const checkCapabilityConfig = (cap, problems) => {
   const globals = namedOptions(rules["no-restricted-globals"], "name");
   if (!globals.includes("console") || !globals.includes("process") || !globals.includes("globalThis")) {
     problems.push("capabilities other than logger.ts must ban console, process, and globalThis");
+  }
+  if (globals.includes("Buffer")) {
+    problems.push("src/capabilities/ must not ban Buffer");
   }
   pushMissing(problems, "capability syntax selectors", namedOptions(rules["no-restricted-syntax"], "selector"), REQUIRED_SRC_SYNTAX_SELECTORS);
   if (severityOf(rules["no-restricted-imports"]) !== "off") problems.push("src/capabilities/ must stay exempt from host import ban");
@@ -861,7 +951,7 @@ const checkSrcJsConfig = (srcJs, problems) => {
   for (const id of ["no-console", "no-eval", "no-new-func", "no-implied-eval", "no-restricted-syntax", "no-restricted-globals", "no-restricted-imports", "no-restricted-properties"]) {
     if (severityOf(rules[id]) !== "error") problems.push(`src/__fence_probe__.mjs must error on ${id}`);
   }
-  pushMissing(problems, "src/__fence_probe__.mjs globals", namedOptions(rules["no-restricted-globals"], "name"), AGENT_GLOBAL_NAMES);
+  pushMissing(problems, "src/__fence_probe__.mjs globals", namedOptions(rules["no-restricted-globals"], "name"), [...AGENT_GLOBAL_NAMES, "Buffer"]);
   pushMissing(
     problems,
     "src/__fence_probe__.mjs syntax selectors",
@@ -1402,6 +1492,9 @@ export const codegenFlagProblems = (repoRoot = root) => {
       problems.push("package.json is not valid JSON");
     }
     const scripts = parsedPkg?.scripts;
+    if (typeof scripts?.lint !== "string" || !scripts.lint.includes("--config eslint.config.mjs")) {
+      problems.push("package.json scripts.lint must pass --config eslint.config.mjs");
+    }
     for (const name of ["review", "gate", "doctor"]) {
       const cmd = scripts?.[name];
       if (typeof cmd !== "string") {
@@ -3436,6 +3529,7 @@ export const fenceProblems = async (configLoader = requireConfig, repoRoot = roo
     ["src/capabilities/other.ts", (c) => checkCapabilityConfig(c, problems)],
     ["src/security/pii.ts", (c) => checkPiiConfig(c, problems)],
     ["src/shared/type-guards.ts", (c) => checkTsAgentRules("src/shared/type-guards.ts", c, { allowPredicate: true }, problems)],
+    ["src/decision/index.ts", (c) => checkTsAgentRules("src/decision/index.ts", c, { allowDecisionLayer: true }, problems)],
     ["src/decision/provider.ts", (c) => checkTsAgentRules("src/decision/provider.ts", c, { allowHttpLive: true }, problems)],
     ["src/review/llm-provider.ts", (c) => checkTsAgentRules("src/review/llm-provider.ts", c, { allowHttpLive: true }, problems)],
     ["eslint.config.mjs", (c) => checkConfigFile(c, problems)],

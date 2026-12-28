@@ -42,10 +42,19 @@ import {
 
 const srcTsFiles = ["src/**/*.{ts,tsx,mts,cts}"];
 const tsFiles = ["src/**/*.{ts,tsx,mts,cts}", "tests/**/*.{ts,tsx,mts,cts}"];
-const tsIgnores = ["scripts/**/*.d.{mts,cts}", "tests/**/*.d.{mts,cts}"];
+const tsIgnores = [
+  "scripts/bootstrap-codegen.d.mts", "scripts/bootstrap-harden.d.mts",
+  "scripts/cli-gate.d.mts", "scripts/cli-review.d.mts", "scripts/cli-runtime.d.mts",
+  "scripts/effect-containment.d.mts", "scripts/fence-constants.d.mts",
+  "scripts/fence-invariants.d.mts", "scripts/fence-policy.d.mts",
+  "scripts/harden-intrinsics.d.mts", "scripts/load-checklist.d.mts",
+  "tests/review/cli-harness.d.mts",
+];
 
 const globalMessage = (name) => {
   switch (name) {
+    case "Buffer":
+      return "Buffer is banned outside src/capabilities/. Use Uint8Array/TextEncoder or an audited capability.";
     case "console":
       return "Route logging through the Logger capability. console can leak classified values.";
     case "eval":
@@ -225,7 +234,7 @@ const srcHostImportGroup = [
   ]),
 ];
 
-const makeSrcRestrictedImports = (allowedLlmHttpImports = []) => [
+const makeSrcRestrictedImports = (allowedImports = []) => [
   "error",
   {
     patterns: [
@@ -234,13 +243,19 @@ const makeSrcRestrictedImports = (allowedLlmHttpImports = []) => [
         message:
           "Host module imports are banned outside src/capabilities/. Use an Effect capability.",
       },
-      ...CAPABILITY_RUNNER_RESTRICTIONS.map((restriction) => ({
-        regex: restriction.regex,
-        importNames: restriction.importNames.filter(
-          (name) => !allowedLlmHttpImports.includes(name),
-        ),
-        message: restriction.message,
-      })),
+      ...[
+        ...CAPABILITY_RUNNER_RESTRICTIONS,
+        {
+          regex: "(^|/)decision(/index)?(\\.[cm]?[jt]sx?)?$",
+          importNames: ["makeDecisionLayer"],
+          message: "makeDecisionLayer wires live HttpTransportLive; depend on DecisionProvider instead.",
+        },
+      ].flatMap((restriction) => {
+        const importNames = restriction.importNames.filter((name) => !allowedImports.includes(name));
+        return importNames.length === 0
+          ? []
+          : [{ regex: restriction.regex, importNames, message: restriction.message }];
+      }),
     ],
   },
 ];
@@ -269,7 +284,7 @@ export default tseslint.config(
   },
   {
     files: ["**/*.{ts,tsx,mts,cts,mjs,cjs,js,jsx}"],
-    ignores: ["scripts/**/*.d.{mts,cts}", "tests/**/*.d.{mts,cts}"],
+    ignores: tsIgnores,
     linterOptions: {
       noInlineConfig: true,
       reportUnusedDisableDirectives: "error",
@@ -360,6 +375,7 @@ export default tseslint.config(
       fence: fencePlugin,
     },
     rules: {
+      "@typescript-eslint/method-signature-style": ["error", "property"],
       "no-restricted-syntax": srcSyntaxBan,
       "fence/no-dynamic-computed-key": "error",
       "fence/no-builtin-mutation": "error",
@@ -381,6 +397,7 @@ export default tseslint.config(
       fence: fencePlugin,
     },
     rules: {
+      "no-restricted-globals": globalBan([...AGENT_GLOBAL_NAMES, "Buffer"]),
       "no-restricted-imports": srcRestrictedImports,
       "fence/module-boundary": makeModuleBoundaryRule(false),
       "fence/no-dynamic-computed-key": "error",
@@ -408,6 +425,12 @@ export default tseslint.config(
     rules: {
       "no-restricted-imports": httpWiringRestrictedImports,
       "fence/module-boundary": makeModuleBoundaryRule(true),
+    },
+  },
+  {
+    files: ["src/decision/index.ts"],
+    rules: {
+      "no-restricted-imports": makeSrcRestrictedImports(["makeDecisionLayer"]),
     },
   },
   {
@@ -442,7 +465,7 @@ export default tseslint.config(
       "no-eval": "error",
       "no-new-func": "error",
       "no-implied-eval": "error",
-      "no-restricted-globals": globalBan(AGENT_GLOBAL_NAMES),
+      "no-restricted-globals": globalBan([...AGENT_GLOBAL_NAMES, "Buffer"]),
       "no-restricted-properties": restrictedPropertiesRule,
       "no-restricted-syntax": [
         "error",
@@ -468,6 +491,7 @@ export default tseslint.config(
       fence: fencePlugin,
     },
     rules: {
+      "no-restricted-globals": globalBan(AGENT_GLOBAL_NAMES),
       "fence/module-boundary": makeModuleBoundaryRule(false, "capabilities-allowlist", false),
       "fence/no-regexp-legacy-statics": "error",
     },

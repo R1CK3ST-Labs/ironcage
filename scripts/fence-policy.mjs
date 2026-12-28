@@ -220,6 +220,22 @@ export const CAPABILITY_RUNNER_RESTRICTIONS = deepFreeze([
     message:
       "Depend on the Reachability service; scripts/ironcage.mjs wires the live layer.",
   },
+  {
+    modulePath: "src/review/llm-provider",
+    regex: "(^|/)llm-provider(\\.[cm]?[jt]sx?)?$",
+    importNames: ["makeReviewLayer"],
+    auditedFacadeExports: ["completeReview"],
+    message:
+      "makeReviewLayer wires live HttpTransportLive; depend on ReviewProvider instead.",
+  },
+  {
+    modulePath: "src/decision/provider",
+    regex: "(^|/)provider(\\.[cm]?[jt]sx?)?$",
+    importNames: ["makeDecisionLayer"],
+    auditedFacadeExports: ["executeDecision"],
+    message:
+      "makeDecisionLayer wires live HttpTransportLive; depend on DecisionProvider instead.",
+  },
 ]);
 
 export const HTTP_TRANSPORT_WIRING_FILES = deepFreeze([
@@ -316,10 +332,10 @@ export const SYNTAX_REFLECTION_SELECTORS = deepFreeze([
 ]);
 
 export const SYNTAX_SCHEMA_LAUNDERING_SELECTORS = deepFreeze([
-  "MemberExpression[computed=false][property.name=/^(custom|instanceof|instanceOf|function|config|globalRegistry|core|regexes|locales)$/]",
-  "MemberExpression[computed=true][property.value=/^(custom|instanceof|instanceOf|function|config|globalRegistry|core|regexes|locales)$/]",
-  "MemberExpression[computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked=/^(custom|instanceof|instanceOf|function|config|globalRegistry|core|regexes|locales)$/]",
-  "ObjectPattern > Property[key.name=/^(custom|instanceof|instanceOf|function|config|globalRegistry|core|regexes|locales)$/], ObjectPattern > Property[key.value=/^(custom|instanceof|instanceOf|function|config|globalRegistry|core|regexes|locales)$/]",
+  "MemberExpression[computed=false][property.name=/^(custom|instanceof|instanceOf|function|_function|config|globalRegistry|core|regexes|locales)$/]",
+  "MemberExpression[computed=true][property.value=/^(custom|instanceof|instanceOf|function|_function|config|globalRegistry|core|regexes|locales)$/]",
+  "MemberExpression[computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked=/^(custom|instanceof|instanceOf|function|_function|config|globalRegistry|core|regexes|locales)$/]",
+  "ObjectPattern > Property[key.name=/^(custom|instanceof|instanceOf|function|_function|config|globalRegistry|core|regexes|locales)$/], ObjectPattern > Property[key.value=/^(custom|instanceof|instanceOf|function|_function|config|globalRegistry|core|regexes|locales)$/]",
   "MemberExpression[computed=false][property.name=/^(declare|declareConstructor|declareRefinement)$/]",
   "MemberExpression[computed=true][property.value=/^(declare|declareConstructor|declareRefinement)$/]",
   "MemberExpression[computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked=/^(declare|declareConstructor|declareRefinement)$/]",
@@ -327,10 +343,10 @@ export const SYNTAX_SCHEMA_LAUNDERING_SELECTORS = deepFreeze([
 ]);
 
 export const SYNTAX_UNSAFE_MEMBER_SELECTORS = deepFreeze([
-  "MemberExpression[computed=false][property.name=/^(cast|unsafe.*|requestUnsafe)$/]",
-  "MemberExpression[computed=true][property.value=/^(cast|unsafe.*|requestUnsafe)$/]",
-  "MemberExpression[computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked=/^(cast|unsafe.*|requestUnsafe)$/]",
-  "ObjectPattern > Property[key.name=/^(cast|unsafe.*|requestUnsafe)$/], ObjectPattern > Property[key.value=/^(cast|unsafe.*|requestUnsafe)$/]",
+  "MemberExpression[computed=false][property.name=/^(cast|unsafe.*|.*Unsafe|allocUnsafeSlow|runSync|runPromise|runFork|runCallback|runSyncExit|runPromiseExit|runSyncWith|runPromiseWith|runForkWith|runCallbackWith)$/]",
+  "MemberExpression[computed=true][property.value=/^(cast|unsafe.*|.*Unsafe|allocUnsafeSlow|runSync|runPromise|runFork|runCallback|runSyncExit|runPromiseExit|runSyncWith|runPromiseWith|runForkWith|runCallbackWith)$/]",
+  "MemberExpression[computed=true][property.type='TemplateLiteral'][property.expressions.length=0][property.quasis.0.value.cooked=/^(cast|unsafe.*|.*Unsafe|allocUnsafeSlow|runSync|runPromise|runFork|runCallback|runSyncExit|runPromiseExit|runSyncWith|runPromiseWith|runForkWith|runCallbackWith)$/]",
+  "ObjectPattern > Property[key.name=/^(cast|unsafe.*|.*Unsafe|allocUnsafeSlow|runSync|runPromise|runFork|runCallback|runSyncExit|runPromiseExit|runSyncWith|runPromiseWith|runForkWith|runCallbackWith)$/], ObjectPattern > Property[key.value=/^(cast|unsafe.*|.*Unsafe|allocUnsafeSlow|runSync|runPromise|runFork|runCallback|runSyncExit|runPromiseExit|runSyncWith|runPromiseWith|runForkWith|runCallbackWith)$/]",
 ]);
 
 const EFFECT_LOG_METHODS_RE =
@@ -504,6 +520,7 @@ const checkCapabilityRestriction = ({
   context,
   node,
   resolved,
+  relFile,
   allowHttpTransportLiveImport,
   forbidHttpTransportLiveReexport,
   boundHttpTransportLocals,
@@ -511,9 +528,16 @@ const checkCapabilityRestriction = ({
   specifiers,
 }) => {
   const resolvedBase = resolved.replace(EXT_SUFFIX_RE, "");
-  const restriction = CAPABILITY_RUNNER_RESTRICTIONS.find(
-    (entry) => entry.modulePath === resolvedBase,
-  );
+  const restriction =
+    CAPABILITY_RUNNER_RESTRICTIONS.find((entry) => entry.modulePath === resolvedBase) ??
+    (resolvedBase === "src/decision/index" || resolvedBase === "src/decision"
+      ? {
+          modulePath: "src/decision/index",
+          importNames: ["makeDecisionLayer"],
+          message:
+            "makeDecisionLayer wires live HttpTransportLive; depend on DecisionProvider instead.",
+        }
+      : undefined);
   if (restriction === undefined) {
     return;
   }
@@ -545,6 +569,13 @@ const checkCapabilityRestriction = ({
     for (const item of specifiers) {
       const exported = exportedNameOf(item.local);
       if (exported === null || !restriction.importNames.includes(exported)) {
+        continue;
+      }
+      if (
+        relFile === "src/decision/index.ts" &&
+        restriction.modulePath === "src/decision/provider" &&
+        exported === "makeDecisionLayer"
+      ) {
         continue;
       }
       const msg =
@@ -643,6 +674,7 @@ const checkRelativeSpecifier = ({
       context,
       node,
       resolved,
+      relFile,
       allowHttpTransportLiveImport,
       forbidHttpTransportLiveReexport,
       boundHttpTransportLocals,
@@ -789,6 +821,66 @@ const checkPackageSpecifier = ({
       });
     }
   }
+};
+
+const MUTATOR_OBJECT_METHODS = new Set(["assign", "defineProperty", "defineProperties", "setPrototypeOf"]);
+const MUTATOR_REFLECT_METHODS = new Set(["defineProperty", "deleteProperty", "set", "setPrototypeOf"]);
+const staticPropOf = (m) => (!m.computed && m.property.type === "Identifier" ? m.property.name : staticStringOf(m.property));
+const unwrapSpread = (arg) => (arg === undefined || arg === null ? null : arg.type === "SpreadElement" ? arg.argument : arg);
+
+const classifyMutatorExpr = (expr, state, unwrap) => {
+  const u = unwrap(expr);
+  if (!u) return null;
+  if (u.type === "Identifier") {
+    return state.aliasedObjectMutators.has(u.name) ? "object" : state.aliasedReflectMutators.has(u.name) ? "reflect" : null;
+  }
+  if (u.type === "MemberExpression") {
+    const prop = staticPropOf(u);
+    const obj = unwrap(u.object);
+    if (obj?.type === "Identifier" && prop !== null) {
+      if (state.aliasedObjectLocals.has(obj.name) && MUTATOR_OBJECT_METHODS.has(prop)) return "object";
+      if (state.aliasedReflectLocals.has(obj.name) && MUTATOR_REFLECT_METHODS.has(prop)) return "reflect";
+    }
+    return null;
+  }
+  if (u.type === "CallExpression") {
+    const callee = unwrap(u.callee);
+    if (callee?.type === "MemberExpression" && staticPropOf(callee) === "bind") {
+      return classifyMutatorExpr(callee.object, state, unwrap);
+    }
+  }
+  return null;
+};
+
+const recordMutatorAlias = (lhs, rhs, state, unwrap) => {
+  if (lhs?.type !== "Identifier" || !rhs) return;
+  const u = unwrap(rhs);
+  if (u?.type === "Identifier") {
+    if (state.aliasedObjectLocals.has(u.name)) state.aliasedObjectLocals.add(lhs.name);
+    if (state.aliasedReflectLocals.has(u.name)) state.aliasedReflectLocals.add(lhs.name);
+  }
+  const kind = classifyMutatorExpr(u, state, unwrap);
+  if (kind === "object") state.aliasedObjectMutators.add(lhs.name);
+  else if (kind === "reflect") state.aliasedReflectMutators.add(lhs.name);
+};
+
+const extractMutatorCallTarget = (callNode, state, unwrap) => {
+  const callee = unwrap(callNode.callee);
+  if (!callee) return null;
+  if (classifyMutatorExpr(callee, state, unwrap) !== null) return unwrapSpread(callNode.arguments[0]);
+  if (callee.type === "MemberExpression") {
+    const borrow = staticPropOf(callee);
+    if ((borrow === "call" || borrow === "apply" || borrow === "bind") && classifyMutatorExpr(callee.object, state, unwrap) !== null) {
+      const arg1 = callNode.arguments[1];
+      if (!arg1) return null;
+      if (borrow === "apply") {
+        const arr = unwrap(arg1);
+        return arr?.type === "ArrayExpression" ? unwrapSpread(arr.elements[0]) : unwrapSpread(arg1);
+      }
+      return unwrapSpread(arg1);
+    }
+  }
+  return null;
 };
 
 const FORBIDDEN_COMPUTED_KEYS = new Set([
@@ -1357,29 +1449,72 @@ export const fencePlugin = deepFreeze({
           }
         };
 
+        const mutatorState = { aliasedObjectLocals, aliasedReflectLocals, aliasedObjectMutators, aliasedReflectMutators };
+        const localFns = new Map();
+        const fnNameByNode = new WeakMap();
+        const fnAliases = new Map();
+        const fnStack = [];
+        const localCalls = [];
+        const resolveFnTargets = (name) => {
+          let cur = name;
+          for (const seen = new Set(); fnAliases.has(cur) && !seen.has(cur); cur = fnAliases.get(cur)) seen.add(cur);
+          return localFns.get(cur);
+        };
+        const resolveEnclosingParam = (expr) => {
+          const u = unwrapChain(expr);
+          if (u?.type !== "Identifier") return null;
+          for (let i = fnStack.length - 1; i >= 0; i -= 1) {
+            const idx = fnStack[i].paramMap.get(u.name);
+            if (idx !== undefined) return { frame: fnStack[i], paramIdx: idx };
+          }
+          return null;
+        };
+        const enterFn = (fnNode) => {
+          const name = fnNode.id?.type === "Identifier" ? fnNode.id.name : fnNameByNode.get(fnNode);
+          const paramMap = new Map();
+          fnNode.params.forEach((p, i) => {
+            const id = p.type === "Identifier" ? p : p.type === "AssignmentPattern" && p.left.type === "Identifier" ? p.left : null;
+            if (id) paramMap.set(id.name, i);
+          });
+          const info = { paramMap, mutatedIndices: new Set(), forwarded: [] };
+          if (name !== undefined) (localFns.get(name) ?? localFns.set(name, []).get(name)).push(info);
+          fnStack.push(info);
+        };
+        const exitFn = () => { fnStack.pop(); };
         const checkWriteTarget = (reportNode, target) => {
+          const u = unwrapChain(target);
+          if (u?.type === "MemberExpression") {
+            const rootId = rootIdentifierOf(u.object);
+            const hit = rootId !== null ? resolveEnclosingParam(rootId) : null;
+            if (hit !== null) hit.frame.mutatedIndices.add(hit.paramIdx);
+          }
           if (isBuiltinOrPrototypeWriteTarget(target)) {
-            context.report({
-              node: reportNode,
-              message: "Mutating built-in globals or prototypes is banned in src/.",
-            });
+            context.report({ node: reportNode, message: "Mutating built-in globals or prototypes is banned in src/." });
           }
         };
 
         return {
+          FunctionDeclaration: enterFn,
+          "FunctionDeclaration:exit": exitFn,
+          FunctionExpression: enterFn,
+          "FunctionExpression:exit": exitFn,
+          ArrowFunctionExpression: enterFn,
+          "ArrowFunctionExpression:exit": exitFn,
           VariableDeclarator(node) {
             if (node.init === null || node.init === undefined) {
               return;
             }
-            if (node.init.type === "Identifier") {
-              if (aliasedObjectLocals.has(node.init.name) && node.id.type === "Identifier") {
-                aliasedObjectLocals.add(node.id.name);
-              }
-              if (aliasedReflectLocals.has(node.init.name) && node.id.type === "Identifier") {
-                aliasedReflectLocals.add(node.id.name);
-              }
-            }
+            recordMutatorAlias(node.id, node.init, mutatorState, unwrapChain);
             const unwrappedInit = unwrapChain(node.init);
+            if (
+              node.id.type === "Identifier" &&
+              (unwrappedInit?.type === "ArrowFunctionExpression" ||
+                unwrappedInit?.type === "FunctionExpression")
+            ) {
+              fnNameByNode.set(unwrappedInit, node.id.name);
+            } else if (node.id.type === "Identifier" && unwrappedInit?.type === "Identifier") {
+              fnAliases.set(node.id.name, unwrappedInit.name);
+            }
             if (
               unwrappedInit !== null &&
               (unwrappedInit.type === "Identifier" || unwrappedInit.type === "MemberExpression") &&
@@ -1410,6 +1545,7 @@ export const fencePlugin = deepFreeze({
             }
           },
           AssignmentExpression(node) {
+            recordMutatorAlias(node.left, node.right, mutatorState, unwrapChain);
             const lvalues = [];
             collectLvalues(node.left, lvalues);
             for (const target of lvalues) {
@@ -1441,35 +1577,45 @@ export const fencePlugin = deepFreeze({
             checkWriteTarget(node, node.argument);
           },
           CallExpression(node) {
-            const callee = unwrapChain(node.callee);
-            if (callee === null || callee === undefined) {
-              return;
+            const mutatorTarget = extractMutatorCallTarget(node, mutatorState, unwrapChain);
+            if (mutatorTarget !== null) {
+              const hit = resolveEnclosingParam(mutatorTarget);
+              if (hit !== null) hit.frame.mutatedIndices.add(hit.paramIdx);
+              if (isBuiltinOrPrototypeValue(mutatorTarget)) {
+                context.report({ node, message: "Mutating built-in globals or prototypes via Object/Reflect helpers is banned in src/." });
+              }
             }
-            let isBuiltinMutatorCall = false;
-            if (callee.type === "Identifier") {
-              isBuiltinMutatorCall =
-                aliasedObjectMutators.has(callee.name) || aliasedReflectMutators.has(callee.name);
-            } else if (callee.type === "MemberExpression") {
-              const methodName =
-                !callee.computed && callee.property.type === "Identifier"
-                  ? callee.property.name
-                  : staticStringOf(callee.property);
-              const obj = unwrapChain(callee.object);
-              if (obj?.type === "Identifier" && methodName !== null) {
-                if (aliasedObjectLocals.has(obj.name) && OBJECT_MUTATORS.has(methodName)) {
-                  isBuiltinMutatorCall = true;
-                } else if (aliasedReflectLocals.has(obj.name) && REFLECT_MUTATORS.has(methodName)) {
-                  isBuiltinMutatorCall = true;
+            const callee = unwrapChain(node.callee);
+            if (callee?.type === "Identifier") {
+              localCalls.push({ node, calleeName: callee.name, args: node.arguments });
+              if (fnStack.length > 0) {
+                node.arguments.forEach((arg, argIdx) => {
+                  if (arg.type === "SpreadElement") return;
+                  const hit = resolveEnclosingParam(arg);
+                  if (hit !== null) hit.frame.forwarded.push({ calleeName: callee.name, argIdx, paramIdx: hit.paramIdx });
+                });
+              }
+            }
+          },
+          "Program:exit"() {
+            for (let changed = true; changed; ) {
+              changed = false;
+              for (const list of localFns.values()) {
+                for (const fnInfo of list) {
+                  for (const { calleeName, argIdx, paramIdx } of fnInfo.forwarded) {
+                    if (resolveFnTargets(calleeName)?.some((t) => t.mutatedIndices.has(argIdx)) && !fnInfo.mutatedIndices.has(paramIdx)) {
+                      fnInfo.mutatedIndices.add(paramIdx);
+                      changed = true;
+                    }
+                  }
                 }
               }
             }
-            if (isBuiltinMutatorCall && node.arguments.length > 0) {
-              const target = node.arguments[0];
-              if (isBuiltinOrPrototypeValue(target)) {
-                context.report({
-                  node,
-                  message: "Mutating built-in globals or prototypes via Object/Reflect helpers is banned in src/.",
-                });
+            for (const call of localCalls) {
+              const targets = resolveFnTargets(call.calleeName);
+              if (!targets) continue;
+              if (call.args.some((arg, i) => targets.some((t) => t.mutatedIndices.has(i)) && isBuiltinOrPrototypeValue(unwrapSpread(arg)))) {
+                context.report({ node: call.node, message: "Passing built-in globals or prototypes to a mutating helper is banned in src/." });
               }
             }
           },
@@ -1544,7 +1690,71 @@ export const fencePlugin = deepFreeze({
           }
         };
 
+        const isEffectModuleType = (type, seen = new Set()) => {
+          if (!type || seen.has(type)) return false;
+          seen.add(type);
+          if (type.isUnionOrIntersection?.()) return Boolean(type.types?.some((t) => isEffectModuleType(t, seen)));
+          return ["gen", "succeed"].some((probe) => {
+            const prop = unwrapAlias(checker.getPropertyOfType(type, probe));
+            const decls = prop?.declarations ?? (prop?.valueDeclaration ? [prop.valueDeclaration] : []);
+            return decls.some((d) => EFFECT_MODULE_DECL_RE.test(d?.getSourceFile?.()?.fileName ?? ""));
+          });
+        };
+        const findStructuralBannedMember = (targetType, seen = new Set()) => {
+          if (!targetType || seen.has(targetType)) return null;
+          seen.add(targetType);
+          if ((targetType.flags & TS_TYPE_FLAGS.TypeParameter) !== 0) {
+            const base = checker.getBaseConstraintOfType?.(targetType);
+            if (base) return findStructuralBannedMember(base, seen);
+          }
+          if (targetType.isUnionOrIntersection?.()) {
+            for (const part of targetType.types ?? []) {
+              const hit = findStructuralBannedMember(part, seen);
+              if (hit !== null) return hit;
+            }
+            return null;
+          }
+          for (const prop of checker.getPropertiesOfType(targetType)) {
+            const name = prop.getName?.() ?? "";
+            if (!isBannedEffectMember(name) && !isBannedUnsafeMember(name)) continue;
+            const resolved = unwrapAlias(prop);
+            const decls = resolved?.declarations ?? (resolved?.valueDeclaration ? [resolved.valueDeclaration] : []);
+            if (decls.length > 0 && decls.every((d) => !EFFECT_MODULE_DECL_RE.test(d?.getSourceFile?.()?.fileName ?? ""))) {
+              return name;
+            }
+          }
+          return null;
+        };
+        const checkStructuralEffectEscape = (reportNode, exprNode, explicitTargetType) => {
+          if (!exprNode) return;
+          const tsExpr = services.esTreeNodeToTSNodeMap.get(exprNode);
+          if (!tsExpr || !isEffectModuleType(checker.getTypeAtLocation(tsExpr))) return;
+          const escaped = findStructuralBannedMember(explicitTargetType ?? checker.getContextualType(tsExpr));
+          if (escaped !== null) {
+            context.report({ node: reportNode, message: `Structural Effect escape via member '${escaped}' is banned in src/.` });
+          }
+        };
+        const checkCallArgsForStructuralEscape = (node) => {
+          for (const arg of node.arguments ?? []) {
+            if (arg.type !== "SpreadElement") checkStructuralEffectEscape(arg, arg, undefined);
+          }
+        };
         return {
+          VariableDeclarator(node) {
+            if (node.init && node.id.typeAnnotation) {
+              const tsId = services.esTreeNodeToTSNodeMap.get(node.id);
+              checkStructuralEffectEscape(node, node.init, tsId ? checker.getTypeAtLocation(tsId) : undefined);
+            }
+          },
+          AssignmentExpression(node) {
+            const tsLeft = services.esTreeNodeToTSNodeMap.get(node.left);
+            checkStructuralEffectEscape(node, node.right, tsLeft ? checker.getTypeAtLocation(tsLeft) : undefined);
+          },
+          CallExpression: checkCallArgsForStructuralEscape,
+          NewExpression: checkCallArgsForStructuralEscape,
+          ReturnStatement(node) { checkStructuralEffectEscape(node, node.argument, undefined); },
+          ArrowFunctionExpression(node) { if (node.body.type !== "BlockStatement") checkStructuralEffectEscape(node.body, node.body, undefined); },
+          "ObjectExpression > Property"(node) { checkStructuralEffectEscape(node.value, node.value, undefined); },
           MemberExpression(node) {
             const propName =
               !node.computed && node.property.type === "Identifier"
@@ -4908,6 +5118,7 @@ export const fencePlugin = deepFreeze({
               return;
             }
             const init = unwrapExpr(node.init);
+            recordMutatorAlias(node.id, init, { aliasedObjectLocals, aliasedReflectLocals, aliasedObjectMutators, aliasedReflectMutators }, unwrapExpr);
             if (init?.type === "Identifier" && node.id.type === "Identifier") {
               if (aliasedObjectLocals.has(init.name)) {
                 aliasedObjectLocals.add(node.id.name);
@@ -5236,6 +5447,7 @@ export const fencePlugin = deepFreeze({
           AssignmentExpression(node) {
             const rhs = unwrapExpr(node.right);
             const lhs = unwrapExpr(node.left);
+            recordMutatorAlias(lhs, rhs, { aliasedObjectLocals, aliasedReflectLocals, aliasedObjectMutators, aliasedReflectMutators }, unwrapExpr);
             if (rhs !== null && rhs !== undefined) {
               if (lhs?.type === "Identifier") {
                 const sym = getTsSymbol(lhs);
@@ -5421,11 +5633,7 @@ export const fencePlugin = deepFreeze({
                 });
               }
             }
-            let isMutatorCall = false;
-            if (callee.type === "Identifier") {
-              isMutatorCall =
-                aliasedObjectMutators.has(callee.name) || aliasedReflectMutators.has(callee.name);
-            } else if (callee.type === "MemberExpression") {
+            if (callee.type === "MemberExpression") {
               const methodName =
                 !callee.computed && callee.property.type === "Identifier"
                   ? callee.property.name
@@ -5594,17 +5802,13 @@ export const fencePlugin = deepFreeze({
                     }
                   }
                 }
-                if (aliasedObjectLocals.has(obj.name) && OBJECT_MUTATORS.has(methodName)) {
-                  isMutatorCall = true;
-                } else if (aliasedReflectLocals.has(obj.name) && REFLECT_MUTATORS.has(methodName)) {
-                  isMutatorCall = true;
-                }
               }
             }
-            if (isMutatorCall && node.arguments.length > 0) {
+            const mutatorTarget = extractMutatorCallTarget(node, { aliasedObjectLocals, aliasedReflectLocals, aliasedObjectMutators, aliasedReflectMutators }, unwrapExpr);
+            if (mutatorTarget !== null) {
               mutationSites.push({
                 reportNode: node,
-                targetNode: node.arguments[0],
+                targetNode: mutatorTarget,
                 message:
                   "Mutating imported bindings or Context service values via Object/Reflect helpers is banned in src/.",
               });
