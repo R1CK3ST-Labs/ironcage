@@ -2999,4 +2999,28 @@ describe("CSSv2 round 3 regressions (R4-1, R4-2, R4-3)", () => {
       `expected 0 fence/no-imported-member-mutation hits for local-only array borrow controls, got: ${JSON.stringify(benignHits)}`,
     ).toEqual([]);
   }, 60_000);
+
+  it("enforces v0.1.1 fence hardening for FENCE-F1 through FENCE-F5", async () => {
+    const cases: ReadonlyArray<readonly [string, string, string]> = [
+      ["FENCE-F1 structural Effect", 'import { Effect } from "effect";\ninterface R { readonly runSync: <A>(e: Effect.Effect<A>) => A; readonly log: (...a: readonly unknown[]) => Effect.Effect<void>; }\nconst r: R = Effect; export const x = r;\n', "fence/no-effect-escape"],
+      ["FENCE-F1 ctx.mapUnsafe", 'import { Context } from "effect";\nexport const m = Context.empty().mapUnsafe;\n', "no-restricted-syntax"],
+      ["FENCE-F2 makeReviewLayer", 'import { makeReviewLayer } from "./review/llm-provider.js";\nexport const fn = makeReviewLayer;\n', "no-restricted-imports"],
+      ["FENCE-F2 makeDecisionLayer provider", 'import { makeDecisionLayer } from "./decision/provider.js";\nexport const fn = makeDecisionLayer;\n', "no-restricted-imports"],
+      ["FENCE-F2 makeDecisionLayer index", 'import { makeDecisionLayer } from "./decision/index.js";\nexport const fn = makeDecisionLayer;\n', "no-restricted-imports"],
+      ["FENCE-F3 defineProperty alias", 'const dp = Object.defineProperty; dp(String.prototype, "x", { value: 1 }); export const ok = 1;\n', "fence/no-builtin-mutation"],
+      ["FENCE-F3 defineProperty.call", 'Object.defineProperty.call(Object, String.prototype, "x", { value: 1 }); export const ok = 1;\n', "fence/no-builtin-mutation"],
+      ["FENCE-F3 hijack(String.prototype)", 'function hijack(t: { x?: number }): void { t.x = 1; }\nhijack(String.prototype); export const ok = 1;\n', "fence/no-builtin-mutation"],
+      ["FENCE-F3 mutate(Effect.void)", 'import { Effect } from "effect";\nconst dp = Object.defineProperty;\nfunction mutate(x: unknown): void { if (typeof x === "object" && x !== null) dp(x, "x", { value: 1 }); }\nmutate(Effect.void); export const ok = 1;\n', "fence/no-imported-member-mutation"],
+      ["FENCE-F4 method signature", "export interface B { accept(v: string): void; }\n", "@typescript-eslint/method-signature-style"],
+      ["FENCE-F5 Buffer.allocUnsafe", "export const b = Buffer.allocUnsafe(8);\n", "no-restricted-globals"],
+      ["FENCE-F5 z._function()", 'import { z } from "zod";\nexport const f = z._function();\n', "no-restricted-syntax"],
+    ];
+    for (const [label, code, expectedRule] of cases) {
+      const hits = await lintSnippet("src/example.ts", code);
+      expect(hits.some((h) => h.ruleId === expectedRule), `${label}: ${JSON.stringify(hits)}`).toBe(true);
+    }
+    for (const f of ["src/security/pii.ts", "src/decision/index.ts", "src/capabilities/llm-http.ts", "src/capabilities/secret-exec.ts"]) {
+      expect(await lintExisting(f), `${f} must lint clean`).toEqual([]);
+    }
+  }, 60_000);
 });

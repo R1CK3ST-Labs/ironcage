@@ -225,6 +225,8 @@ describe("fence lock and capability export invariants (RT-6, RT-11)", () => {
         "src/capabilities/secret-exec.ts",
         "src/capabilities/llm-http.ts",
         "src/capabilities/reachability.ts",
+        "src/review/llm-provider.ts",
+        "src/decision/provider.ts",
       ]) {
         writeText(`${dir}/${rel}`, readRepoText(rel));
       }
@@ -295,12 +297,21 @@ describe("temporary file safety and .d. declaration ban (A2, RT-9)", () => {
     });
   });
 
-  it("rejects compound .d.x.ts files under src/ via sourceTreeProblems()", () => {
+  it("rejects compound .d.x.ts files, stray eslint configs, and unlisted capability/workflow/declaration files via sourceTreeProblems()", () => {
+    expect(sourceTreeProblems()).toEqual([]);
     withTempDir((dir) => {
       writeText(`${dir}/src/example.ts`, readRepoText("src/example.ts"));
       writeText(`${dir}/src/review/x.d.x.ts`, "declare const x: number;\n");
+      writeText(`${dir}/eslint.config.js`, "export default [];\n");
+      writeText(`${dir}/tests/unlisted.d.mts`, "export declare const x: number;\n");
+      writeText(`${dir}/src/capabilities/extra.ts`, "export const extra = 1;\n");
+      writeText(`${dir}/.github/workflows/extra.yml`, "name: extra\n");
       const problems = sourceTreeProblems(dir);
       expect(problems.some((p) => p.includes("src/review/x.d.x.ts"))).toBe(true);
+      expect(problems.some((p) => p.includes("eslint.config.js"))).toBe(true);
+      expect(problems.some((p) => p.includes("tests/unlisted.d.mts"))).toBe(true);
+      expect(problems.some((p) => p.includes("src/capabilities/extra.ts"))).toBe(true);
+      expect(problems.some((p) => p.includes(".github/workflows/extra.yml"))).toBe(true);
     });
   });
 });
@@ -319,6 +330,7 @@ describe("loaded-config and tests/ fence invariants (S4, RT-10)", () => {
       "src/capabilities/other.ts",
       "src/security/pii.ts",
       "src/shared/type-guards.ts",
+      "src/decision/index.ts",
       "src/decision/provider.ts",
       "src/review/llm-provider.ts",
       "eslint.config.mjs",
@@ -447,6 +459,7 @@ describe("round 3 package allowlist and audited exemption invariants (R4-1, R4-2
       "src/capabilities/other.ts",
       "src/security/pii.ts",
       "src/shared/type-guards.ts",
+      "src/decision/index.ts",
       "src/decision/provider.ts",
       "src/review/llm-provider.ts",
       "eslint.config.mjs",
@@ -464,6 +477,8 @@ describe("round 3 package allowlist and audited exemption invariants (R4-1, R4-2
         "src/capabilities/secret-exec.ts",
         "src/capabilities/llm-http.ts",
         "src/capabilities/reachability.ts",
+        "src/review/llm-provider.ts",
+        "src/decision/provider.ts",
         "src/shared/type-guards.ts",
       ]) {
         writeText(`${dir}/${rel}`, readRepoText(rel));
@@ -2105,12 +2120,12 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
       ).toContain(checkName);
     }
 
-    // R16-10 + I-5: 38 LOCK_FILES and side-effect-free fence-constants / neutral effect-containment docs
-    expect(fenceLockDoc, "docs/fence-lock.md must document 38 locked files").toContain(
-      "38 locked files (`LOCK_FILES`)",
+    // R16-10 + I-5 + v0.1.1: 54 LOCK_FILES and side-effect-free fence-constants / neutral effect-containment docs
+    expect(fenceLockDoc, "docs/fence-lock.md must document 54 locked files").toContain(
+      "54 locked files (`LOCK_FILES`)",
     );
     expect(changelog, "CHANGELOG.md must document 38 locked files").toContain("38 locked files");
-    expect(LOCK_FILES.length).toBe(38);
+    expect(LOCK_FILES.length).toBe(54);
     for (const [docName, docText] of [
       ["docs/fence-lock.md", fenceLockDoc],
       ["docs/threat-model.md", threatModel],
@@ -3942,7 +3957,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(valParsed.consumerReassign.threw).toBe(false);
     expect(valParsed.consumerCount).toBe(2);
 
-    // I-5 & I-4: scripts/*.d.mts and tests/review/cli-harness.d.mts are locked in LOCK_FILES (38 entries) and docs/fence-lock.md clarifies policy lock
+    // I-5 & I-4 + v0.1.1: scripts/*.d.mts and tests/review/cli-harness.d.mts are locked in LOCK_FILES (54 entries) and docs/fence-lock.md clarifies policy lock
     expect(LOCK_FILES).toContain("scripts/harden-intrinsics.d.mts");
     expect(LOCK_FILES).toContain("scripts/fence-constants.mjs");
     expect(LOCK_FILES).toContain("scripts/fence-constants.d.mts");
@@ -3950,7 +3965,7 @@ describe("round 4 codegen-flag invariants and worker/CLI enforcement (R5-3, R5-4
     expect(LOCK_FILES).toContain("scripts/effect-containment.d.mts");
     expect(LOCK_FILES).toContain("scripts/cli-runtime.d.mts");
     expect(LOCK_FILES).toContain("tests/review/cli-harness.d.mts");
-    expect(LOCK_FILES.length).toBe(38);
+    expect(LOCK_FILES.length).toBe(54);
     const fenceLockDoc = readRepoText("docs/fence-lock.md");
     expect(fenceLockDoc).toContain("scripts/harden-intrinsics.d.mts");
     expect(fenceLockDoc).toContain("edits to `scripts/fence-policy.mjs` itself are caught by the `fence.lock.json` SHA-256 checksum");
