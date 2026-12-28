@@ -5,7 +5,7 @@
     ".github/dependabot.yml": "3e5ea359afe3404c43140c03e736c701838ed86d2d51c44700af86ae5bc4705c",
     ".github/workflows/ci.yml": "49828d36b953105ec2f62c3e3fba728a9bd109dd63462f015ef87ba3da3359d3",
     ".github/workflows/review.yml": "4d09f54801252307ca49f0df2cd8a27e65232fca8675506dc774215a88203379",
-    ".gitleaks.toml": "6bae9fa80bfcdb396222793c7b5de9966df1230d330fde9d69883fea90d8a0c7",
+    ".gitleaks.toml": "a216b8a8116e13989de76a0f1723242193a07abfef86c02f004e31eee9b78504",
     ".npmrc": "8cfae409332055fb4f28951c7edcc28541fcd70dc6c393ce45f7d129f5481eeb",
     "eslint.config.mjs": "fdd72bf599fb5f94a644d386c576ea26a4edf3ee24056cb53006bff7ceddec6a",
     "package.json": "9745f4bb9f6bb8a223f02850e334d3daf836ea76b83dd87bdcb30f66ff052d52",
